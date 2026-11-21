@@ -51,6 +51,7 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | GPDMA, LPDMA | `GPDMA`, `LPDMA` | `gpdma` | `gpdma` | - | - | `dma_rows.hpp` |
 | EXTI | `EXTI` | `exti_u5h5` | `exti_u5h5` | `exti_l1l4` | `exti_l1l4` | `exti_rows.hpp` |
 | FLASH | `flash`, `Flash` | `flash` | `flash` | `flash_l1` | `flash` | `flash_rows.hpp` |
+| FMAC | `FMAC` | `fmac` | `fmac` | - | - | `fmac_rows.hpp` |
 | GPIO | `GPIO` | `gpio`, `lpgpio` | `gpio` | `gpio` | `gpio` | `gpio_rows.hpp`, `lpgpio_rows.hpp` |
 | GTZC | `GTZC` | `gtzc` | `gtzc` | - | - | `gtzc_rows.hpp` |
 | HASH | `HASH` | `hash` | `hash` | - | - | `hash_rows.hpp` |
@@ -92,6 +93,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | GPDMA, LPDMA | `test_gpdma_u5.cpp`, `test_lpdma.cpp` | `test_gpdma_h573.cpp` | - | - |
 | EXTI | - | - | `test_exti_l1.cpp` | `test_exti_l4.cpp` |
 | FLASH | `test_flash_u5.cpp` | `test_flash_h573.cpp` | `test_flash_l1.cpp` | `test_flash_l4.cpp` |
+| FMAC | `test_fmac_u5.cpp` | `test_fmac_h5.cpp` | - | - |
 | GPIO | `test_gpio_u5.cpp`, `test_lpgpio.cpp` | - | `test_gpio_l1.cpp` | `test_gpio_l4.cpp` |
 | GTZC | `test_gtzc_u5.cpp` | - | - | - |
 | HASH | `test_hash_u5.cpp` | `test_hash_h573.cpp` | - | - |
@@ -118,7 +120,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 
 Test files that cover no single IP: `test_at25sf.cpp`, `test_attach_h573.cpp`, `test_attach_u575.cpp`, `test_base.cpp`, `test_class_a_h573.cpp`, `test_cordic_engine.cpp`, `test_dfilter_chain.cpp`, `test_dma_routing.cpp`, `test_engine_counters.cpp`, `test_family_rows.cpp`, `test_flash_geometry.cpp`, `test_flash_secure.cpp`, `test_gpio_analog.cpp`, `test_h5_names.cpp`, `test_i2c_devices.cpp`, `test_i2c_medium.cpp`, `test_link_queues.cpp`, `test_pty.cpp`, `test_rcc_gate.cpp`, `test_smc.cpp`, `test_smoke_l1.cpp`, `test_smoke_l4.cpp`, `test_spi_medium.cpp`, `test_system_uart.cpp`, `test_thermal.cpp`, `test_tim_spi_h573.cpp`, `test_tz_aware.cpp`, `test_uart_wire.cpp`, `test_unregistered.cpp`.
 
-Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `cordic_board_data.hpp`, `cordic_cases.hpp`, `dac_ur_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `ramcfg_cases.hpp`, `usb_drd_rig.hpp`, `vrefbuf_cases.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
+Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `cordic_board_data.hpp`, `cordic_cases.hpp`, `dac_ur_cases.hpp`, `fmac_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `ramcfg_cases.hpp`, `usb_drd_rig.hpp`, `vrefbuf_cases.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
 
 ### Other sources
 

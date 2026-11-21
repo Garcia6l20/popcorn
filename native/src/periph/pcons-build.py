@@ -56,6 +56,7 @@ stm32 = [
         "board_analog.cpp",
         "dts.cpp",
         "cordic.cpp",
+        "fmac.cpp",
         "ramcfg.cpp",
     )
 ]

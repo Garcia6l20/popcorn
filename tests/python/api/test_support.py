@@ -25,6 +25,7 @@ U575_BUILTIN = [
     "DAC1",
     "EXTI",
     "FLASH",
+    "FMAC",
     "GPIOA",
     "GPIOB",
     "GPIOC",
