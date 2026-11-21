@@ -80,6 +80,7 @@ constexpr auto cycles(std::uint64_t count, std::uint64_t hz) -> std::uint64_t
 struct rig
 {
   std::string_view firmware;
+  std::string_view ll_firmware;
   auto (*desc)() -> part_description const&;
   std::uint64_t hclk_hz;
   std::uint32_t write_request;
@@ -1411,5 +1412,60 @@ TEST_CASE("under strict_peripherals a refused filter START raises and START stay
   b.write("X1BUFCFG", x1_config(0, 8));
   CHECK_FALSE(b.try_write("PARAM", param_of(8, 0, 0, 0)));
   CHECK((b.read("PARAM") & start) == 0);
+}
+
+TEST_CASE(
+    "the LL firmware runs a FIR through the polled, interrupt and DMA paths and an IIR polled, and "
+    "every output equals fmac_mac")
+{
+  for(auto const entry : {"fir_polled", "fir_interrupt", "fir_dma", "iir_polled"})
+  {
+    CAPTURE(entry);
+    auto const&   r = the_rig();
+    stm32_fixture f{r.desc(), r.ll_firmware, popcorn::testing::stm32_options()};
+    REQUIRE(
+        f.run_to_stop({.max_instructions = icount{1'000'000}, .until = sym(r.ll_firmware, "main")})
+            .reason
+        == stop_reason::address);
+    f.set("pc", sym(r.ll_firmware, entry));
+    auto const stopped = f.run_to_stop({.max_instructions = icount{50'000'000}});
+    CAPTURE(stopped.detail);
+    REQUIRE(stopped.reason == stop_reason::user);
+    auto const half = [&](std::string_view symbol, std::size_t index) {
+      auto const value = f.target->mem().read(sym(r.ll_firmware, symbol) + 2 * index, 2);
+      REQUIRE(value.has_value());
+      return static_cast<std::int16_t>(*value);
+    };
+    auto const words = f.target->mem().read(sym(r.ll_firmware, "done"), 4);
+    REQUIRE(words.has_value());
+    std::vector<std::int16_t> input;
+    for(std::size_t k = 0; k < 32; ++k)
+    {
+      input.push_back(half("samples", k));
+    }
+    std::vector<std::int16_t> want;
+    if(std::string_view{entry} == "iir_polled")
+    {
+      want = filter::iir_outputs(
+          {half("feed_forward", 0), half("feed_forward", 1)},
+          {half("feedback", 0), half("feedback", 1)}, input,
+          {half("history", 0), half("history", 1)}, 1);
+    }
+    else
+    {
+      std::vector<std::int16_t> taps;
+      for(std::size_t k = 0; k < 4; ++k)
+      {
+        taps.push_back(half("coefficients", k));
+      }
+      want = filter::fir_outputs(taps, input, 2, false);
+    }
+    CHECK(*words == want.size());
+    for(std::size_t k = 0; k < want.size(); ++k)
+    {
+      CAPTURE(k);
+      CHECK(half("outputs", k) == want[k]);
+    }
+  }
 }
 }

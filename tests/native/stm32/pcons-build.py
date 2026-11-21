@@ -61,6 +61,7 @@ firmwares = {
         "rng_ll",
         "lptim_ll",
         "cordic_ll",
+        "fmac_ll",
     )
 }
 h573_firmwares = {
@@ -72,6 +73,7 @@ h573_firmwares = {
         "h573_flash_ll",
         "h573_i2c_ll",
         "h573_cordic_ll",
+        "h573_fmac_ll",
     )
 }
 h573_env = {
