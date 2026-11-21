@@ -1,4 +1,5 @@
 #include "dma_signal.hpp"
+#include "fmac_engine.hpp"
 #include "fmac_rows.hpp"
 #include "model_base.hpp"
 
@@ -20,7 +21,8 @@ namespace
 {
 constexpr std::uint32_t x1_full_event = 0;
 constexpr std::uint32_t y_empty_event = 1;
-constexpr std::size_t   event_kinds   = 2;
+constexpr std::uint32_t filter_event  = 2;
+constexpr std::size_t   event_kinds   = 3;
 constexpr std::uint64_t ps_per_second = 1'000'000'000'000;
 constexpr std::uint32_t flag_cycles   = 3;
 constexpr std::size_t   memory_words  = 256;
@@ -49,6 +51,10 @@ struct fmac_state
   std::uint32_t                          loading{};
   std::uint32_t                          load_total{};
   std::uint32_t                          load_done{};
+  std::uint32_t                          filter{};
+  std::uint32_t                          busy{};
+  std::int32_t                           out_value{};
+  std::uint32_t                          out_saturated{};
   std::uint32_t                          write_request{};
   std::uint32_t                          read_request{};
 
@@ -66,8 +72,13 @@ struct fmac_state
  *        of Y, with none it sets `UNFL` and returns the word at the read pointer. `X1FULL` is set
  *        while fewer than 2^`FULL_WM` spaces of X1 are free and `YEMPTY` while fewer than
  *        2^`EMPTY_WM` samples of Y are unread. `FMAC_IRQn` and the requests `fmac_write_dma` and
- *        `fmac_read_dma` follow the flags and `CR`. The filters, `FUNC` 8 and 9, are not modelled
- * in this part.
+ *        `fmac_read_dma` follow the flags and `CR`. `FUNC` 8 and 9 with `START` run a FIR or an
+ *        IIR: each `FMAC_WDATA` sample after the first P - 1 starts an output computed by
+ *        `fmac_mac` on the newest P samples of X1, the coefficients of X2 and for an IIR the last
+ *        Q outputs of Y. It is stored in Y 2 x (P + Q) `HCLK` cycles later, frees the oldest X1
+ *        sample and sets `SAT` when the accumulator wrapped. The unit waits for an X1 sample and
+ *        for a free Y space.
+ *        `START` cleared lets the running output finish and stops.
  *
  * @limits fmac FMAC
  *
@@ -86,25 +97,44 @@ struct fmac_state
  *   keeps the whole local memory and the memory is 0 at the start of the machine, inferred, only
  *   an X2 coefficient is measured.
  * - A reserved `FUNC` with `START` clears `START` with one warning, inferred. A write to
- * `FMAC_RDATA` or `FMAC_SR` is ignored and `FMAC_WDATA` reads 0, inferred.
+ *   `FMAC_RDATA` or `FMAC_SR` is ignored and `FMAC_WDATA` reads 0, inferred.
  *
  * @group u5,h5 note "Measured"
  * - An X2 coefficient survives `CR.RESET`, `FMACRST` and a system reset, and the coefficient
  *   buffer configuration survives `CR.RESET`, measured on an STM32U575ZITxQ and an
  *   STM32H573IIKxQ, 2026-11-17.
  * - `PARAM.P` is the number of coefficients, a FIR with P 1 and an IIR with Q = P start. Measured
- * on the same parts, 2026-11-17.
+ *   on the same parts, 2026-11-17.
  *
  * @group u5,h5 deviation "Differs from the reference manual"
  * - The reference manual gives P = N + 1 in one section and P = N in another, the silicon agrees
  *   with P = N, the number of coefficients.
  * - The reference manual gives P from 2 and IIR Q from 1 to P - 1, silicon accepts P 1 and Q = P.
  *
- * @group u5,h5 unmodelled "Not modelled yet"
- * - The filters, `PARAM.FUNC` 8 and 9: `START` stays set, one warning is logged and ModelError
- *   raised under strict_peripherals, and the buffers accept writes and reads.
- * - `SAT` and `CR.CLIPEN` have no effect, they belong to the filters.
+ * @group u5,h5 rule "Filters"
+ * - An output is stored `2 x (P + Q)` `HCLK` cycles after the `FMAC_WDATA` store that provides its
+ *   newest sample, `Q` 0 for a FIR, and `YEMPTY` falls 3 cycles later. Measured on an
+ *   STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17, FIR P 1 to 64 and IIR P = Q 1 to 16. A
+ *   later output starts when the previous one ends, an output waits for a free Y space and
+ *   starts at the read that frees it, inferred.
+ * - The output is `sum(p >> 8) << R >> 7` with the 26-bit wrapping accumulator of `fmac_mac`,
+ *   `CR.CLIPEN` saturating or wrapping the 16-bit result and `SR.SAT` set by the accumulator
+ *   wrap only, sticky until `CR.RESET`. Measured as above, board-checks 21 row 10 and 22 row 17.
+ * - The first output needs P samples in X1 and an IIR with no preloaded Y starts its feedback at
+ *   `Y_BASE + Q`, RM0456 26.3.9. `START` cleared lets the running output finish, inferred.
+ * - P 1 to 127 for a FIR and 1 to 64 for an IIR with Q 1 to 63, R 0 to 7, X1 of at least P words,
+ *   X2 of P or P + Q and Y of 1 or Q, a `START` outside them clears `START` with one warning,
+ *   inferred. P 1 and Q = P start on silicon, against the reference manual.
+ * - A sample written with no free X1 space is dropped with `OVFL`, so a stalled filter keeps the
+ *   samples it has.
+ * - A rate change of the `HCLK` after an output has started does not move its end, inferred. A
+ *   write that lands in the 3 cycles before `X1FULL` rises on an X1 with no free space sets `OVFL`
+ *   and is dropped, which a stream of more samples than X1 holds through GPDMA reaches, inferred,
+ *   silicon is not measured.
+ *
+ * @group u5,h5 unmodelled "Not modelled"
  * - A write to `FMAC_WDATA` during an initialization at the half-word offset 2 is ignored.
+ * - The stall of a filter whose `X2_BASE` changes with `START` set is not timed.
  */
 class fmac final : public dispatch_model<fmac, fmac_state>,
                    public bus_reset_listener,
@@ -154,6 +184,9 @@ private:
   void               write_sample(std::int16_t value);
   void               load_sample(std::int16_t value);
   void               finish_load();
+  void               try_start();
+  void               finish_output();
+  [[nodiscard]] auto filter_refused(std::uint32_t function, std::uint32_t word) -> bool;
   void               locked(std::string_view reg, std::uint32_t offset, std::string_view what);
   [[nodiscard]] auto wanted_x1_full() const -> bool;
   [[nodiscard]] auto wanted_y_empty() const -> bool;
@@ -185,6 +218,8 @@ private:
   field_ref          function_;
   field_ref          count_p_;
   field_ref          count_q_;
+  field_ref          count_r_;
+  field_ref          clip_;
   field_ref          dma_write_;
   field_ref          dma_read_;
   field_ref          write_interrupt_;
@@ -201,7 +236,6 @@ private:
   dma_signal         read_signal_;
   bool               lock_logged_{};
   bool               reserved_logged_{};
-  bool               filter_logged_{};
   bool               narrow_logged_{};
   bool               buffer_logged_{};
 };
@@ -234,14 +268,15 @@ fmac::fmac(model_context& ctx, peripheral_desc const& desc)
       x2_base_{field("X2BUFCFG", "X2_BASE")}, x2_size_{field("X2BUFCFG", "X2_BUF_SIZE")},
       y_base_{field("YBUFCFG", "Y_BASE")}, y_size_{field("YBUFCFG", "Y_BUF_SIZE")},
       empty_watermark_{field("YBUFCFG", "EMPTY_WM")}, function_{field("PARAM", "FUNC")},
-      count_p_{field("PARAM", "P")}, count_q_{field("PARAM", "Q")},
-      dma_write_{field("CR", "DMAWEN")}, dma_read_{field("CR", "DMAREN")},
-      write_interrupt_{field("CR", "WIEN")}, read_interrupt_{field("CR", "RIEN")},
-      overflow_interrupt_{field("CR", "OVFLIEN")}, underflow_interrupt_{field("CR", "UNFLIEN")},
-      saturation_interrupt_{field("CR", "SATIEN")}, x1_full_{field("SR", "X1FULL")},
-      y_empty_{field("SR", "YEMPTY")}, overflow_{field("SR", "OVFL")},
-      underflow_{field("SR", "UNFL")}, saturation_{field("SR", "SAT")},
-      write_signal_{ctx.peers, "fmac_write_dma"}, read_signal_{ctx.peers, "fmac_read_dma"}
+      count_p_{field("PARAM", "P")}, count_q_{field("PARAM", "Q")}, count_r_{field("PARAM", "R")},
+      clip_{field("CR", "CLIPEN")}, dma_write_{field("CR", "DMAWEN")},
+      dma_read_{field("CR", "DMAREN")}, write_interrupt_{field("CR", "WIEN")},
+      read_interrupt_{field("CR", "RIEN")}, overflow_interrupt_{field("CR", "OVFLIEN")},
+      underflow_interrupt_{field("CR", "UNFLIEN")}, saturation_interrupt_{field("CR", "SATIEN")},
+      x1_full_{field("SR", "X1FULL")}, y_empty_{field("SR", "YEMPTY")},
+      overflow_{field("SR", "OVFL")}, underflow_{field("SR", "UNFL")},
+      saturation_{field("SR", "SAT")}, write_signal_{ctx.peers, "fmac_write_dma"},
+      read_signal_{ctx.peers, "fmac_read_dma"}
 {}
 
 auto fmac::x1_size() const -> std::uint32_t
@@ -347,6 +382,11 @@ void fmac::on_event(std::uint32_t kind, std::uint64_t payload)
     return;
   }
   state_.event[kind] = 0;
+  if(kind == filter_event)
+  {
+    finish_output();
+    return;
+  }
   if(kind == x1_full_event)
   {
     update(regs_, x1_full_, wanted_x1_full() ? 1 : 0);
@@ -412,6 +452,7 @@ void fmac::write_sample(std::int16_t value)
   state_.x1_write                                               = (state_.x1_write + 1) % size;
   ++state_.x1_used;
   settle();
+  try_start();
 }
 
 auto fmac::push_output(std::int16_t value) -> bool
@@ -448,6 +489,7 @@ auto fmac::take_sample() -> std::uint32_t
   state_.y_read = (state_.y_read + 1) % size;
   --state_.y_count;
   settle();
+  try_start();
   return value;
 }
 
@@ -505,6 +547,106 @@ void fmac::finish_load()
   settle();
 }
 
+void fmac::try_start()
+{
+  if(state_.filter == 0 or state_.busy != 0)
+  {
+    return;
+  }
+  auto const word = regs_.peek(param_.offset);
+  auto const p    = count_p_.of(word);
+  auto const q    = state_.filter == iir_function ? count_q_.of(word) : 0u;
+  auto const r    = count_r_.of(word);
+  auto const x1b  = x1_base_.of(regs_.peek(x1_config_.offset));
+  auto const x1n  = x1_size();
+  auto const yb   = y_base_.of(regs_.peek(y_config_.offset));
+  auto const yn   = y_size();
+  if(state_.x1_used < p or x1n == 0 or yn == 0 or state_.y_count >= yn)
+  {
+    return;
+  }
+  auto const pending = state_.x1_used - (p - 1);
+  if(pending == 0)
+  {
+    return;
+  }
+  auto const hz = ctx_.clock.hz(hclk_);
+  if(hz == 0)
+  {
+    return;
+  }
+  auto const                    x2b = x2_base_.of(regs_.peek(x2_config_.offset));
+  std::array<std::int16_t, 128> coefficients{};
+  std::array<std::int16_t, 128> inputs{};
+  std::array<std::int16_t, 64>  feedback{};
+  std::array<std::int16_t, 64>  outputs{};
+  auto const                    newest = (state_.x1_write + x1n - pending % x1n) % x1n;
+  for(std::uint32_t k = 0; k < p; ++k)
+  {
+    coefficients[k] = state_.memory[(x2b + k) % memory_words];
+    inputs[k]       = state_.memory[(x1b + (newest + x1n - k % x1n) % x1n) % memory_words];
+  }
+  for(std::uint32_t k = 0; k < q; ++k)
+  {
+    feedback[k] = state_.memory[(x2b + p + k) % memory_words];
+    outputs[k]  = state_.memory[(yb + (state_.y_write + yn - (k + 1) % yn) % yn) % memory_words];
+  }
+  auto const result = fmac_mac(
+      std::span{coefficients}.first(p), std::span{inputs}.first(p), std::span{feedback}.first(q),
+      std::span{outputs}.first(q), r, clip_.of(regs_.peek(control_.offset)) != 0);
+  state_.out_value     = result.value;
+  state_.out_saturated = result.saturated ? 1 : 0;
+  state_.busy          = 1;
+  auto const delay     = (std::uint64_t{2} * (p + q) * ps_per_second + hz - 1) / hz;
+  state_.event[filter_event] =
+      ctx_.events.schedule_at(
+          vtime{ctx_.clock.time().ps + delay}, filter_event, state_.generation, ctx_.clock)
+      + 1;
+}
+
+void fmac::finish_output()
+{
+  state_.busy = 0;
+  static_cast<void>(push_output(static_cast<std::int16_t>(state_.out_value)));
+  if(state_.out_saturated != 0)
+  {
+    update(regs_, saturation_, 1);
+  }
+  if(state_.x1_used > 0)
+  {
+    --state_.x1_used;
+  }
+  settle();
+  try_start();
+}
+
+auto fmac::filter_refused(std::uint32_t function, std::uint32_t word) -> bool
+{
+  auto const p       = count_p_.of(word);
+  auto const q       = count_q_.of(word);
+  auto const r       = count_r_.of(word);
+  auto const x1n     = x1_size();
+  auto const x2n     = x2_size_.of(regs_.peek(x2_config_.offset));
+  auto const yn      = y_size();
+  auto const iir     = function == iir_function;
+  auto const p_ok    = p >= 1 and p <= (iir ? 64u : 127u);
+  auto const q_ok    = not iir or (q >= 1 and q <= 63);
+  auto const need_x2 = iir ? p + q : p;
+  auto const need_y  = iir ? q : 1u;
+  if(p_ok and q_ok and r <= 7 and x1n >= p and x2n >= need_x2 and yn >= need_y)
+  {
+    return false;
+  }
+  regs_.poke(param_.offset, word & ~start_bit);
+  warn_once_or_refuse(
+      reserved_logged_, "PARAM", param_.offset,
+      std::format(
+          "FUNC {} with P {}, Q {}, R {} and buffers X1 {}, X2 {}, Y {} is refused, START is "
+          "cleared",
+          function, p, q, r, x1n, x2n, yn));
+  return true;
+}
+
 void fmac::locked(std::string_view reg, std::uint32_t offset, std::string_view what)
 {
   warn_once_or_refuse(
@@ -558,6 +700,7 @@ void fmac::param_written(std::uint32_t old, std::uint32_t now)
       state_.loading    = 0;
       state_.load_total = 0;
       state_.load_done  = 0;
+      state_.filter     = 0;
     }
     return;
   }
@@ -583,9 +726,18 @@ void fmac::param_written(std::uint32_t old, std::uint32_t now)
   }
   if(function == fir_function or function == iir_function)
   {
-    warn_once_or_refuse(
-        filter_logged_, "PARAM", param_.offset,
-        std::format("FUNC {} is a filter, which is not modelled yet, START stays set", function));
+    if(filter_refused(function, now))
+    {
+      return;
+    }
+    state_.filter = function;
+    if(function == iir_function and state_.y_count == 0)
+    {
+      auto const size = std::max(y_size(), 1u);
+      state_.y_read   = q % size;
+      state_.y_write  = q % size;
+    }
+    try_start();
     return;
   }
   regs_.poke(param_.offset, now & ~start_bit);
@@ -633,6 +785,8 @@ void fmac::unit_reset()
   state_.loading    = 0;
   state_.load_total = 0;
   state_.load_done  = 0;
+  state_.filter     = 0;
+  state_.busy       = 0;
   regs_.poke(status_.offset, describe("SR").reset);
   regs_.poke(param_.offset, 0);
   settle();

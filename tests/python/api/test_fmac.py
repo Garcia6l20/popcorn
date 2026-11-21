@@ -44,3 +44,19 @@ async def test_x1_fills_flags_full_and_drops_the_write_beyond_it(part: str, elf:
     assert fmac.SR.read() & OVFL == 0
     fmac.WDATA.write(0x33)
     assert fmac.SR.read() & OVFL != 0
+
+
+@pytest.mark.parametrize(("part", "elf"), PARTS)
+async def test_a_fir_gives_the_scaled_sample_through_the_registers(part: str, elf: Path) -> None:
+    m = machine(part, elf)
+    fmac = m.periph.FMAC
+    fmac.X1BUFCFG.write(8 << 8)
+    fmac.YBUFCFG.write(16 | (4 << 8))
+    fmac.X2BUFCFG.write(32 | (1 << 8))
+    fmac.PARAM.write((1 << 31) | (2 << 24) | 1)
+    fmac.WDATA.write(0x4000)
+    fmac.PARAM.write((1 << 31) | (8 << 24) | 1)
+    fmac.WDATA.write(0x2000)
+    await m.run(for_=us(20))
+    assert fmac.SR.read() & YEMPTY == 0
+    assert fmac.RDATA.read() == 0x1000
