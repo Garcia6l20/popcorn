@@ -46,6 +46,7 @@ from popcorn._rcc import RccOptions
 from popcorn._rng import RngOptions
 from popcorn._stop import Stop
 from popcorn._supply import SupplyOptions
+from popcorn._thermal import ThermalOptions
 from popcorn._usb import UsbHostOptions
 from popcorn.model import Model
 from popcorn.plugin import Plugin, PluginModel, _build_cache, _records
@@ -455,6 +456,7 @@ class MachineDescription:
         cpi: Core cycles per instruction, above 0.
         rcc: Clock sources of the built-in RCC model, None for its defaults.
         supply: Supply voltages, None for the defaults.
+        thermal: Thermal configuration, None for the defaults.
         option_bytes: User option bytes the built-in FLASH model encodes, None for the
             description's option registers. With `tzen` the core boots from the secure boot
             address, without it from the non-secure one, and `boot.vtor` wins over both. In
@@ -493,6 +495,7 @@ class MachineDescription:
     cpi: float = 1.0
     rcc: RccOptions | None = None
     supply: SupplyOptions | None = None
+    thermal: ThermalOptions | None = None
     option_bytes: OptionBytes | None = None
     rng: RngOptions | None = None
     board: Mapping[str, Periph] = field(default_factory=_FrozenMap[str, Periph])
@@ -528,6 +531,11 @@ class MachineDescription:
         rng = cast(object, self.rng)
         if rng is not None and not isinstance(rng, RngOptions):
             raise _plain_error("rng", f"an RngOptions or None, not {type(rng).__qualname__}")
+        thermal = cast(object, self.thermal)
+        if thermal is not None and not isinstance(thermal, ThermalOptions):
+            raise _plain_error(
+                "thermal", f"a ThermalOptions or None, not {type(thermal).__qualname__}"
+            )
         console = cast(object, self.console)
         if console is not None and not isinstance(console, MachineConsole):
             raise _plain_error(
@@ -676,8 +684,9 @@ class MachineDescription:
     @property
     def digest(self) -> str:
         """SHA-256 of the canonical content, without `name`, `strict`, `missing`, `configs` and
-        `console`, without `plugins` when it is empty, without `option_bytes` and `rng` when they
-        are None, without `faults` when it is "stop" and without `rcc.lsi_hz` when it is None.
+        `console`, without `plugins` when it is empty, without `option_bytes`, `rng` and
+        `thermal` when they are None, without `faults` when it is "stop" and without `rcc.lsi_hz`
+        when it is None.
 
         Equal across processes: classes as `module:qualname`, paths absolute in POSIX form,
         mappings with sorted keys, plugins by name and code, never by path. It is what
@@ -833,6 +842,7 @@ class MachineDescription:
             audio=audio,
             usb=usb,
             supply=self.supply,
+            thermal=self.thermal,
             option_bytes=self.option_bytes,
             rng=self.rng,
             name=name,
@@ -1253,6 +1263,8 @@ def _canonical(value: object) -> object:
             skipped.add("option_bytes")
         if value.rng is None:
             skipped.add("rng")
+        if value.thermal is None:
+            skipped.add("thermal")
         if value.faults == "stop":
             skipped.add("faults")
         fields = {

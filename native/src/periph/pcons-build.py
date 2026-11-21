@@ -53,6 +53,7 @@ stm32 = [
         "syscfg_l1l4.cpp",
         "sbs.cpp",
         "vrefbuf.cpp",
+        "board_analog.cpp",
         "ramcfg.cpp",
     )
 ]

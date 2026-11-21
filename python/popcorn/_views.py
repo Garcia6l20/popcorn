@@ -14,6 +14,7 @@ from popcorn._enums import PinMode
 from popcorn._errors import ConfigError
 from popcorn._limits import MAX_PS
 from popcorn._rng import MAX_QUEUED, checked_int
+from popcorn._thermal import checked_die_c
 from popcorn.units import VirtualTime
 
 type AnalogBank = Literal["A", "B"]
@@ -606,6 +607,32 @@ class PeripheralView:
         self._access.handle.ramcfg_raise_ecc_error(
             self._name, sram, checked_int("address", address, 0xFFFF_FFFF), double
         )
+
+    @property
+    def temperature(self) -> float:
+        """Die temperature in degrees Celsius of the DTS, the value of `m.analog.temperature`.
+
+        Raises:
+            AttributeError: The peripheral is not the DTS.
+            ModelError: The machine has no analog source.
+        """
+        if self._name != "DTS":
+            raise AttributeError(f"{self._name} has no die temperature")
+        return self._access.handle.die_temperature()
+
+    @temperature.setter
+    def temperature(self, celsius: float) -> None:
+        """Set the die temperature of the machine, as `m.analog.temperature` does.
+
+        Raises:
+            AttributeError: The peripheral is not the DTS.
+            TypeError: `celsius` is a bool or not a number.
+            ValueError: `celsius` is not above -273.15 and at most 200.
+            MachineRunning: The machine is running, outside its callbacks.
+        """
+        if self._name != "DTS":
+            raise AttributeError(f"{self._name} has no die temperature")
+        self._access.handle.set_die_temperature(checked_die_c("temperature", celsius))
 
     @property
     def entropy(self) -> RngEntropy:

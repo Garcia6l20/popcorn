@@ -21,6 +21,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <expected>
 #include <functional>
@@ -1488,6 +1489,8 @@ struct machine::run_state
   /** @brief Peripheral names, aliases included, sorted, to the description index of the
    * peripheral serving them. */
   std::vector<std::pair<std::string_view, std::uint32_t>> peripheral_index{};
+  /** @brief Descriptions of the hidden models, which their slots keep by reference. */
+  std::deque<peripheral_desc> hidden_descs{};
   /** @brief Models of the machine for model contexts, empty until attach_peripherals ends. */
   machine_peers peers{};
   /** @brief Bus firewall a model installed, asked before every peripheral window access, null

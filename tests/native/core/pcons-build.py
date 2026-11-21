@@ -275,6 +275,13 @@ for _, target in core_firmware.values():
     if target is not None:
         test_facade_support.depends(target)
 
+test_hidden_models = add_doctest(
+    "core-hidden-models", [here / "test_hidden_models.cpp"], [test_support, core], env=m33_env
+)
+for _, target in core_firmware.values():
+    if target is not None:
+        test_hidden_models.depends(target)
+
 test_power_cycle = add_doctest(
     "core-power-cycle", [here / "test_power_cycle.cpp"], [test_support, core], env=m33_env
 )

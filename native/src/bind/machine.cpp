@@ -364,7 +364,23 @@ auto options_of(
     supply = supply_names(description, inputs(), *config.vdda_mv, board);
     std::ranges::for_each(supply, refuse_supply_taken);
   }
-  auto all = periph::stm32::factories(board, description);
+  if(config.die_c)
+  {
+    if(not std::isfinite(*config.die_c)
+       or not(
+           *config.die_c > periph::stm32::die_c_floor
+           and *config.die_c <= periph::stm32::die_c_ceiling))
+    {
+      throw config_error(
+          "thermal", 0, "thermal.die_c",
+          std::format(
+              "a die temperature above {} and at most {} degrees Celsius, not {}",
+              periph::stm32::die_c_floor, periph::stm32::die_c_ceiling, *config.die_c));
+    }
+    board.thermal.die_c = *config.die_c;
+  }
+  options.hidden_models = periph::stm32::hidden_models(board);
+  auto all              = periph::stm32::factories(board, description);
   for(auto& [name, factory] : detail::device_factories(devices, all))
   {
     options.models.emplace(name, std::move(factory));

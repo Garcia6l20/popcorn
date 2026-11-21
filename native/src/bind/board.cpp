@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "../periph/stm32/die_temperature.hpp"
 #include "../periph/stm32/pin_range.hpp"
 #include "gil_locks.hpp"
 #include "machine.hpp"
@@ -1000,6 +1001,37 @@ void machine_handle::rng_set_clock_fault_after(
     std::optional<std::uint64_t> words)
 {
   access([&](core::machine&) { entropy(peripheral).set_clock_fault_after(words); });
+}
+
+namespace
+{
+auto die_source(core::machine& machine) -> periph::stm32::die_temperature_source&
+{
+  periph::stm32::die_temperature_source* source = nullptr;
+  try
+  {
+    source = dynamic_cast<periph::stm32::die_temperature_source*>(machine.model("ANALOG"));
+  }
+  catch(config_error const&)
+  {
+    source = nullptr;
+  }
+  if(source == nullptr)
+  {
+    throw model_error("ANALOG", "", 0);
+  }
+  return *source;
+}
+}
+
+auto machine_handle::die_temperature() const -> double
+{
+  return access([&](core::machine& machine) { return die_source(machine).celsius(); });
+}
+
+void machine_handle::set_die_temperature(double celsius)
+{
+  access([&](core::machine& machine) { die_source(machine).set_celsius(celsius); });
 }
 
 void machine_handle::ramcfg_raise_ecc_error(

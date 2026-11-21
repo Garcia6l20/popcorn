@@ -64,6 +64,13 @@ struct machine_options
   /** @brief Model factory per peripheral name, set explicitly. Overrides the
    * `periph::register_model` registry for that peripheral. */
   std::map<std::string, periph::model_factory, std::less<>> models{};
+  /** @brief Model factory per hidden model name. A hidden model has no description entry: no
+   * registers, no window, no interrupt and no alias. The machine builds it after the
+   * description's peripherals, attaches it as a peer under its name, runs its `reset()` and
+   * `load()`, saves its state in snapshots under its name, and gives it an event port. A name
+   * that a description peripheral already has is refused with config_error keyed `hidden_models`.
+   * A snapshot restores only into a machine built with the same names. */
+  std::map<std::string, periph::model_factory, std::less<>> hidden_models{};
   /** @brief Whether a processor fault stops the run, the default, or enters the firmware's
    * handler. Passed to the arch module in `arch::arch_context::faults`. */
   arch::fault_policy faults{arch::fault_policy::stop};
