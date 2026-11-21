@@ -1,3 +1,4 @@
+#include "flash_option.hpp"
 #include "model_base.hpp"
 #include "ramcfg_rows.hpp"
 #include "secure_config.hpp"
@@ -12,15 +13,37 @@
 #include <format>
 #include <memory>
 #include <meta>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace popcorn::periph::stm32
 {
 namespace
 {
-constexpr std::size_t groups = 5;
+constexpr std::size_t   groups      = 5;
+constexpr std::uint32_t option_read = groups + 1;
+
+constexpr auto system_reset(reset_kind kind) -> bool
+{
+  switch(kind)
+  {
+    case reset_kind::pin:
+    case reset_kind::software:
+    case reset_kind::watchdog:
+    case reset_kind::window_watchdog:
+    case reset_kind::low_power:
+    case reset_kind::option_load:
+      return true;
+    case reset_kind::power_on:
+    case reset_kind::brown_out:
+    case reset_kind::peripheral:
+      return false;
+  }
+  return false;
+}
 
 enum class lock : std::uint8_t
 {
@@ -31,59 +54,76 @@ enum class lock : std::uint8_t
 
 struct ramcfg_state
 {
-  std::array<std::uint8_t, groups + 1> ecc_lock{};
-  std::array<std::uint8_t, groups + 1> erase_lock{};
+  std::uint64_t                         generation{};
+  std::uint8_t                          system_reset{};
+  std::array<std::uint8_t, groups + 1>  ecc_lock{};
+  std::array<std::uint8_t, groups + 1>  erase_lock{};
+  std::array<std::uint64_t, groups + 1> erase_event{};
 
   friend auto operator==(ramcfg_state const&, ramcfg_state const&) -> bool = default;
 };
 
 struct group_refs
 {
-  bool      present{};
-  bool      ecc{};
-  bool      write_protect{};
-  reg_ref   control;
-  reg_ref   enable;
-  reg_ref   status;
-  reg_ref   single;
-  reg_ref   dual;
-  reg_ref   clear;
-  reg_ref   protect1;
-  reg_ref   protect2;
-  reg_ref   ecc_key;
-  reg_ref   erase_key;
-  field_ref ecce;
-  field_ref ale;
-  field_ref sramer;
-  field_ref seie;
-  field_ref deie;
-  field_ref eccnmi;
-  field_ref sedc;
-  field_ref ded;
+  bool                       present{};
+  bool                       ecc{};
+  bool                       write_protect{};
+  reg_ref                    control;
+  reg_ref                    enable;
+  reg_ref                    status;
+  reg_ref                    single;
+  reg_ref                    dual;
+  reg_ref                    clear;
+  reg_ref                    protect1;
+  reg_ref                    protect2;
+  reg_ref                    ecc_key;
+  reg_ref                    erase_key;
+  field_ref                  ecce;
+  field_ref                  ale;
+  field_ref                  sramer;
+  field_ref                  seie;
+  field_ref                  deie;
+  field_ref                  eccnmi;
+  field_ref                  sedc;
+  field_ref                  ded;
+  field_ref                  busy;
+  address                    erase_start{};
+  std::size_t                erase_bytes{};
+  std::optional<option_bits> ecc_option;
+  std::optional<option_bits> reset_option;
 };
 
 /**
  * @brief RAMCFG of the STM32U5, RM0456 section 6, and of the STM32H5, RM0481 section 6. Each SRAM
  *        has a `MxCR` group at 0x40 * (x - 1). `ECCE` clears only after the key sequence 0xAE then
- *        0x75 in `MxECCKEYR`, and a software `ECCE` set is always taken. An SRAM without ECC reads
- *        `ECCE` and `ALE` as 0. `SRAMER` takes a 1 only after 0xCA then 0x53 in `MxERKEYR`. A wrong
- *        key, and any key written after the sequence completed, locks the register again, inferred
- *        from the manual note "Writing a wrong key reactivates the write protection". The key
- *        registers read 0, inferred. An erase completes at once, zeroes no memory and `SRAMBUSY`
- *        reads 0. `IER.ECCNMI` is set by software and cleared by a reset only. `SEDC` and `DED` are
- *        flags that `MxICR` clears by a write of 1 to `CSEDC` and `CDED`, and `ICR` reads the two
- *        flags. The test hook of ecc_error_injector stands for a read that detected an error and
- *        does nothing while `ECCE` of the SRAM is clear, as a silicon read returns the raw value
- *        then: a single error sets `SEDC` only with `SEIE` set and no `SEDC` set, a double error
- *        sets `DED` only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR` and `DEAR` latch the
- *        absolute address of the word only with `ALE` set when the flag sets. The maskable
- *        interrupt `RAMCFG_IRQn` is the OR over the SRAMs of `SEIE & SEDC` and of `DEIE & !ECCNMI &
- *        DED`, and `ECCNMI & DED` raises the non-maskable interrupt. The write protection words
- *        `WPR1` and `WPR2` only gain bits, a write ORs in and a write of 0 clears nothing, and need
- *        no key. A write to one logs one `model_warning` per register and raises `ModelError` under
- *        strict_peripherals before it is stored, the protection is not enforced. Every reset kind
- *        and the RCC reset clear every register, the key locks and the lines. The registers `M6*`
- *        and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain storage.
+ *        0x75 in `MxECCKEYR`, and a software `ECCE` set is always taken. After a system reset
+ *        `ECCE` of an SRAM whose FLASH ECC option bit (`SRAM2_ECC`, `SRAM3_ECC`, `BKPRAM_ECC`)
+ *        reads 0 is set, the delivery value 1 leaves it clear, and the same holds after the RCC
+ *        `RAMCFGRST` reset and a power-on, inferred. An SRAM without ECC reads `ECCE` and `ALE` as
+ *        0. `SRAMER` takes a 1 only after 0xCA then 0x53 in `MxERKEYR`, then the erase sets
+ *        `SRAMER` and `SRAMBUSY`, zeroes the whole SRAM at once and ends after one HCLK cycle per
+ *        32-bit word at the HCLK of the write, not re-timed by a clock change during the erase,
+ *        which clears both bits and locks the key again. A second request during the erase changes
+ *        nothing. A wrong key, and any key written after the sequence completed, locks the register
+ *        again, inferred from the manual note "Writing a wrong key reactivates the write
+ *        protection". The key registers read 0, inferred. A reset cancels a running erase and
+ *        clears both bits, the zeroing is done. An option bit `SRAM2_RST`, `SRAM1345_RST` (STM32U5)
+ *        or `SRAM13_RST` (STM32H5) of 0 makes every system reset zero its SRAMs and set `SRAMBUSY`
+ *        for the same time, inferred. `IER.ECCNMI` is set by software and cleared by a reset only.
+ *        `SEDC` and `DED` are flags that `MxICR` clears by a write of 1 to `CSEDC` and `CDED`, and
+ *        `ICR` reads the two flags. The test hook of ecc_error_injector stands for a read that
+ *        detected an error and does nothing while `ECCE` of the SRAM is clear, as a silicon read
+ *        returns the raw value then: a single error sets `SEDC` only with `SEIE` set and no `SEDC`
+ *        set, a double error sets `DED` only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR`
+ *        and `DEAR` latch the absolute address of the word only with `ALE` set when the flag sets.
+ *        The maskable interrupt `RAMCFG_IRQn` is the OR over the SRAMs of `SEIE & SEDC` and of
+ *        `DEIE & !ECCNMI & DED`, and `ECCNMI & DED` raises the non-maskable interrupt. The write
+ *        protection words `WPR1` and `WPR2` only gain bits, a write ORs in and a write of 0 clears
+ *        nothing, and need no key. A write to one logs one `model_warning` per register and raises
+ *        `ModelError` under strict_peripherals before it is stored, the protection is not enforced.
+ *        Every reset kind and the RCC reset clear every register and the key locks, and lower the
+ *        lines. The registers `M6*` and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain
+ *        storage.
  *
  * @limits ramcfg RAMCFG
  *
@@ -91,10 +131,22 @@ struct group_refs
  * - A write to a page whose `WPR` bit is set lands, where silicon refuses it with a bus fault.
  * - No SRAM access detects an ECC error and `ECCE` changes no memory. Only the test hook sets the
  *   error flags.
- * - `SRAMER` completes at once and zeroes no memory, `SRAMBUSY` reads 0.
+ * - No access waits for an erase. On the STM32U5 and STM32H5 a read during the erase returns 0 as
+ *   on silicon, measured.
  * - `WSC` is stored, wait states change no access time.
  *
+ * @group u5 deviation "Differs from the STM32U5 silicon"
+ * - A CPU write into an SRAM while it erases lands and is kept. On silicon it hangs the core and
+ *   the debug port until a system reset, measured on an STM32U575ZITxQ, 2026-11-17.
+ *
+ * @group h5 deviation "Differs from the STM32H5 silicon"
+ * - A CPU write into an SRAM while it erases lands at once and is kept. On silicon it waits for
+ *   the end of the erase and then lands, measured on an STM32H573IIKxQ, 2026-11-17.
+ *
  * @group u5,h5 note "Measured"
+ * - The erase of SRAM2 zeroes all 64 KB, ends after N cycles for N words with SRAMBUSY and SRAMER
+ *   set meanwhile, and a GPDMA write during it lands after the zeroing and is kept. A CPU read
+ *   during it returns 0 at once. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
  * - `WPR1` and `WPR2` are set-only: a write ORs in, a write of 0 clears nothing, no key exists,
  *   and an RCC `RAMCFGRST` pulse and a system reset clear both words. Measured on an
  *   STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
@@ -102,7 +154,14 @@ struct group_refs
  *   set. `SEAR` and `DEAR` hold the absolute bus address 0x20030400 on the STM32U575ZITxQ and
  *   0x20040400 on the STM32H573IIKxQ for the page offset 0x400, and 0 with `ALE` clear.
  *
- * @group h5 rule "Lines"
+ * @group u5 rule "Lines of the STM32U5"
+ * - The SRAM sizes are those of RM0456 Table 45: SRAM1 192 KB and SRAM2 64 KB on the STM32U535,
+ *   U545, U575 and U585, SRAM3 512 KB on the U575 and U585 only, SRAM1 768 KB, SRAM2 64 KB and
+ *   SRAM3 832 KB on the U59x, U5Ax, U5Fx and U5Gx. The erase of an absent SRAM changes nothing.
+ * - The U59x variant is never built: those lines build no Machine yet, so its regions are not
+ *   checked against a description.
+ *
+ * @group h5 rule "Lines of the STM32H5"
  * - The H5 variant is checked against the STM32H562, STM32H563 and STM32H573 lines. A line with
  *   another SRAM set, such as the STM32H503, STM32H523 or STM32H533, fails to build a Machine
  *   with a configuration error naming the missing register.
@@ -112,6 +171,11 @@ struct group_refs
  * - `ECCNMI` alone sets `DED`, ES0499 2.2.23 reads the double error interrupt or the NMI as the
  *   gate of `DEAR`. The NMI asserts with `DED` and stays up until `CDED` clears the flag, inferred.
  * - A key register relocks on any write after the sequence completed, inferred.
+ * - A system reset erases the SRAMs that an option bit of 0 selects and `SRAMBUSY` runs for N
+ *   cycles, the RAMCFG reads the FLASH option registers at the reset, inferred from RM0456
+ *   6.3.1 and RM0481 6.3.1.
+ * - `ECCE` follows an ECC option bit of 0 after a system reset, which RM0456 6.3.2 and RM0481
+ *   6.3.2 state, and after the RCC `RAMCFGRST` reset and a power-on too, inferred.
  * - A write to `ECCE` or `SRAMER` while the key is locked is ignored with no message, inferred.
  */
 class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
@@ -121,10 +185,9 @@ class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
 public:
   ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant const& variant);
 
-  void reset(register_file& regs, reset_kind kind) override;
-  void on_bus_reset() override;
-  void on_event(std::uint32_t, std::uint64_t) override
-  {}
+  void               reset(register_file& regs, reset_kind kind) override;
+  void               on_bus_reset() override;
+  void               on_event(std::uint32_t kind, std::uint64_t payload) override;
   [[nodiscard]] auto storage_only(std::uint32_t offset) const -> bool override;
   [[nodiscard]] auto guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_guard;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
@@ -138,10 +201,17 @@ public:
   template <std::size_t G> void erase_key_written(std::uint32_t old, std::uint32_t now);
 
 private:
-  void restore_reset_values();
-  void refresh_lines();
-  void mirror_clear(group_refs const& g);
-  void flag_ecc_error(std::size_t group, std::uint32_t address, bool double_error);
+  void               restore_reset_values(reset_kind kind);
+  void               load_options();
+  void               refresh_lines();
+  void               mirror_clear(group_refs const& g);
+  void               flag_ecc_error(std::size_t group, std::uint32_t address, bool double_error);
+  void               start_erase(std::size_t group, bool software);
+  void               zero_sram(group_refs const& g);
+  [[nodiscard]] auto erase_ps(group_refs const& g) const -> std::uint64_t;
+  using option_word = std::optional<std::pair<address, std::uint32_t>>;
+  [[nodiscard]] auto
+       option_clear(std::optional<option_bits> const& option, option_word& cache) const -> bool;
   void protect_written(reg_ref which, std::uint32_t old, std::uint32_t now);
   static void
       advance(std::uint8_t& state, std::uint32_t value, std::uint32_t first, std::uint32_t second);
@@ -150,6 +220,7 @@ private:
   register_file&                     regs_;
   irq_line&                          line_;
   std::array<group_refs, groups + 1> group_;
+  core::clock_domain                 hclk_;
   storage_notes                      notes_;
 };
 
@@ -229,7 +300,7 @@ auto wanted(kind what, ramcfg_sram const& sram) -> bool
 
 ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant const& variant)
     : dispatch_model{ctx, desc, "RAMCFG", std::span<write_entry<ramcfg> const>{}},
-      variant_{variant}, regs_{ctx.regs}, line_{irq("RAMCFG_IRQn")}
+      variant_{variant}, regs_{ctx.regs}, line_{irq("RAMCFG_IRQn")}, hclk_{ctx.clock.domain("hclk")}
 {
   for(auto const& sram : variant.srams)
   {
@@ -253,6 +324,7 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
     g.sramer    = field(prefix + "CR", "SRAMER");
     g.sedc      = field(prefix + "ISR", "SEDC");
     g.ded       = field(prefix + "ISR", "DED");
+    g.busy      = field(prefix + "ISR", "SRAMBUSY");
     expect_field(prefix + "CR", "WSC", variant.wait_states);
     if(sram.ecc)
     {
@@ -269,6 +341,29 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
     {
       g.protect1 = reg(prefix + "WPR1");
       g.protect2 = reg(prefix + "WPR2");
+    }
+    auto const region = std::ranges::find(ctx.part.regions, sram.region, &region_desc::name);
+    if(region == ctx.part.regions.end())
+    {
+      throw config_error(
+          ctx.part.part, 0, std::format("regions.{}", sram.region),
+          std::format("the memory region of {}, which the RAMCFG model erases", sram.name));
+    }
+    if(sram.offset < region->size)
+    {
+      auto const room = region->size - sram.offset;
+      g.erase_start   = region->start + sram.offset;
+      g.erase_bytes   = sram.size == 0 ? room : std::min<std::size_t>(sram.size, room);
+    }
+    if(not sram.ecc_option.reg.empty())
+    {
+      g.ecc_option =
+          option_bits_of(ctx, sram.ecc_option, "the ECC option the RAMCFG reads at reset");
+    }
+    if(not sram.reset_option.reg.empty())
+    {
+      g.reset_option =
+          option_bits_of(ctx, sram.reset_option, "the erase option the RAMCFG reads at reset");
     }
   }
 }
@@ -338,7 +433,21 @@ template <std::size_t G> void ramcfg::control_written(std::uint32_t old, std::ui
   {
     word = g.ecce.with(word, 1);
   }
-  word = g.sramer.with(word, 0);
+  if(state_.erase_event[G] != 0)
+  {
+    word = g.sramer.with(word, g.sramer.of(old));
+  }
+  else if(g.sramer.of(word) != 0)
+  {
+    if(static_cast<lock>(state_.erase_lock[G]) == lock::open)
+    {
+      start_erase(G, true);
+    }
+    else
+    {
+      word = g.sramer.with(word, 0);
+    }
+  }
   regs_.poke(g.control.offset, word);
 }
 
@@ -471,25 +580,129 @@ void ramcfg::raise_ecc_error(std::string_view sram, std::uint32_t address, bool 
   flag_ecc_error(found->index, address, double_error);
 }
 
-void ramcfg::reset(register_file&, reset_kind)
+void ramcfg::reset(register_file&, reset_kind kind)
 {
-  restore_reset_values();
+  restore_reset_values(kind);
 }
 
 void ramcfg::on_bus_reset()
 {
-  restore_reset_values();
+  restore_reset_values(reset_kind::peripheral);
 }
 
-void ramcfg::restore_reset_values()
+auto ramcfg::option_clear(std::optional<option_bits> const& option, option_word& cache) const
+    -> bool
+{
+  if(not option)
+  {
+    return false;
+  }
+  if(not cache or cache->first != option->at)
+  {
+    auto const word = ctx_.services.read(option->at, 4, initiator::debugger);
+    cache           = std::pair{option->at, word ? *word : ~std::uint32_t{}};
+  }
+  return (cache->second & option->mask) == 0;
+}
+
+auto ramcfg::erase_ps(group_refs const& g) const -> std::uint64_t
+{
+  auto const hz = std::max<std::uint64_t>(
+      ctx_.clock.hz(hclk_) != 0 ? ctx_.clock.hz(hclk_) : ctx_.clock.core_hz(), 1);
+  return (std::uint64_t{g.erase_bytes / 4} * 1'000'000'000'000u + hz - 1) / hz;
+}
+
+void ramcfg::zero_sram(group_refs const& g)
+{
+  if(g.erase_bytes == 0)
+  {
+    return;
+  }
+  std::vector<std::byte> const zeros(g.erase_bytes);
+  if(not ctx_.services.write_block(g.erase_start, zeros, initiator::dma))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+}
+
+void ramcfg::start_erase(std::size_t group, bool software)
+{
+  auto const& g = group_[group];
+  zero_sram(g);
+  regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 1));
+  if(software)
+  {
+    regs_.poke(g.control.offset, g.sramer.with(regs_.peek(g.control.offset), 1));
+  }
+  state_.erase_event[group] = ctx_.events.schedule_at(
+                                  vtime{ctx_.clock.time().ps + erase_ps(g)},
+                                  static_cast<std::uint32_t>(group), state_.generation, ctx_.clock)
+                            + 1;
+}
+
+void ramcfg::on_event(std::uint32_t kind, std::uint64_t payload)
+{
+  if(payload != state_.generation)
+  {
+    return;
+  }
+  if(kind == option_read)
+  {
+    load_options();
+    return;
+  }
+  if(kind > groups or not group_[kind].present)
+  {
+    return;
+  }
+  auto const& g            = group_[kind];
+  state_.erase_event[kind] = 0;
+  state_.erase_lock[kind]  = std::to_underlying(lock::locked);
+  regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 0));
+  regs_.poke(g.control.offset, g.sramer.with(regs_.peek(g.control.offset), 0));
+}
+
+void ramcfg::restore_reset_values(reset_kind kind)
 {
   for(auto const& name : claims())
   {
     regs_.poke(reg(name).offset, describe(name).reset);
   }
-  state_ = {};
+  for(auto& seq : state_.erase_event)
+  {
+    if(seq != 0)
+    {
+      ctx_.events.cancel(seq - 1);
+    }
+  }
+  auto const generation = state_.generation + 1;
+  state_                = {};
+  state_.generation     = generation;
+  state_.system_reset   = system_reset(kind) ? 1 : 0;
   line_.lower();
   ctx_.nmi.lower();
+  ctx_.events.schedule_at(ctx_.clock.time(), option_read, state_.generation, ctx_.clock);
+}
+
+void ramcfg::load_options()
+{
+  option_word cache;
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    auto const& g = group_[index];
+    if(not g.present)
+    {
+      continue;
+    }
+    if(g.ecc and option_clear(g.ecc_option, cache))
+    {
+      regs_.poke(g.control.offset, g.ecce.with(regs_.peek(g.control.offset), 1));
+    }
+    if(state_.system_reset != 0 and option_clear(g.reset_option, cache))
+    {
+      start_erase(index, false);
+    }
+  }
 }
 }
 
@@ -502,9 +715,22 @@ auto ramcfg_factory(ramcfg_variant variant) -> model_factory
 
 namespace
 {
+constexpr auto u5_small_lines =
+    std::to_array<std::string_view>({"STM32U535*", "STM32U545*", "STM32U575*", "STM32U585*"});
+constexpr auto u59_lines =
+    std::to_array<std::string_view>({"STM32U59*", "STM32U5A*", "STM32U5F*", "STM32U5G*"});
+
 constexpr auto ramcfg_row_table = std::to_array<builtin>({
     row_of<^^ramcfg_factory, ^^u5_ramcfg>(
-        {.ip = "RAMCFG", .ip_version_glob = "v1_0_Cube", .families = family::u5}),
+        {.ip              = "RAMCFG",
+         .ip_version_glob = "v1_0_Cube",
+         .families        = family::u5,
+         .lines           = u5_small_lines}),
+    row_of<^^ramcfg_factory, ^^u59_ramcfg>(
+        {.ip              = "RAMCFG",
+         .ip_version_glob = "v1_0_Cube",
+         .families        = family::u5,
+         .lines           = u59_lines}),
     row_of<^^ramcfg_factory, ^^h5_ramcfg>(
         {.ip = "RAMCFG", .ip_version_glob = "v1_0_Cube", .families = family::h5}),
 });

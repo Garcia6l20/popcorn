@@ -1,11 +1,13 @@
 #pragma once
 
+#include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/log.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
+#include <popcorn/periph/model.hpp>
 #include <popcorn/periph/stm32/ramcfg.hpp>
 
 #include <doctest/doctest.h>
@@ -51,12 +53,55 @@ struct rig_spec
   std::vector<std::string> ecc_names;
   bool                     wait_states;
   std::uint32_t            address;
+  std::uint32_t            sram1_start;
+  std::uint32_t            sram1_size;
+  std::uint32_t            sram2_start;
+  std::uint32_t            sram3_start;
+  std::uint64_t            hclk_hz;
+  std::string_view         option_reg;
+  std::string_view         sram13_reset;
 };
 
 auto the_rig() -> rig_spec const&;
 
+inline auto
+    with_option(part_description desc, std::string_view reg, std::string_view field, bool one)
+        -> part_description
+{
+  auto const flash = std::ranges::find(
+      desc.peripherals, std::string_view{"FLASH"}, &popcorn::peripheral_desc::name);
+  REQUIRE(flash != desc.peripherals.end());
+  auto const found = std::ranges::find(flash->registers, reg, &popcorn::register_desc::name);
+  REQUIRE(found != flash->registers.end());
+  auto const bits = std::ranges::find(found->fields, field, &popcorn::field_desc::name);
+  REQUIRE(bits != found->fields.end());
+  auto const mask = ((std::uint64_t{1} << bits->width) - 1) << bits->lsb;
+  found->reset    = one ? (found->reset | mask) : (found->reset & ~mask);
+  return desc;
+}
+
+class dma_probe final : public popcorn::testing::inert_model
+{
+public:
+  explicit dma_probe(popcorn::periph::model_context& ctx) : ctx_{ctx}
+  {}
+
+  [[nodiscard]] auto services() const -> core::machine_services&
+  {
+    return ctx_.services;
+  }
+
+private:
+  popcorn::periph::model_context& ctx_;
+};
+
+struct probe_tag
+{};
+
 struct bench
 {
+  dma_probe* probe{};
+
   rig_spec const&                spec;
   std::unique_ptr<stm32_fixture> f;
   std::vector<core::log_record>  logged;
@@ -76,6 +121,7 @@ struct bench
         *f->target, {
                         {"AHB1ENR", "RAMCFGEN"}
     });
+    settle();
   }
 
   explicit bench(popcorn::testing::no_reset_t) : spec{the_rig()}
@@ -83,6 +129,41 @@ struct bench
     f = std::make_unique<stm32_fixture>(
         popcorn::testing::no_reset, spec.desc(), spec.firmware, popcorn::testing::stm32_options());
     attach();
+  }
+
+  explicit bench(probe_tag) : spec{the_rig()}
+  {
+    auto options = popcorn::testing::stm32_options();
+    options.models["CRC"] =
+        [this](
+            popcorn::periph::model_context& ctx,
+            popcorn::peripheral_desc const&) -> std::shared_ptr<popcorn::periph::model> {
+      auto made = std::make_shared<dma_probe>(ctx);
+      probe     = made.get();
+      return made;
+    };
+    f = std::make_unique<stm32_fixture>(spec.desc(), spec.firmware, std::move(options));
+    REQUIRE(probe != nullptr);
+    f->set("pc", sym(spec.firmware, "idle"));
+    attach();
+    popcorn::testing::enable_clocks(
+        *f->target, {
+                        {"AHB1ENR", "RAMCFGEN"}
+    });
+    settle();
+  }
+
+  explicit bench(part_description desc) : spec{the_rig()}
+  {
+    f = std::make_unique<stm32_fixture>(
+        std::move(desc), spec.firmware, popcorn::testing::stm32_options());
+    f->set("pc", sym(spec.firmware, "idle"));
+    attach();
+    popcorn::testing::enable_clocks(
+        *f->target, {
+                        {"AHB1ENR", "RAMCFGEN"}
+    });
+    settle();
   }
 
   void attach()
@@ -154,6 +235,75 @@ struct bench
     return f->run_to_stop({.max_instructions = icount{4}});
   }
 
+  [[nodiscard]] auto now_ps() const -> std::uint64_t
+  {
+    return f->target->virtual_clock().time().ps;
+  }
+
+  void idle_to(std::uint64_t ps) const
+  {
+    REQUIRE(
+        f->run_to_stop({.max_instructions = icount{100'000'000}, .until_time = vtime{ps}}).reason
+        == stop_reason::time);
+  }
+
+  [[nodiscard]] auto events() const -> std::vector<std::uint64_t>
+  {
+    auto const& units = f->target->description().peripherals;
+    auto const  found =
+        std::ranges::find(units, std::string_view{"RAMCFG"}, &popcorn::peripheral_desc::name);
+    REQUIRE(found != units.end());
+    auto const                 owner = static_cast<std::uint32_t>(found - units.begin());
+    std::vector<std::uint64_t> dues;
+    for(auto const& event : f->target->snapshot().data().events.pending)
+    {
+      if(event.id.owner == owner)
+      {
+        dues.push_back(event.due_ps);
+      }
+    }
+    return dues;
+  }
+
+  [[nodiscard]] auto first_due() const -> std::uint64_t
+  {
+    auto const dues = events();
+    REQUIRE(not dues.empty());
+    return dues.front();
+  }
+
+  [[nodiscard]] auto word(std::uint32_t at) const -> std::uint32_t
+  {
+    auto const value = f->target->mem().read(at, 4);
+    REQUIRE(value.has_value());
+    return static_cast<std::uint32_t>(*value);
+  }
+
+  void put(std::uint32_t at, std::uint32_t value) const
+  {
+    REQUIRE(f->target->mem().write(at, 4, value).has_value());
+  }
+
+  void fill(std::uint32_t start, std::uint32_t bytes, std::uint32_t value) const
+  {
+    for(std::uint32_t at = start; at < start + bytes; at += 0x1000)
+    {
+      put(at, value);
+      put(at + 0xFFC, value);
+    }
+  }
+
+  void erase(unsigned group) const
+  {
+    unlock_erase(group);
+    write(group, "CR", sramer);
+  }
+
+  [[nodiscard]] static auto erase_ps(std::uint32_t bytes, std::uint64_t hz) -> std::uint64_t
+  {
+    return (std::uint64_t{bytes / 4} * 1'000'000'000'000u + hz - 1) / hz;
+  }
+
   void unlock_ecc(unsigned group) const
   {
     write(group, "ECCKEYR", 0xAE);
@@ -187,9 +337,22 @@ struct bench
     return core::encode_snapshot(f->target->snapshot().data());
   }
 
+  void settle() const
+  {
+    idle_to(now_ps() + 1'000'000);
+  }
+
+  void reset(popcorn::reset_kind kind = popcorn::reset_kind::power_on) const
+  {
+    f->target->reset(kind);
+    f->set("pc", sym(spec.firmware, "idle"));
+    settle();
+  }
+
   void pulse_reset() const
   {
     popcorn::testing::rcc_reset_pulse(*f, spec.reset_reg, "RAMCFGRST");
+    settle();
   }
 };
 }
@@ -296,29 +459,367 @@ TEST_CASE("inferred: the key registers read 0 and the ECC key of one SRAM does n
   CHECK(b.read(2, "CR") == 0);
 }
 
-TEST_CASE("SRAMER with or without the erase key completes at once, SRAMBUSY reads 0")
+TEST_CASE("a SRAMER write with the erase key locked is ignored")
 {
   ramcfg_cases::bench const b;
   b.write(2, "CR", ramcfg_cases::sramer);
   CHECK(b.read(2, "CR") == 0);
-  b.unlock_erase(2);
-  b.write(2, "CR", ramcfg_cases::sramer);
-  CHECK(b.read(2, "CR") == 0);
   CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.events().empty());
   b.write(1, "CR", ramcfg_cases::sramer);
   CHECK(b.read(1, "CR") == 0);
+}
+
+TEST_CASE("the erase keys unlock only in the order 0xCA then 0x53, a wrong key relocks")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec = b.spec;
+  struct attempt
+  {
+    std::vector<std::uint32_t> keys;
+    bool                       unlocks;
+  };
+  for(auto const& [keys, unlocks] : {
+          attempt{{0x53, 0xCA},       false},
+          attempt{{0xCB, 0x53},       false},
+          attempt{{0xCA, 0xCA, 0x53}, true },
+          attempt{{0xCA, 0x00, 0x53}, false},
+          attempt{{0xCA, 0x53, 0x00}, false},
+          attempt{{0xCA, 0x53},       true }
+  })
+  {
+    CAPTURE(keys.size());
+    CAPTURE(unlocks);
+    b.write(2, "ERKEYR", 0x00);
+    for(auto const key : keys)
+    {
+      b.write(2, "ERKEYR", key);
+    }
+    b.write(2, "CR", ramcfg_cases::sramer);
+    CHECK((b.read(2, "CR") == ramcfg_cases::sramer) == unlocks);
+    if(unlocks)
+    {
+      b.idle_to(b.now_ps() + ramcfg_cases::bench::erase_ps(0x10000, spec.hclk_hz) + 1'000'000);
+      CHECK(b.read(2, "CR") == 0);
+    }
+  }
+}
+
+TEST_CASE("an erase sets SRAMER and SRAMBUSY, zeroes the SRAM at once and ends after N cycles")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec   = b.spec;
+  auto const                length = ramcfg_cases::bench::erase_ps(0x10000, spec.hclk_hz);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.put(spec.sram2_start - 4, 0x1111'1111);
+  b.put(spec.sram2_start + 0x10000, 0x2222'2222);
+  b.erase(2);
+  auto const at = b.now_ps();
+  CHECK(b.read(2, "CR") == ramcfg_cases::sramer);
+  CHECK(b.read(2, "ISR") == 0x100);
+  CHECK(b.events() == std::vector<std::uint64_t>{at + length});
+  for(auto const offset : {0u, 0x100u, 0x8000u, 0xFFFCu})
+  {
+    CAPTURE(offset);
+    CHECK(b.word(spec.sram2_start + offset) == 0);
+  }
+  CHECK(b.word(spec.sram2_start - 4) == 0x1111'1111);
+  CHECK(b.word(spec.sram2_start + 0x10000) == 0x2222'2222);
+  b.idle_to(at + length - 1'000'000);
+  CHECK(b.read(2, "ISR") == 0x100);
+  b.idle_to(at + length);
+  CHECK(b.read(2, "CR") == 0);
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.events().empty());
+}
+
+TEST_CASE("the erase takes one HCLK cycle per word at every HCLK, a second request changes nothing")
+{
+  ramcfg_cases::bench const b;
+  b.erase(2);
+  auto const first = b.events();
+  REQUIRE(first.size() == 1);
+  b.unlock_erase(2);
+  b.write(2, "CR", ramcfg_cases::sramer);
+  CHECK(b.events() == first);
+  CHECK(b.read(2, "CR") == ramcfg_cases::sramer);
+  b.idle_to(first.front());
+  REQUIRE(b.read(2, "CR") == 0);
+  auto const& rcc = b.f->target->peripheral("RCC").description();
+  for(auto const& entry : rcc.registers)
+  {
+    auto const field =
+        std::ranges::find(entry.fields, std::string_view{"HPRE"}, &popcorn::field_desc::name);
+    if(field == entry.fields.end())
+    {
+      continue;
+    }
+    auto const old = b.f->target->mem().read(rcc.base + entry.offset, 4);
+    REQUIRE(old.has_value());
+    auto const word =
+        static_cast<std::uint32_t>((*old & ~(0xFu << field->lsb)) | (8u << field->lsb));
+    REQUIRE(b.f->target->mem().write(rcc.base + entry.offset, 4, word).has_value());
+  }
+  b.erase(2);
+  auto const due = b.events();
+  REQUIRE(due.size() == 1);
+  CHECK(due.front() - b.now_ps() == 2 * ramcfg_cases::bench::erase_ps(0x10000, b.spec.hclk_hz));
+}
+
+TEST_CASE("a CPU write during the erase lands and survives, the rest of the SRAM reads 0")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec = b.spec;
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.erase(2);
+  b.idle_to(b.now_ps() + 1'000'000);
+  REQUIRE(b.read(2, "ISR") == 0x100);
+  b.put(spec.sram2_start + 0x100, 0x1234'5678);
+  CHECK(b.word(spec.sram2_start + 0x100) == 0x1234'5678);
+  CHECK(b.word(spec.sram2_start + 0xFC) == 0);
+  CHECK(b.word(spec.sram2_start + 0x200) == 0);
+  b.idle_to(b.first_due());
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.word(spec.sram2_start + 0x100) == 0x1234'5678);
+}
+
+TEST_CASE("measured, board-checks 21 row 12: a DMA write during the erase lands and is kept")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::probe_tag{}};
+  auto const&               spec = b.spec;
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.erase(2);
+  b.idle_to(b.now_ps() + 1'000'000);
+  REQUIRE(b.read(2, "ISR") == 0x100);
+  for(std::uint32_t index = 0; index < 64; ++index)
+  {
+    REQUIRE(b.probe->services()
+                .write(
+                    spec.sram2_start + 0x100 + 4 * index, 4, 0xD0D0'0000 + index,
+                    popcorn::initiator::dma)
+                .has_value());
+  }
+  CHECK(b.word(spec.sram2_start + 0xFC) == 0);
+  CHECK(b.word(spec.sram2_start + 0x200) == 0);
+  for(std::uint32_t index : {0u, 31u, 63u})
+  {
+    CAPTURE(index);
+    CHECK(b.word(spec.sram2_start + 0x100 + 4 * index) == 0xD0D0'0000 + index);
+  }
+  b.idle_to(b.first_due());
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.word(spec.sram2_start + 0x100) == 0xD0D0'0000);
+  CHECK(b.word(spec.sram2_start + 0x1FC) == 0xD0D0'003F);
+  CHECK(b.word(spec.sram2_start + 0xFC) == 0);
+  CHECK(b.word(spec.sram2_start + 0x200) == 0);
+}
+
+TEST_CASE("the erase key relocks when the erase ends")
+{
+  ramcfg_cases::bench const b;
+  b.erase(2);
+  b.idle_to(b.first_due());
+  REQUIRE(b.read(2, "CR") == 0);
+  b.write(2, "CR", ramcfg_cases::sramer);
+  CHECK(b.read(2, "CR") == 0);
+  CHECK(b.events().empty());
+}
+
+TEST_CASE("an SRAM3 erase then ECCE then an immediate CPU write raises nothing in this model")
+{
+  ramcfg_cases::bench const b{true};
+  b.fill(b.spec.sram3_start, 0x2000, 0xFFFF'FFFF);
+  b.erase(3);
+  b.idle_to(b.first_due());
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK_NOTHROW(b.put(b.spec.sram3_start, 0x1234'5678));
+  CHECK(b.word(b.spec.sram3_start) == 0x1234'5678);
+}
+
+TEST_CASE("an erase of one SRAM leaves the others, SRAM1 and SRAM3 sizes follow the line")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec = b.spec;
+  b.fill(spec.sram1_start, spec.sram1_size, 0xA5A5'A5A5);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.fill(spec.sram3_start, 0x10000, 0xA5A5'A5A5);
+  b.erase(1);
+  CHECK(b.word(spec.sram1_start) == 0);
+  CHECK(b.word(spec.sram1_start + spec.sram1_size - 4) == 0);
+  CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  b.idle_to(b.first_due());
+  b.erase(3);
+  CHECK(b.word(spec.sram3_start) == 0);
+  CHECK(b.word(spec.sram3_start + 0xFFC) == 0);
+  CHECK(b.word(spec.sram2_start + 0xFFC) == 0xA5A5'A5A5);
+}
+
+TEST_CASE("a BKPSRAM erase zeroes the whole backup SRAM and nothing around it")
+{
+  ramcfg_cases::bench const b;
+  auto const&               desc = b.f->target->description();
+  auto const                region =
+      std::ranges::find(desc.regions, std::string_view{"BKPSRAM_NS"}, &popcorn::region_desc::name);
+  REQUIRE(region != desc.regions.end());
+  b.put(region->start, 0xA5A5'A5A5);
+  b.put(region->start + region->size - 4, 0xA5A5'A5A5);
+  b.erase(5);
+  CHECK(b.word(region->start) == 0);
+  CHECK(b.word(region->start + region->size - 4) == 0);
+  CHECK(b.first_due() - b.now_ps() == ramcfg_cases::bench::erase_ps(region->size, b.spec.hclk_hz));
+}
+
+TEST_CASE("a reset during the erase cancels it and an old due does not end a new erase")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec   = b.spec;
+  auto const                length = ramcfg_cases::bench::erase_ps(0x10000, spec.hclk_hz);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.erase(2);
+  auto const first = b.now_ps();
+  b.idle_to(first + length / 2);
+  b.pulse_reset();
+  CHECK(b.read(2, "CR") == 0);
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.events().empty());
+  CHECK(b.word(spec.sram2_start) == 0);
+  b.erase(2);
+  auto const second = b.now_ps();
+  b.idle_to(first + length);
+  CHECK(b.read(2, "ISR") == 0x100);
+  b.idle_to(second + length);
+  CHECK(b.read(2, "ISR") == 0);
+}
+
+TEST_CASE("a snapshot taken during the erase restores it, the end clears the flags and relocks")
+{
+  ramcfg_cases::bench const b;
+  auto const&               spec   = b.spec;
+  auto const                length = ramcfg_cases::bench::erase_ps(0x10000, spec.hclk_hz);
+  b.erase(2);
+  auto const at = b.now_ps();
+  b.idle_to(at + length / 2);
+  auto const bytes = b.encoded();
+
+  ramcfg_cases::bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(
+      ramcfg_cases::core::snapshot{ramcfg_cases::core::decode_snapshot(bytes)});
+  CHECK(fresh.read(2, "ISR") == 0x100);
+  CHECK(fresh.events() == std::vector<std::uint64_t>{at + length});
+  fresh.write(2, "CR", ramcfg_cases::sramer);
+  CHECK(fresh.events().size() == 1);
+  fresh.idle_to(at + length);
+  CHECK(fresh.read(2, "CR") == 0);
+  CHECK(fresh.read(2, "ISR") == 0);
+  fresh.write(2, "CR", ramcfg_cases::sramer);
+  CHECK(fresh.read(2, "CR") == 0);
+}
+
+TEST_CASE("RM0456 7.9.2 and RM0481 7.11: ECCE is set after a reset by an ECC option bit of 0")
+{
+  auto const& spec = ramcfg_cases::the_rig();
+  struct option
+  {
+    unsigned         group;
+    std::string_view field;
+  };
+  for(auto const& [group, field] : {
+          option{2, "SRAM2_ECC" },
+          option{3, "SRAM3_ECC" },
+          option{5, "BKPRAM_ECC"}
+  })
+  {
+    CAPTURE(field);
+    ramcfg_cases::bench const b{
+        ramcfg_cases::with_option(spec.desc(), spec.option_reg, field, false)};
+    for(auto const other : spec.ecc)
+    {
+      CAPTURE(other);
+      CHECK(b.read(other, "CR") == (other == group ? ramcfg_cases::ecce : 0));
+    }
+    b.write(group, "CR", 0);
+    CHECK(b.read(group, "CR") == ramcfg_cases::ecce);
+    b.unlock_ecc(group);
+    b.write(group, "CR", 0);
+    CHECK(b.read(group, "CR") == 0);
+    b.pulse_reset();
+    CHECK(b.read(group, "CR") == ramcfg_cases::ecce);
+    b.reset(popcorn::reset_kind::software);
+    CHECK(b.read(group, "CR") == ramcfg_cases::ecce);
+  }
+}
+
+TEST_CASE("the delivery option values erase no SRAM at a system reset and a loader image survives")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::the_rig().desc()};
+  auto const&               spec = b.spec;
+  b.fill(spec.sram1_start, 0x2000, 0xA5A5'A5A5);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.reset();
+  CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  for(auto const kind :
+      {popcorn::reset_kind::software, popcorn::reset_kind::pin, popcorn::reset_kind::watchdog})
+  {
+    b.reset(kind);
+    CHECK(b.word(spec.sram1_start) == 0xA5A5'A5A5);
+    CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+    CHECK(b.read(2, "ISR") == 0);
+  }
+}
+
+TEST_CASE("inferred: SRAM2_RST 0 erases SRAM2 at a system reset and SRAMBUSY runs for N cycles")
+{
+  auto const&               spec = ramcfg_cases::the_rig();
+  ramcfg_cases::bench const b{
+      ramcfg_cases::with_option(spec.desc(), spec.option_reg, "SRAM2_RST", false)};
+  b.fill(spec.sram1_start, 0x2000, 0xA5A5'A5A5);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.reset();
+  CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  b.pulse_reset();
+  CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  b.reset(popcorn::reset_kind::software);
+  b.f->set("pc", ramcfg_cases::sym(spec.firmware, "idle"));
+  auto const at = b.now_ps();
+  CHECK(b.word(spec.sram2_start) == 0);
+  CHECK(b.word(spec.sram2_start + 0xFFC) == 0);
+  CHECK(b.word(spec.sram1_start) == 0xA5A5'A5A5);
+  CHECK(b.read(2, "ISR") == 0x100);
+  CHECK(b.read(2, "CR") == 0);
+  auto const due = b.events();
+  REQUIRE(due.size() == 1);
+  CHECK(due.front() > at);
+  b.idle_to(due.front());
+  CHECK(b.read(2, "ISR") == 0);
+}
+
+TEST_CASE("inferred: the SRAM1 and SRAM3 reset option erases both and leaves SRAM2 alone")
+{
+  auto const&               spec = ramcfg_cases::the_rig();
+  ramcfg_cases::bench const b{
+      ramcfg_cases::with_option(spec.desc(), spec.option_reg, spec.sram13_reset, false)};
+  b.fill(spec.sram1_start, 0x2000, 0xA5A5'A5A5);
+  b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.fill(spec.sram3_start, 0x10000, 0xA5A5'A5A5);
+  b.reset(popcorn::reset_kind::software);
+  CHECK(b.word(spec.sram1_start) == 0);
+  CHECK(b.word(spec.sram3_start) == 0);
+  CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  CHECK(b.read(1, "ISR") == 0x100);
+  CHECK(b.read(3, "ISR") == 0x100);
+  CHECK(b.read(2, "ISR") == 0);
 }
 
 TEST_CASE("measured, board-checks 23 rows E1 and E2: an error sets its flag only with its IER bit")
 {
   ramcfg_cases::bench const b;
   auto&                     hook = b.injector();
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
   hook.raise_ecc_error("SRAM2", b.spec.address, false);
   hook.raise_ecc_error("SRAM2", b.spec.address, true);
   CHECK(b.read(2, "ISR") == 0);
   CHECK(b.read(2, "SEAR") == 0);
   CHECK(b.read(2, "DEAR") == 0);
-  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
   b.write(2, "IER", ramcfg_cases::seie);
   hook.raise_ecc_error("SRAM2", b.spec.address, true);
   CHECK(b.read(2, "ISR") == 0);
@@ -499,7 +1000,7 @@ TEST_CASE("measured, board-checks 23 row W5: WPR bits only set, no key, reset cl
   CHECK(b.peek(2, "WPR2") == 0);
   REQUIRE(b.store(2, "WPR1", 1).reason == popcorn::stop_reason::user);
   REQUIRE(b.store(2, "WPR2", 1).reason == popcorn::stop_reason::user);
-  b.f->target->reset();
+  b.reset();
   CHECK(b.peek(2, "WPR1") == 0);
   CHECK(b.peek(2, "WPR2") == 0);
 }
@@ -540,7 +1041,7 @@ TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key 
   b.write(2, "CR", 0);
   CHECK(b.read(2, "CR") == ramcfg_cases::ecce);
   b.unlock_ecc(2);
-  b.f->target->reset();
+  b.reset();
   CHECK(b.read(2, "CR") == 0);
   b.write(2, "CR", ramcfg_cases::ecce);
   b.write(2, "CR", 0);

@@ -37,15 +37,15 @@
    50324000000
   ]
  ],
- "snapshots": "a9edb46ad8c466f8",
+ "snapshots": "ac7175acbee1f0f1",
  "uart": "379d40ac54c27b01",
  "trace": [
-  "e7922a18b12a6e8f",
-  6258
+  "c813d32a7b47345d",
+  6259
  ],
  "trace_blocks": [
-  "b9d68cdd1f2d96e6",
-  11934
+  "a24c4bce34293200",
+  11935
  ],
  "coverage": [
   "b7c4bd70f93d01bd",
@@ -53,11 +53,11 @@
   422
  ],
  "trace_mmio": [
-  "6b24a9c2d8b34cd9",
-  2121
+  "0fca17dc41c9029f",
+  2122
  ],
  "trace_pc": [
-  "a35eac952e27bee1",
-  7796
+  "c09bfda549a30d1f",
+  7797
  ]
 }
