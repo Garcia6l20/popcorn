@@ -1841,6 +1841,52 @@ TEST_CASE("ADSTP stops the triggers: TIM15 schedules nothing at its next update"
 }
 
 TEST_CASE(
+    "EXTSEL 6 and 16 take exti11 and exti15, a SWIER1 write of the line starts a scan tLATR later "
+    "and a write of another line starts nothing, inferred")
+{
+  for(auto const& [value, line] : {
+          std::pair{6u,  11u},
+          std::pair{16u, 15u}
+  })
+  {
+    CAPTURE(value);
+    adc_fixture const             f;
+    std::vector<core::log_record> logged;
+    auto const                    sink = recorder(f, logged);
+    downstream_scan(f, ovrmod | exten_rising | extsel(value));
+    static_cast<void>(start_scan(f));
+    f.write("EXTI", "EXTI_SWIER1", 1u << (line - 1));
+    f.run_until(f.now() + 2 * scan_ps);
+    CHECK(f.isr("EOS") == 0);
+    CHECK(f.cr("ADSTART") == 1);
+    auto const edge = f.now();
+    f.write("EXTI", "EXTI_SWIER1", 1u << line);
+    f.run_until(edge + latency + scan_ps);
+    CHECK(f.isr("EOS") == 1);
+    CHECK(logged.empty());
+  }
+}
+
+TEST_CASE(
+    "inferred: EXTEN falling starts a scan on the same SWIER1 event as EXTEN rising, the exti "
+    "pulse "
+    "has both edges so the polarity bits do not tell them apart")
+{
+  for(auto const exten : {exten_rising, exten_falling})
+  {
+    CAPTURE(exten);
+    adc_fixture const f;
+    downstream_scan(f, ovrmod | exten | extsel(6));
+    static_cast<void>(start_scan(f));
+    auto const edge = f.now();
+    f.write("EXTI", "EXTI_SWIER1", 1u << 11);
+    f.run_until(edge + latency + scan_ps + us);
+    CHECK(f.isr("EOS") == 1);
+    CHECK(f.cr("ADSTART") == 1);
+  }
+}
+
+TEST_CASE(
     "EXTSEL selecting a signal no model produces logs once per selection and converts nothing")
 {
   struct selection
@@ -1849,8 +1895,6 @@ TEST_CASE(
     std::string_view signal;
   };
   for(auto const [value, signal] : {
-          selection{6,  "trigger exti11"    },
-          selection{16, "trigger exti15"    },
           selection{10, "trigger tim1_trgo2"},
           selection{17, "reserved"          },
           selection{31, "reserved"          },
@@ -1874,7 +1918,7 @@ TEST_CASE(
     CHECK(logged[0].message.contains(signal));
   }
   adc_fixture const f{u575(), {}, true, true};
-  downstream_scan(f, ovrmod | exten_rising | extsel(6));
+  downstream_scan(f, ovrmod | exten_rising | extsel(10));
   CHECK_THROWS_AS(
       static_cast<void>(
           f.target->mem().write(f.at("ADC1", "ADC_CR"), 4, advregen | aden | adstart)),

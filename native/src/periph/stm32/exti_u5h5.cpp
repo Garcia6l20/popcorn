@@ -49,8 +49,16 @@ struct exti_u5h5_state
  * @group u5,h5 rule "Trigger signals"
  * - Every event of a line, a pin edge that sets `EXTI_RPR1` or `EXTI_FPR1` and a write of
  *   `EXTI_SWIER1`, gives a pulse on the trigger signal `exti<n>` of the line at that instant, 1 ps
- *   wide, which a model such as the DTS takes as its hardware trigger. The pulse does not wait for
- *   the line to be unmasked. The signal carries pulses, so it has no level.
+ *   wide, which a model such as the DTS or an ADC takes as its hardware trigger, inferred. Only a
+ *   `EXTI_SWIER1` write is measured, as a start of the DTS through `TS1_INTRIG_SEL` 4. The pulse
+ *   waits for `EXTI_RTSR1` or `EXTI_FTSR1` on a pin edge and not for the line to be unmasked. If
+ *   silicon carries the output of the line's mux, an edge reaches the consumer with no edge
+ *   register set.
+ * - The pulse has a rising and a falling edge 1 ps apart, so the polarity bits of an ADC do not
+ *   distinguish the edges of an `exti` selection: `EXTEN` rising, falling and both start on the
+ *   same event, inferred.
+ * - The signal has no level, so a consumer that selects a line already active gets no edge,
+ *   inferred.
  */
 class exti_u5h5 final : public dispatch_model<exti_u5h5, exti_u5h5_state>,
                         public exti_input,

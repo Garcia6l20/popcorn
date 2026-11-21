@@ -1,6 +1,7 @@
 #include "die_temperature.hpp"
 #include "dts_rows.hpp"
 #include "model_base.hpp"
+#include "trigger_signal.hpp"
 
 #include <popcorn/core/clock.hpp>
 
@@ -51,8 +52,12 @@ struct dts_state
  *        only while `TS1_ITEEN` is set, `ICIFR` clears it, and `DTS_IRQn` is high while both are
  *        set. `T0VALR1` and `RAMPVALR` read the factory constants of the variant and `DR` is read
  *        only. A reset, the RCC `DTSRST` included, cancels the sequence. `CFGR1` values are read at
- *        the start, a later change leaves the running measurement alone. The hardware triggers, the
- *        thresholds and the asynchronous flags are not modelled and `OR` is plain storage.
+ *        the start, a later change leaves the running measurement alone. `TS1_ITLF` and
+ *        `TS1_ITHF` set with the end of a measurement when the count is at or below `TS1_LITTHD`
+ *        or at or above `TS1_HITTHD` and their own enable is set, and drive `DTS_IRQn` as
+ *        `TS1_ITEF` does. In LSE mode `TS1_AITEF`, `TS1_AITLF` and `TS1_AITHF` set the same way.
+ *        `TS1_INTRIG_SEL` 1 to 4 starts a measurement on a rising edge of `lptim1_ch1`,
+ *        `lptim2_ch1`, `lptim3_ch1` or `exti13` while `TS1_RDY` is set. `OR` is plain storage.
  *
  * @limits dts DTS
  *
@@ -63,8 +68,7 @@ struct dts_state
  * @group h5 unmodelled
  * - A description without the `DTS_IRQn` number, one built with no CMSIS header, gets no interrupt
  *   line.
- * - The thresholds `ITR1`, the flags `TS1_ITLF`, `TS1_ITHF` and the asynchronous flags, and the
- *   hardware triggers `TS1_INTRIG_SEL` other than 0, which a software start does not follow.
+ * - The line `dts_wkup` of the asynchronous flags, which wakes Sleep and Stop.
  * - The Sleep and Stop modes where only the LSE runs, RM0481 29.3.4.
  *
  * @group h5 note "Measured"
@@ -74,11 +78,21 @@ struct dts_state
  *   SMP_TIME 15 extrapolates the measured 1 to 14. Measured on an STM32H573IIKxQ, 2026-11-17.
  * - `DR` is an integer count and follows the formula to one count in both modes, 43 to 44 at
  *   SMP_TIME 1 and 657 to 659 at 15 in PCLK mode. Measured on an STM32H573IIKxQ, 2026-11-17.
+ * - The thresholds compare the raw `DR` count in PCLK mode: `ITR1` 0xFFFF0000, 0x00000000,
+ *   0xFFFFFFFF, 0x00AA0000, 0xFFFF00B4 and 0x00B400AA at `DR` 175 give `SR` 0x1, 0x5, 0x3, 0x5,
+ *   0x3 and 0x1. The asynchronous flags never set in PCLK mode and `ICIFR` 0x77 clears every flag.
+ *   Measured on an STM32H573IIKxQ, 2026-11-17.
+ * - `TS1_INTRIG_SEL` 1 to 3 start a measurement from the rising edge of an LPTIM CH1 in PWM mode
+ *   and 4 from a software `EXTI13` event, with `TS1_RDY` set. Measured on an STM32H573IIKxQ,
+ *   2026-11-17.
  *
  * @group h5 deviation "Differs from the STM32H5 silicon"
  * - `TS1_RDY` rises 116 us after `TS1_EN`, the datasheet maximum. Silicon measured 83 to 224 us on
  *   an STM32H573IIKxQ, 2026-11-17, so a firmware fixed wait between 116 and 224 us passes here and
  *   can fail on silicon.
+ * - `TS1_INTRIG_SEL` 5 is refused: one warning, ModelError under strict_peripherals, no
+ *   measurement. On silicon a measurement starts by itself 1909 cycles after `TS1_EN`, not
+ *   understood. Measured on an STM32H573IIKxQ, 2026-11-17.
  * - `DR` carries no jitter: one count per temperature, silicon moves by one count between runs.
  * - In PCLK mode `TS1_RDY` rises with `TS1_ITEF`. On silicon it is erratic, medians of 900 to
  *   339000 cycles with ranges up to 2.6 million, unrelated to SMP_TIME, measured.
@@ -103,16 +117,35 @@ struct dts_state
  * - A write to `T0VALR1` or `RAMPVALR` is ignored with one warning and raises ModelError under
  *   strict_peripherals, inferred.
  * - `TS1_EN` cleared cancels the sequence and clears `TS1_RDY`, the flags stay, inferred.
+ * - Equality at a threshold sets the flag, RM0481 29.5.1 says "equal or higher" and "equal or
+ *   lower", the board cases were all strict, inferred.
+ * - A threshold flag needs its own enable as `TS1_ITEF` does, the board cases had all enables set,
+ *   inferred.
+ * - In LSE mode the thresholds compare the count the same way, so a higher temperature trips
+ *   `TS1_ITHF`, and `TS1_AITEF`, `TS1_AITLF` and `TS1_AITHF` set with their enables, inferred, not
+ *   measured.
+ * - A hardware trigger starts the measurement at the edge with no latency and does not need
+ *   `TS1_START`, inferred. A falling edge and a rising edge with `TS1_RDY` clear are ignored.
+ * - A trigger source already high when `TS1_INTRIG_SEL` selects it gives a rising edge, inferred,
+ *   RM0481 29.3.12. The `exti13` signal has no level, so selecting it while its line is active
+ *   gives no edge.
+ * - `TS1_INTRIG_SEL` 6 to 15, reserved in Table 299, and a source no model produces are refused
+ *   as the selector 5 is, inferred.
  */
-class dts final : public dispatch_model<dts, dts_state>, public bus_reset_listener
+class dts final : public dispatch_model<dts, dts_state>,
+                  public bus_reset_listener,
+                  public trigger_sink
 {
 public:
   dts(model_context& ctx, peripheral_desc const& desc, dts_variant const& variant);
 
-  void reset(register_file& regs, reset_kind kind) override;
-  void on_bus_reset() override;
-  void on_event(std::uint32_t kind, std::uint64_t payload) override;
-  void load(std::span<std::byte const> in) override;
+  void               reset(register_file& regs, reset_kind kind) override;
+  void               on_bus_reset() override;
+  void               on_event(std::uint32_t kind, std::uint64_t payload) override;
+  void               load(std::span<std::byte const> in) override;
+  [[nodiscard]] auto listens(std::string_view signal) const -> bool override;
+  [[nodiscard]] auto can_listen(std::string_view signal) const -> bool override;
+  void triggered(std::string_view signal, trigger_edge edge, trigger_time at) override;
 
   void control_written(std::uint32_t old, std::uint32_t now);
   void enable_written(std::uint32_t old, std::uint32_t now);
@@ -126,11 +159,15 @@ private:
   void               restore_reset_values();
   void               resolve_source();
   void               cancel_events();
-  void               schedule(std::uint32_t kind, std::uint64_t ps);
-  void               start_measurement();
+  void               schedule(std::uint32_t kind, std::uint64_t from, std::uint64_t ps);
+  void               start_measurement(std::uint64_t from);
   void               maybe_start();
   void               set_ready();
   void               refresh_line();
+  void               set_flags();
+  void               select_trigger(std::uint32_t old, std::uint32_t now);
+  void               hardware_start(std::uint64_t from);
+  void               set_if(field_ref flag, field_ref enable, bool when);
   [[nodiscard]] auto die_celsius() -> double;
   [[nodiscard]] auto ready() const -> bool;
   [[nodiscard]] auto calibration_cycles(std::uint32_t divider) const -> std::uint64_t;
@@ -158,6 +195,18 @@ private:
   field_ref               rdy_;
   field_ref               itef_;
   field_ref               iteen_;
+  field_ref               itlf_;
+  field_ref               ithf_;
+  field_ref               aitef_;
+  field_ref               aitlf_;
+  field_ref               aithf_;
+  field_ref               itlen_;
+  field_ref               ithen_;
+  field_ref               aiteen_;
+  field_ref               aitlen_;
+  field_ref               aithen_;
+  field_ref               low_;
+  field_ref               high_;
   field_ref               mfreq_;
   die_temperature_source* source_{};
   bool                    source_looked_{};
@@ -165,6 +214,7 @@ private:
   bool                    divider_logged_{};
   bool                    stopped_logged_{};
   bool                    no_source_logged_{};
+  std::array<bool, 16>    trigger_logged_{};
 };
 
 auto has_interrupt(model_context const& ctx) -> bool
@@ -195,7 +245,13 @@ dts::dts(model_context& ctx, peripheral_desc const& desc, dts_variant const& var
       smp_{field("CFGR1", "TS1_SMP_TIME")}, refclk_{field("CFGR1", "REFCLK_SEL")},
       quick_{field("CFGR1", "Q_MEAS_OPT")}, divider_{field("CFGR1", "HSREF_CLK_DIV")},
       rdy_{field("SR", "TS1_RDY")}, itef_{field("SR", "TS1_ITEF")},
-      iteen_{field("ITENR", "TS1_ITEEN")}, mfreq_{field("DR", "TS1_MFREQ")}
+      iteen_{field("ITENR", "TS1_ITEEN")}, itlf_{field("SR", "TS1_ITLF")},
+      ithf_{field("SR", "TS1_ITHF")}, aitef_{field("SR", "TS1_AITEF")},
+      aitlf_{field("SR", "TS1_AITLF")}, aithf_{field("SR", "TS1_AITHF")},
+      itlen_{field("ITENR", "TS1_ITLEN")}, ithen_{field("ITENR", "TS1_ITHEN")},
+      aiteen_{field("ITENR", "TS1_AITEEN")}, aitlen_{field("ITENR", "TS1_AITLEN")},
+      aithen_{field("ITENR", "TS1_AITHEN")}, low_{field("ITR1", "TS1_LITTHD")},
+      high_{field("ITR1", "TS1_HITTHD")}, mfreq_{field("DR", "TS1_MFREQ")}
 {}
 
 auto dts::ready() const -> bool
@@ -226,6 +282,35 @@ void dts::load(std::span<std::byte const> in)
   resolve_source();
 }
 
+auto dts::listens(std::string_view signal) const -> bool
+{
+  auto const select = trigger_.of(regs_.peek(control_.offset));
+  return select >= 1
+     and select <= variant_.trigger_signals.size()
+     and variant_.trigger_signals[select - 1u] == signal;
+}
+
+auto dts::can_listen(std::string_view signal) const -> bool
+{
+  return std::ranges::contains(variant_.trigger_signals, signal);
+}
+
+void dts::hardware_start(std::uint64_t from)
+{
+  if(get(regs_, enabled_) != 0 and ready() and state_.measuring == 0)
+  {
+    start_measurement(from);
+  }
+}
+
+void dts::triggered(std::string_view signal, trigger_edge edge, trigger_time at)
+{
+  if(edge == trigger_edge::rising and listens(signal))
+  {
+    hardware_start(at.ps);
+  }
+}
+
 auto dts::die_celsius() -> double
 {
   resolve_source();
@@ -246,11 +331,10 @@ auto dts::calibration_cycles(std::uint32_t divider) const -> std::uint64_t
   return variant_.pclk_cal_d1 + (std::uint64_t{d - 1} * span + 31) / 63;
 }
 
-void dts::schedule(std::uint32_t kind, std::uint64_t ps)
+void dts::schedule(std::uint32_t kind, std::uint64_t from, std::uint64_t ps)
 {
   state_.event[kind] =
-      ctx_.events.schedule_at(vtime{ctx_.clock.time().ps + ps}, kind, state_.generation, ctx_.clock)
-      + 1;
+      ctx_.events.schedule_at(vtime{from + ps}, kind, state_.generation, ctx_.clock) + 1;
 }
 
 void dts::cancel_events()
@@ -271,7 +355,9 @@ void dts::refresh_line()
   {
     return;
   }
-  if(get(regs_, itef_) != 0 and get(regs_, iteen_) != 0)
+  if((get(regs_, itef_) != 0 and get(regs_, iteen_) != 0)
+     or (get(regs_, itlf_) != 0 and get(regs_, itlen_) != 0)
+     or (get(regs_, ithf_) != 0 and get(regs_, ithen_) != 0))
   {
     line_->raise();
   }
@@ -279,6 +365,31 @@ void dts::refresh_line()
   {
     line_->lower();
   }
+}
+
+void dts::set_if(field_ref flag, field_ref enable, bool when)
+{
+  if(when and get(regs_, enable) != 0)
+  {
+    update(regs_, flag, 1);
+  }
+}
+
+void dts::set_flags()
+{
+  auto const count = get(regs_, mfreq_);
+  auto const low   = count <= get(regs_, low_);
+  auto const high  = count >= get(regs_, high_);
+  set_if(itef_, iteen_, true);
+  set_if(itlf_, itlen_, low);
+  set_if(ithf_, ithen_, high);
+  if(state_.lse_mode != 0)
+  {
+    set_if(aitef_, aiteen_, true);
+    set_if(aitlf_, aitlen_, low);
+    set_if(aithf_, aithen_, high);
+  }
+  refresh_line();
 }
 
 void dts::maybe_start()
@@ -290,7 +401,7 @@ void dts::maybe_start()
      and ready()
      and state_.measuring == 0)
   {
-    start_measurement();
+    start_measurement(ctx_.clock.time().ps);
   }
 }
 
@@ -301,7 +412,7 @@ void dts::set_ready()
   maybe_start();
 }
 
-void dts::start_measurement()
+void dts::start_measurement(std::uint64_t from)
 {
   auto const     control = regs_.peek(control_.offset);
   auto const     smp_raw = smp_.of(control);
@@ -355,7 +466,7 @@ void dts::start_measurement()
   }
   auto const whole = static_cast<std::uint64_t>(std::floor(count));
   state_.mfreq     = static_cast<std::uint32_t>(whole);
-  schedule(ready_falls, variant_.rdy_fall_ps);
+  schedule(ready_falls, from, variant_.rdy_fall_ps);
   if(not ends)
   {
     return;
@@ -366,10 +477,10 @@ void dts::start_measurement()
     auto const cycles = whole + calibration_cycles(divider);
     duration_ps       = (cycles * ps_per_second + hz - 1) / hz;
   }
-  schedule(measurement_ends, duration_ps);
+  schedule(measurement_ends, from, duration_ps);
   if(lse)
   {
-    schedule(ready_after_end, duration_ps + variant_.lse_ready_ps);
+    schedule(ready_after_end, from, duration_ps + variant_.lse_ready_ps);
   }
 }
 
@@ -391,11 +502,7 @@ void dts::on_event(std::uint32_t kind, std::uint64_t payload)
     case measurement_ends:
     {
       update(regs_, mfreq_, state_.mfreq);
-      if(get(regs_, iteen_) != 0)
-      {
-        update(regs_, itef_, 1);
-        refresh_line();
-      }
+      set_flags();
       if(state_.lse_mode == 0)
       {
         set_ready();
@@ -410,13 +517,71 @@ void dts::on_event(std::uint32_t kind, std::uint64_t payload)
   }
 }
 
+void dts::select_trigger(std::uint32_t old, std::uint32_t now)
+{
+  auto const select = trigger_.of(now);
+  if(select == trigger_.of(old))
+  {
+    return;
+  }
+  constexpr std::uint32_t plays = 5;
+  auto const              known = select >= 1 and select <= variant_.trigger_signals.size();
+  auto const signal = known ? variant_.trigger_signals[select - 1u] : std::string_view{};
+  if(select != 0 and (not known or trigger_source_of(ctx_.peers, signal) == nullptr))
+  {
+    if(ctx_.strict_peripherals)
+    {
+      regs_.poke(control_.offset, old);
+    }
+    warn_once_or_refuse(trigger_logged_[select], "CFGR1", control_.offset, [&] {
+      if(select == plays)
+      {
+        return std::string{
+            "TS1_INTRIG_SEL 5 is the PLAY output ts1_trg4 of RM0481 Table 184 and the part has "
+            "no PLAY, silicon starts a measurement 1909 cycles after TS1_EN by itself, not "
+            "understood, no measurement starts"};
+      }
+      if(not known)
+      {
+        return std::format(
+            "TS1_INTRIG_SEL {} is reserved in RM0481 Table 299, no measurement starts", select);
+      }
+      return std::format(
+          "TS1_INTRIG_SEL {}: the trigger {} is produced by no model, no measurement starts",
+          select, signal);
+    });
+  }
+  auto const note = [&](std::uint8_t at) {
+    if(at != 0)
+    {
+      static_cast<void>(interest_changed(ctx_.peers, variant_.trigger_signals[at - 1u]));
+    }
+  };
+  auto const target = known ? static_cast<std::uint8_t>(select) : std::uint8_t{0};
+  auto const before = trigger_.of(old);
+  auto const was    = before >= 1 and before <= variant_.trigger_signals.size()
+                        ? static_cast<std::uint8_t>(before)
+                        : std::uint8_t{0};
+  note(was);
+  note(target);
+  if(target != 0)
+  {
+    auto const* const source = trigger_source_of(ctx_.peers, signal);
+    if(source != nullptr and source->level(signal).value_or(false))
+    {
+      hardware_start(ctx_.clock.time().ps);
+    }
+  }
+}
+
 void dts::control_written(std::uint32_t old, std::uint32_t now)
 {
+  select_trigger(old, now);
   auto const was = enabled_.of(old) != 0;
   auto const is  = enabled_.of(now) != 0;
   if(is and not was)
   {
-    schedule(ready_after_enable, variant_.enable_ps);
+    schedule(ready_after_enable, ctx_.clock.time().ps, variant_.enable_ps);
   }
   else if(was and not is)
   {

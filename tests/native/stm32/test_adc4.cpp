@@ -1335,7 +1335,7 @@ TEST_CASE(
     std::string_view phrase;
   };
   for(auto const& [reg, value, selection, phrase] : {
-          function{"CFGR1", (1u << 10) | (7u << 6),                1u << pa4, "EXTSEL 7"                },
+          function{"CFGR1", 1u << 10,                              1u << pa4, "EXTSEL 0"                },
           function{"CFGR2", (1u << 0) | (9u << 5),                 1u << pa4, "OVSS 9 to 15"            },
           function{
                    "CFGR1", (1u << 23) | (1u << 22) | (24u << 26), 1u << pa4,
@@ -1716,8 +1716,7 @@ TEST_CASE(
     f.put("ADC4", "PWR", "DPD", 1);
     f.put("ADC4", "PWR", "VREFPROT", 1);
     f.write("CR", advregen | aden);
-    f.write(
-        "CFGR1", (1u << 10) | (7u << 6) | (1u << 23) | (1u << 22) | (24u << 26) | cont | discen);
+    f.write("CFGR1", (1u << 10) | (1u << 23) | (1u << 22) | (24u << 26) | cont | discen);
     f.write("CFGR2", (1u << 0) | (9u << 5));
     f.write("CHSELRMOD0", (1u << pa4) | (1u << 12));
   };
@@ -1937,6 +1936,31 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "RM0456 Table 329: EXTSEL 7 takes exti15, a SWIER1 write of line 15 starts the sequence tLATR "
+    "later and a write of another line starts nothing, inferred")
+{
+  adc4_fixture const            f;
+  std::vector<core::log_record> logged;
+  auto const                    sink = recorder(f, logged);
+  arm(f, exten_rising, 7);
+  f.port().drive(pa4, 900'000);
+  CHECK(logged.empty());
+  CHECK(f.cr("ADSTART") == 1);
+  CHECK(f.dues().empty());
+  f.write("EXTI", "EXTI_SWIER1", 1u << 14);
+  f.run_until(f.now() + 4 * slow_latency);
+  CHECK(f.isr("EOS") == 0);
+  auto const edge = f.now();
+  f.write("EXTI", "EXTI_SWIER1", 1u << 15);
+  REQUIRE(f.dues().size() == 1);
+  CHECK(f.dues()[0] == edge + slow_latency);
+  f.run_until(edge + slow_latency + slow_halves(28));
+  CHECK(f.isr("EOS") == 1);
+  CHECK(f.read("DR") == code_of(900'000));
+  CHECK(logged.empty());
+}
+
 TEST_CASE("RM0456 Table 329: EXTSEL 1 takes the capture/compare event tim1_cc4, inferred")
 {
   adc4_fixture const f;
@@ -2042,13 +2066,12 @@ TEST_CASE("ADSTP stops the triggers: the timer schedules nothing at its next upd
 }
 
 TEST_CASE(
-    "EXTSEL selecting tim1_trgo2 or exti15, which no model produces, logs once per selection and "
+    "EXTSEL selecting tim1_trgo2, which no model produces, logs once per selection and "
     "converts nothing, a "
     "model_error when strict that keeps ADC_CR")
 {
   for(auto const& [selection, signal] : {
-          std::pair{0u, std::string_view{"tim1_trgo2"}},
-          std::pair{7u, std::string_view{"exti15"}    }
+          std::pair{0u, std::string_view{"tim1_trgo2"}}
   })
   {
     CAPTURE(signal);

@@ -1094,7 +1094,8 @@ struct adc_clock
  *        the selected signal's source when its listening starts or stops. The `timx_ocy`
  *        selections of RM0456 Table 307 and RM0481 Table 282 take the timer's `timx_ccy`, its
  *        capture/compare event pulse, as the LL driver names them "channel y event (capture
- *        compare)", inferred. The EXTI lines 11 and 15 have no source on these families. A
+ *        compare)", inferred. EXTSEL 6 and 16 take the `exti11` and `exti15` signals of the EXTI,
+ *        a pin edge or a `EXTI_SWIER1` write of the line, inferred. A
  *        selection no model produces, the reserved EXTSEL 17 and 22 to 31 included, logs a
  *        warning once per selection when ADC1 starts listening to it, a model_error under
  *        strict_peripherals, and no conversion starts. A config_error or model_error the
@@ -1376,6 +1377,12 @@ struct adc_clock
  *   sampling length, SAR length, sample count, end time and sample times from its start and the
  *   write takes effect from the next conversion, inferred. The result code, its alignment and
  *   the watchdog compares read the stored RES of the moment they are computed, inferred.
+ *
+ * @group u5,h5 rule "EXTI trigger selections"
+ * - `EXTSEL` 6 and 16 take the `exti11` and `exti15` pulses of the EXTI, a pin edge or an
+ *   `EXTI_SWIER1` write of the line. The pulse has both edges 1 ps apart, so `EXTEN` 01, 10 and
+ *   11 start on the same event, the polarity bits do not distinguish the edges of an `exti`
+ *   selection, inferred.
  *
  * @group u5,h5 rule "AWDFILT1 on a scan"
  * - AWD1 counts the consecutive out-of-window results of its guarded channels only. On a two-rank

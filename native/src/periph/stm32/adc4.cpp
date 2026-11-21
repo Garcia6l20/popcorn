@@ -240,8 +240,10 @@ using source_ptr = internal_analog_source const*;
  *        timers do from their own events.
  *        The `lptim1_ch1` and `lptim3_ch2` selections take the outputs of the LPTIM model, a
  *        rise and a fall at the instant the output changes. A selection no model produces,
- *        `tim1_trgo2` and `exti15` today, is logged once per selection at the ADSTART, a
- *        model_error under strict_peripherals that keeps ADC_CR, and ADSTART waits for it.
+ *        `tim1_trgo2` today, is logged once per selection at the ADSTART, a
+ *        model_error under strict_peripherals that keeps ADC_CR, and ADSTART waits for it. The
+ *        `exti15` selection takes the signal of EXTI line 15, a pin edge or an `EXTI_SWIER1`
+ *        write, inferred.
  *
  *        DMA, RM0456 34.4.23: DMAEN 1 holds the `adc4_dma` request high while EOC is set and OVR
  *        clear. A DMA read of ADC_DR clears EOC and drops it, and an overrun blocks it until
@@ -324,8 +326,8 @@ using source_ptr = internal_analog_source const*;
  * Not modelled, each logged once at the `ADSTART` that uses it, a model_error under
  * strict_peripherals that keeps `ADC_CR`:
  *
- * - The triggers `tim1_trgo2` and `exti15`, `EXTSEL` 0 and 7: no model produces them, `ADSTART`
- *   stays set and nothing converts.
+ * - The trigger `tim1_trgo2`, `EXTSEL` 0: no model produces it, `ADSTART` stays set and nothing
+ *   converts.
  * - `AUTOFF` with `DPD`, the autonomous mode of RM0456 34.4.24: its clock requests and LDO
  *   power-off are not modelled, the conversions run as with `AUTOFF` alone. `DPD` alone is stored.
  * - `VIN[12]`, VCORE, and `VIN[14]`, VBAT / 4, with `VBATEN` in the sequence: they convert 0, the
@@ -396,6 +398,9 @@ using source_ptr = internal_analog_source const*;
  *   Table 329. `EXTEN` 01 takes the rise of the output, 10 its fall and 11 both, each at the
  *   instant the output changes, and the sequence starts tLATR after it. The ADC listens from
  *   `ADSTART` with the LPTIM running or not.
+ * - `EXTSEL` 7 takes the `exti15` pulse of the EXTI, a pin edge or an `EXTI_SWIER1` write of line
+ *   15. The pulse has both edges 1 ps apart, so `EXTEN` 01, 10 and 11 start on the same event, the
+ *   polarity bits do not distinguish the edges of an `exti` selection, inferred.
  * - DMAEN holds the `adc4_dma` request high while EOC is set and OVR clear, a DMA read of `ADC_DR`
  *   drops it. With DMACFG 0 the request stops and `ADC_DR` freezes when the GPDMA channel
  *   completes, `ADSTART` staying set until it rises again, inferred. A result arriving then leaves

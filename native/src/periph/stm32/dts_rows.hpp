@@ -4,8 +4,10 @@
 
 #include <popcorn/periph/stm32/board.hpp>
 
+#include <array>
 #include <cstdint>
 #include <span>
+#include <string_view>
 
 namespace popcorn::periph::stm32
 {
@@ -34,6 +36,9 @@ struct dts_variant
   std::uint32_t pclk_cal_d64 = 9024;
   /** @brief Highest DTS input frequency, PCLK over `HSREF_CLK_DIV`, the calibration allows. */
   std::uint64_t input_max_hz = 1'000'000;
+  /** @brief Trigger signals `TS1_INTRIG_SEL` 1 to 4 select, RM0481 Table 299. */
+  std::array<std::string_view, 4> trigger_signals{
+      "lptim1_ch1", "lptim2_ch1", "lptim3_ch1", "exti13"};
 };
 
 /** @brief STM32H5 DTS, RM0481 29, constants measured on an STM32H573IIKxQ. */

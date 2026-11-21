@@ -74,3 +74,47 @@ async def test_the_temperature_set_from_a_posted_call_reaches_the_next_measureme
     m.loop.post(hot, at=m.time + ms(1))
     await m.run(for_=ms(2))
     assert await measure(m) == count(125.0)
+
+
+async def measure_flags(m: popcorn.Machine, itr1: int, enables: int) -> int:
+    dts = m.periph.DTS
+    dts.ITR1.write(itr1)
+    dts.ITENR.write(enables)
+    return await measure_sr(m)
+
+
+async def measure_sr(m: popcorn.Machine) -> int:
+    dts = m.periph.DTS
+    await measure(m)
+    return dts.SR.read() & 0x77
+
+
+@pytest.mark.parametrize(
+    ("itr1", "sr"),
+    [(0xFFFF0000, 0x1), (0x00000000, 0x5), (0xFFFFFFFF, 0x3), (0x029A0000, 0x1), (0xFFFF0296, 0x3)],
+)
+async def test_the_thresholds_compare_the_count_the_firmware_reads(itr1: int, sr: int) -> None:
+    m = machine()
+    assert await measure_flags(m, itr1, 0x77) == sr
+
+
+async def test_a_threshold_flag_sets_and_icifr_clears_it() -> None:
+    m = machine()
+    m.periph.DTS.ITR1.write(0x00000000)
+    m.periph.DTS.ITENR.write(0x4)
+    assert await measure_sr(m) == 0x4
+    m.periph.DTS.ICIFR.write(0x77)
+    assert m.periph.DTS.SR.read() & 0x77 == 0
+
+
+async def test_a_software_exti13_event_starts_a_measurement_with_the_exti_trigger_selected() -> (
+    None
+):
+    m = machine()
+    dts = m.periph.DTS
+    cfg = (15 << 16) | (64 << 24) | (4 << 8)
+    dts.CFGR1.write(1 | cfg)
+    await m.run(for_=us(150))
+    m.periph.EXTI.EXTI_SWIER1.write(1 << 13)
+    await m.run(for_=us(400))
+    assert dts.DR.read() == count(30.0)
