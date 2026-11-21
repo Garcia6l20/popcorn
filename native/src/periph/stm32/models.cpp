@@ -1,6 +1,7 @@
 #include "adc4_rows.hpp"
 #include "adc_rows.hpp"
 #include "caches_rows.hpp"
+#include "cordic_rows.hpp"
 #include "crc_rows.hpp"
 #include "crs_rows.hpp"
 #include "dac_rows.hpp"
@@ -72,7 +73,7 @@ auto builtins() -> std::span<builtin const>
          iwdg_rows(),      rtc_u5h5_rows(), rtc_l1l4_rows(),  sai_rows(),        mdf_rows(),
          dbgmcu_rows(),    crc_rows(),      hash_rows(),      rng_rows(),        gtzc_rows(),
          sbs_rows(),       wwdg_rows(),     lpgpio_rows(),    lptim_u5h5_rows(), adc4_rows(),
-         vrefbuf_rows(),   ramcfg_rows(),   dts_rows()})
+         vrefbuf_rows(),   ramcfg_rows(),   dts_rows(),       cordic_rows()})
     {
       all.insert(all.end(), rows.begin(), rows.end());
     }

@@ -504,6 +504,16 @@ constexpr auto round_q15(std::int32_t q31) -> std::int32_t
 }
 
 /**
+ * @brief Rounds a q1.31 result to q1.15, to nearest, saturating at the top of the range.
+ * @param q31 Result in q1.31.
+ * @return The q1.15 value, sign-extended.
+ */
+[[nodiscard]] constexpr auto cordic_to_q15(std::int32_t q31) -> std::int32_t
+{
+  return cordic_detail::round_q15(q31);
+}
+
+/**
  * @brief Cycles from the last `CORDIC_WDATA` write to a ready `CORDIC_RDATA`, PRECISION + 3,
  *        measured for every function on an STM32U575 and an STM32H573.
  * @param precision `CORDIC_CSR.PRECISION`.

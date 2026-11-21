@@ -203,6 +203,7 @@ u575_programs = [
         ("stm32-iwdg", "test_iwdg_u5.cpp"),
         ("stm32-wwdg-u5", "test_wwdg_u5.cpp"),
         ("stm32-dac-u5", "test_dac_u5.cpp"),
+        ("stm32-cordic-u5", "test_cordic_u5.cpp"),
         ("stm32-lptim-v2", "test_lptim_u5.cpp"),
         ("stm32-rtc", "test_rtc_u5.cpp"),
         ("stm32-spi", "test_spi_u5.cpp"),
@@ -283,6 +284,18 @@ wwdg_h573.private.include_dirs.append(private_dir)
 for _, target in h573_firmwares.values():
     if target is not None:
         wwdg_h573.depends(target)
+
+cordic_h573 = add_doctest(
+    "stm32-cordic-h5",
+    [here / "test_cordic_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+cordic_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        cordic_h573.depends(target)
 
 dac_h573 = add_doctest(
     "stm32-dac-h5",

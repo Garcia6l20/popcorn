@@ -21,6 +21,7 @@ INSTANCES = [p.name for p in U575.peripherals if p.alias_of is None]
 
 U575_BUILTIN = [
     "ADC4",
+    "CORDIC",
     "DAC1",
     "EXTI",
     "FLASH",
