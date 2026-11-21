@@ -30,6 +30,7 @@
 #include "tim_rows.hpp"
 #include "usart_rows.hpp"
 #include "usb_rows.hpp"
+#include "vrefbuf_rows.hpp"
 #include "wwdg_rows.hpp"
 
 #include <popcorn/core/errors.hpp>
@@ -68,7 +69,8 @@ auto builtins() -> std::span<builtin const>
          usb_drd_rows(),   otg_fs_rows(),   adc_rows(),       adc_l1_rows(),     dac_rows(),
          iwdg_rows(),      rtc_u5h5_rows(), rtc_l1l4_rows(),  sai_rows(),        mdf_rows(),
          dbgmcu_rows(),    crc_rows(),      hash_rows(),      rng_rows(),        gtzc_rows(),
-         sbs_rows(),       wwdg_rows(),     lpgpio_rows(),    lptim_u5h5_rows(), adc4_rows()})
+         sbs_rows(),       wwdg_rows(),     lpgpio_rows(),    lptim_u5h5_rows(), adc4_rows(),
+         vrefbuf_rows()})
     {
       all.insert(all.end(), rows.begin(), rows.end());
     }

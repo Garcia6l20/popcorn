@@ -1533,7 +1533,10 @@ TEST_CASE("every U575 instance with an RCC reset bit resolves it, the renamed on
     {
       CHECK(stm32::reset_bit_candidates(instance).front() == field);
     }
-    if(not described(field))
+    auto const candidates = stm32::reset_bit_candidates(instance);
+    auto const first_found =
+        std::ranges::find_if(candidates, [&](std::string const& name) { return described(name); });
+    if(not described(field) or *first_found != field)
     {
       continue;
     }

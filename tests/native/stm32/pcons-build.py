@@ -218,6 +218,7 @@ u575_programs = [
         ("stm32-crs", "test_crs_u5.cpp"),
         ("stm32-hash", "test_hash_u5.cpp"),
         ("stm32-rng", "test_rng_u5.cpp"),
+        ("stm32-vrefbuf", "test_vrefbuf_u5.cpp"),
         ("stm32-gtzc", "test_gtzc_u5.cpp"),
         ("stm32-tz-aware", "test_tz_aware.cpp"),
         ("stm32-smc", "test_smc.cpp"),
@@ -291,6 +292,18 @@ for _, target in h573_firmwares.values():
     if target is not None:
         dac_h573.depends(target)
 
+vrefbuf_h573 = add_doctest(
+    "stm32-vrefbuf-h5",
+    [here / "test_vrefbuf_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+vrefbuf_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        vrefbuf_h573.depends(target)
+
 lptim_u5h5_h573 = add_doctest(
     "stm32-lptim-v2-h5",
     [here / "test_lptim_h5.cpp"],
@@ -360,6 +373,7 @@ for program, source in (
     ("stm32-rtc-l4", "test_rtc_l4.cpp"),
     ("stm32-adc-l4", "test_adc_l4.cpp"),
     ("stm32-rng-l4", "test_rng_l4.cpp"),
+    ("stm32-vrefbuf-l4", "test_vrefbuf_l4.cpp"),
 ):
     l4_test = add_doctest(
         program,

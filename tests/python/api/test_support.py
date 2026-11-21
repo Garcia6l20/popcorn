@@ -85,6 +85,7 @@ U575_BUILTIN = [
     "ADC12",
     "OTG_FS",
     "LPGPIO1",
+    "VREFBUF",
 ]
 U575_TRUSTZONE_ONLY = [
     "GTZC1_MPCBB1",

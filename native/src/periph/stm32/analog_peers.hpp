@@ -70,4 +70,31 @@ protected:
   /** @brief Destroys the interface, only through its model. */
   ~internal_analog_listener() = default;
 };
+
+/** @brief Model that drives the VREF+ reference of the ADCs and DACs, the VREFBUF. */
+class vref_source
+{
+public:
+  /** @brief Creates the interface. */
+  vref_source() = default;
+  /** @brief Not copyable. */
+  vref_source(vref_source const&) = delete;
+  /** @brief Not copy-assignable. */
+  auto operator=(vref_source const&) -> vref_source& = delete;
+  /** @brief Not movable. */
+  vref_source(vref_source&&) = delete;
+  /** @brief Not move-assignable. */
+  auto operator=(vref_source&&) -> vref_source& = delete;
+
+  /**
+   * @brief Voltage the buffer drives onto VREF+.
+   * @return The voltage in millivolts, 0 while the buffer is off, not ready or in hold mode, where
+   *         the capacitor keeps VREF+ and a consumer reads the supply.
+   */
+  [[nodiscard]] virtual auto buffer_millivolts() const -> std::uint32_t = 0;
+
+protected:
+  /** @brief Destroys the interface, only through its model. */
+  ~vref_source() = default;
+};
 }

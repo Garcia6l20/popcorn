@@ -21,7 +21,7 @@ the STM32L486, and no STM32L485 board has been read back.
 
 ## STM32L4 instances without a model
 
-QUADSPI, DFSDM1, LCD, CAN1, COMP, OPAMP, TSC, SWPMI1, SDMMC1, FMC, FIREWALL and VREFBUF
+QUADSPI, DFSDM1, LCD, CAN1, COMP, OPAMP, TSC, SWPMI1, SDMMC1, FMC and FIREWALL
 keep plain register storage, as does the AES of the STM32L485 and STM32L486. The generic rules
 of "Peripherals without a model" apply to them. The ES0250 items of these blocks, 2.3, 2.5, 2.6,
 2.7, 2.10 to 2.14, 2.16, 2.25 and 2.26, describe silicon behaviour a storage block does not

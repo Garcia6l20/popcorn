@@ -52,6 +52,7 @@ stm32 = [
         "syscfg_u5.cpp",
         "syscfg_l1l4.cpp",
         "sbs.cpp",
+        "vrefbuf.cpp",
     )
 ]
 stm32_entry = here / "stm32" / "plugin.cpp"
