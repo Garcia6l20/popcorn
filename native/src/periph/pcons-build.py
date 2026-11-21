@@ -54,6 +54,7 @@ stm32 = [
         "sbs.cpp",
         "vrefbuf.cpp",
         "board_analog.cpp",
+        "dts.cpp",
         "ramcfg.cpp",
     )
 ]

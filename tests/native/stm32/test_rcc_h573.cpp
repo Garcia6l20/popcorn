@@ -1753,3 +1753,19 @@ TEST_CASE(
   REQUIRE(range_level(f) == 0);
   CHECK_NOTHROW(enable_pll1(f));
 }
+
+TEST_CASE("RM0481 11.8: the DTS follows DTSEN and DTSRST resets its registers")
+{
+  auto       f   = idle_fixture();
+  auto const cfg = f.target->peripheral("DTS").description().base;
+  CHECK(f.target->clock_gated("DTS"));
+  set(f, "RCC_APB1HENR", "DTSEN", 1);
+  CHECK_FALSE(f.target->clock_gated("DTS"));
+  REQUIRE(f.target->mem().write(cfg, 4, 0x0001'0010).has_value());
+  CHECK(f.target->mem().read(cfg, 4).value() == 0x0001'0010);
+  popcorn::testing::rcc_reset_pulse(f, "RCC_APB1HRSTR", "DTSRST");
+  CHECK(f.target->mem().read(cfg, 4).value() == 0);
+  CHECK(f.target->mem().read(cfg + 0x08, 4).value() == 0x1C48);
+  set(f, "RCC_APB1HENR", "DTSEN", 0);
+  CHECK(f.target->clock_gated("DTS"));
+}

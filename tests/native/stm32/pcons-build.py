@@ -305,6 +305,18 @@ for _, target in h573_firmwares.values():
     if target is not None:
         vrefbuf_h573.depends(target)
 
+dts_h573 = add_doctest(
+    "stm32-dts-h5",
+    [here / "test_dts_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+dts_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        dts_h573.depends(target)
+
 ramcfg_h573 = add_doctest(
     "stm32-ramcfg-h5",
     [here / "test_ramcfg_h5.cpp"],

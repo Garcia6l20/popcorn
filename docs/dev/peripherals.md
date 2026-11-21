@@ -45,6 +45,7 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | CRS | `CRS` | `crs` | `crs` | - | - | `crs_rows.hpp` |
 | DAC | `DAC` | `dac` | `dac` | `dac` | `dac` | `dac_rows.hpp` |
 | DBGMCU | `DBGMCU`, `DBG` | `dbgmcu` | `dbgmcu` | `dbgmcu` | `dbgmcu` | `dbgmcu_rows.hpp` |
+| DTS | `DTS` | - | `dts` | - | - | `dts_rows.hpp` |
 | DMA channels | `DMA` | - | - | `dma_l1l4` | `dma_l1l4` | `dma_rows.hpp` |
 | GPDMA, LPDMA | `GPDMA`, `LPDMA` | `gpdma` | `gpdma` | - | - | `dma_rows.hpp` |
 | EXTI | `EXTI` | `exti_u5h5` | `exti_u5h5` | `exti_l1l4` | `exti_l1l4` | `exti_rows.hpp` |
@@ -84,6 +85,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | CRS | `test_crs_u5.cpp` | - | - | - |
 | DAC | `test_dac_u5.cpp` | `test_dac_h5.cpp` | `test_dac_l1.cpp` | `test_dac_l4.cpp` |
 | DBGMCU | `test_dbgmcu_u5.cpp` | - | - | - |
+| DTS | - | `test_dts_h5.cpp` | - | - |
 | DMA channels | - | - | `test_dma_l1.cpp` | `test_dma_l4.cpp` |
 | GPDMA, LPDMA | `test_gpdma_u5.cpp`, `test_lpdma.cpp` | `test_gpdma_h573.cpp` | - | - |
 | EXTI | - | - | `test_exti_l1.cpp` | `test_exti_l4.cpp` |
