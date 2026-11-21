@@ -173,6 +173,9 @@ dfilter_chain = add_doctest(
 )
 dfilter_chain.private.include_dirs.append(private_dir)
 
+cordic_engine = add_doctest("stm32-cordic-engine", [here / "test_cordic_engine.cpp"], static)
+cordic_engine.private.include_dirs.append(private_dir)
+
 add_doctest("stm32-at25sf", [here / "test_at25sf.cpp"], with_devices)
 add_doctest("stm32-i2c-devices", [here / "test_i2c_devices.cpp"], with_devices)
 
