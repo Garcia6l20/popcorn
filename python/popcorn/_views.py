@@ -584,6 +584,29 @@ class PeripheralView:
             )
         return AnalogInput(self._access, self._name, channel, bank)
 
+    def raise_ecc_error(self, sram: str, address: int, *, double: bool = False) -> None:
+        """Report an ECC error detected on a read of an SRAM of this RAMCFG. The call stands for
+        the read: the flags and the latched address follow the interrupt enable bits and `ALE`
+        of the SRAM, as in silicon, and no memory changes. While `ECCE` of the SRAM is clear nothing
+        happens, as a silicon read returns the raw value. Only the built-in RAMCFG of the
+        STM32U5 and STM32H5 has it.
+
+        Args:
+            sram: The SRAM, `"SRAM2"`, `"SRAM3"` or `"BKPSRAM"`.
+            address: Absolute bus address of the word, latched in `SEAR` or `DEAR`.
+            double: A double error when true, else a single error.
+
+        Raises:
+            TypeError: `address` is a bool or not an int.
+            ValueError: `address` is outside 0 to 2**32 - 1.
+            ConfigError: The part has no SRAM of that name with ECC.
+            ModelError: The peripheral's model is not the built-in RAMCFG.
+            MachineRunning: The machine is running, outside its callbacks.
+        """
+        self._access.handle.ramcfg_raise_ecc_error(
+            self._name, sram, checked_int("address", address, 0xFFFF_FFFF), double
+        )
+
     @property
     def entropy(self) -> RngEntropy:
         """The word source of this RNG: seed, generator position, queued and stuck words.

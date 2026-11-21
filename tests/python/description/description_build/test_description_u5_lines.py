@@ -14,7 +14,7 @@ type _Counts = tuple[int, int, int, int, int, int, int]
 
 COUNTS: dict[str, _Counts] = {
     "STM32U535CBTx": (7, 20, 5, 521, 0, 452, 116),
-    "STM32U545CETx": (7, 20, 5, 521, 0, 452, 120),
+    "STM32U545CETx": (8, 20, 5, 521, 0, 452, 120),
     "STM32U575QGIx": (10, 26, 0, 584, 1, 478, 121),
     "STM32U585QIIx": (9, 26, 0, 584, 1, 478, 128),
     "STM32U595AIHx": (4, 24, 1, 646, 1, 452, 129),
@@ -191,6 +191,7 @@ _BOUND_NAMES = {
     "TAMP": ("TAMP_CR1", "TAMP_SECCFGR", "TAMP_PRIVCR", "TAMP_BKP0R"),
     "DBGMCU": ("DBGMCU_SR", "DBGMCU_DBG_AUTH_DEVICE"),
     "LPDMA1": ("LPDMA_MISR", "LPDMA_SMISR", "LPDMA_RCFGLOCKR"),
+    "RAMCFG": ("M1CR", "M1ERKEYR", "M2ECCKEYR", "M2ERKEYR"),
 }
 
 

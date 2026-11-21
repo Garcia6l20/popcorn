@@ -1,0 +1,11 @@
+format = 1
+source = "STM32U545 SVD spelling of the RAMCFG SRAM1 erase key register"
+
+[match]
+parts = ["STM32U5*"]
+svd = ["STM32U545.svd"]
+
+[[register_aliases]]
+peripherals = ["RAMCFG"]
+aliases = { RAM1ERKEYR = "M1ERKEYR" }
+source = "RM0456 rev 7, 6.6.10 RAMCFG memory x erase key register (RAMCFG_MxERKEYR), M1ERKEYR at offset 0x28. ST's STM32U545 SVD spells the register RAM1ERKEYR, the STM32U535 and STM32U575 SVDs spell it M1ERKEYR, and the RAMCFG model reads M1ERKEYR"

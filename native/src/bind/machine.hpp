@@ -1718,6 +1718,22 @@ public:
       rng_set_clock_fault_after(std::string const& peripheral, std::optional<std::uint64_t> words);
 
   /**
+   * @brief Reports an ECC error detected on a read of an SRAM, through the RAMCFG ECC hook.
+   * @param peripheral RAMCFG name.
+   * @param sram SRAM name, `SRAM2`, `SRAM3` or `BKPSRAM`.
+   * @param address Absolute bus address of the word.
+   * @param double_error True for a double error.
+   * @throws config_error when the part has no SRAM of that name with ECC.
+   * @throws model_error when the peripheral's model is not the built-in RAMCFG.
+   */
+  [[= py::doc{"Report an ECC error detected on a read of an SRAM of the built-in RAMCFG."}]] void
+      ramcfg_raise_ecc_error(
+          std::string const& peripheral,
+          std::string const& sram,
+          std::uint32_t      address,
+          bool               double_error);
+
+  /**
    * @brief Code ranges of functions, for coverage and traces.
    * @param names Function names.
    * @throws symbol_error when no loaded image has a name.

@@ -58,6 +58,7 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | LPTIM | `LPTIM` | `lptim_u5h5` | `lptim_u5h5` | - | `lptim_l4` | `lptim_u5h5_rows.hpp`, `lptim_l4_rows.hpp` |
 | MDF, ADF | `MDF` | `mdf` | - | - | - | `mdf_rows.hpp` |
 | PWR | `PWR` | `pwr` | `pwr` | `pwr` | `pwr` | `pwr_rows.hpp` |
+| RAMCFG | `RAMCFG` | `ramcfg` | `ramcfg` | - | - | `ramcfg_rows.hpp` |
 | RCC | `RCC` | `rcc` | `rcc` | `rcc` | `rcc` | `rcc_rows.hpp` |
 | RNG | `RNG` | `rng` | `rng` | - | `rng` | `rng_rows.hpp` |
 | RTC, TAMP | `RTC`, `TAMP` | `rtc_u5h5` | `rtc_u5h5` | `rtc_l1l4` | `rtc_l1l4` | `rtc_rows.hpp` |
@@ -96,6 +97,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | LPTIM | `test_lptim_u5.cpp` | `test_lptim_h5.cpp` | - | `test_lptim_l4.cpp` |
 | MDF, ADF | `test_adf.cpp`, `test_mdf_u5.cpp` | - | - | - |
 | PWR | `test_power_u5.cpp` | `test_power_h573.cpp` | `test_power_l1.cpp` | `test_power_l4.cpp` |
+| RAMCFG | `test_ramcfg_u5.cpp` | `test_ramcfg_h5.cpp` | - | - |
 | RCC | `test_rcc_u5.cpp` | `test_rcc_h573.cpp` | `test_rcc_l1.cpp` | `test_rcc_l4.cpp` |
 | RNG | `test_rng_u5.cpp` | - | - | `test_rng_l4.cpp` |
 | RTC, TAMP | `test_rtc_u5.cpp` | - | `test_rtc_l1.cpp` | `test_rtc_l4.cpp` |
@@ -112,7 +114,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 
 Test files that cover no single IP: `test_at25sf.cpp`, `test_attach_h573.cpp`, `test_attach_u575.cpp`, `test_base.cpp`, `test_class_a_h573.cpp`, `test_dfilter_chain.cpp`, `test_dma_routing.cpp`, `test_engine_counters.cpp`, `test_family_rows.cpp`, `test_flash_geometry.cpp`, `test_flash_secure.cpp`, `test_gpio_analog.cpp`, `test_h5_names.cpp`, `test_i2c_devices.cpp`, `test_i2c_medium.cpp`, `test_link_queues.cpp`, `test_pty.cpp`, `test_rcc_gate.cpp`, `test_smc.cpp`, `test_smoke_l1.cpp`, `test_smoke_l4.cpp`, `test_spi_medium.cpp`, `test_system_uart.cpp`, `test_tim_spi_h573.cpp`, `test_tz_aware.cpp`, `test_uart_wire.cpp`, `test_unregistered.cpp`.
 
-Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `dac_ur_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `usb_drd_rig.hpp`, `vrefbuf_cases.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
+Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `dac_ur_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `ramcfg_cases.hpp`, `usb_drd_rig.hpp`, `vrefbuf_cases.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
 
 ### Other sources
 

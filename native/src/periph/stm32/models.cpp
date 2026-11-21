@@ -18,6 +18,7 @@
 #include "lptim_u5h5_rows.hpp"
 #include "mdf_rows.hpp"
 #include "pwr_rows.hpp"
+#include "ramcfg_rows.hpp"
 #include "rcc_rows.hpp"
 #include "rng_rows.hpp"
 #include "row_of.hpp"
@@ -70,7 +71,7 @@ auto builtins() -> std::span<builtin const>
          iwdg_rows(),      rtc_u5h5_rows(), rtc_l1l4_rows(),  sai_rows(),        mdf_rows(),
          dbgmcu_rows(),    crc_rows(),      hash_rows(),      rng_rows(),        gtzc_rows(),
          sbs_rows(),       wwdg_rows(),     lpgpio_rows(),    lptim_u5h5_rows(), adc4_rows(),
-         vrefbuf_rows()})
+         vrefbuf_rows(),   ramcfg_rows()})
     {
       all.insert(all.end(), rows.begin(), rows.end());
     }

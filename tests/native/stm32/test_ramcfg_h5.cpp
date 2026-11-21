@@ -1,0 +1,41 @@
+#include "ramcfg_cases.hpp"
+
+namespace
+{
+auto desc() -> popcorn::part_description const&
+{
+  return popcorn::testing::h573();
+}
+}
+
+namespace ramcfg_cases
+{
+auto the_rig() -> rig_spec const&
+{
+  static rig_spec const spec{
+      .firmware    = "h573_rcc_ll",
+      .desc        = &desc,
+      .reset_reg   = "AHB1RSTR",
+      .plain       = {1},
+      .ecc         = {2, 3, 5},
+      .ecc_names   = {"SRAM2", "SRAM3", "BKPSRAM"},
+      .wait_states = false,
+      .address     = 0x2004'0400
+  };
+  return spec;
+}
+}
+
+TEST_CASE("RM0481 6.6: the H5 MxCR has no WSC field, bits 18:16 read 0")
+{
+  ramcfg_cases::bench const b;
+  b.write(1, "CR", 5u << 16);
+  CHECK(b.read(1, "CR") == 0);
+}
+
+TEST_CASE("RM0481 6.6: SRAM4 does not exist, M4ERKEYR stays plain storage")
+{
+  ramcfg_cases::bench const b;
+  b.write(4, "ERKEYR", 0xCA);
+  CHECK(b.peek(4, "ERKEYR") == 0xCA);
+}
