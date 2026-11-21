@@ -60,11 +60,19 @@ firmwares = {
         "hash_ll",
         "rng_ll",
         "lptim_ll",
+        "cordic_ll",
     )
 }
 h573_firmwares = {
     name: firmware("periph", name)
-    for name in ("h573_boot_ll", "h573_rcc_ll", "h573_pwr_ll", "h573_flash_ll", "h573_i2c_ll")
+    for name in (
+        "h573_boot_ll",
+        "h573_rcc_ll",
+        "h573_pwr_ll",
+        "h573_flash_ll",
+        "h573_i2c_ll",
+        "h573_cordic_ll",
+    )
 }
 h573_env = {
     "POPCORN_H573_DESC": str(h573),

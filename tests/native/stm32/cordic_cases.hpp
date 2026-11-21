@@ -67,6 +67,7 @@ constexpr auto cycles(std::uint64_t count, std::uint64_t hz) -> std::uint64_t
 struct rig
 {
   std::string_view firmware;
+  std::string_view ll_firmware;
   auto (*desc)() -> part_description const&;
   std::uint64_t hclk_hz;
   std::uint32_t write_request;
@@ -836,5 +837,53 @@ TEST_CASE("DMAWEN 0 and DMAREN 0 raise no request: channels set up on both signa
   CHECK(b.dma_left(0) == 4);
   CHECK(b.dma_left(1) == 4);
   CHECK(b.word(results) == 0xDEAD'BEEF);
+}
+
+TEST_CASE(
+    "the LL firmware gives the engine result of 16 angles through the registers in the "
+    "zero-overhead, polled, interrupt and DMA modes")
+{
+  std::uint64_t zero_overhead_ps = 0;
+  std::uint64_t polled_ps        = 0;
+  for(auto const entry : {"zero_overhead", "polled", "interrupt", "dma"})
+  {
+    CAPTURE(entry);
+    auto const&   r = the_rig();
+    stm32_fixture f{r.desc(), r.ll_firmware, popcorn::testing::stm32_options()};
+    REQUIRE(
+        f.run_to_stop({.max_instructions = icount{1'000'000}, .until = sym(r.ll_firmware, "main")})
+            .reason
+        == stop_reason::address);
+    f.set("pc", sym(r.ll_firmware, entry));
+    auto const started = f.target->virtual_clock().time().ps;
+    auto const stopped = f.run_to_stop({.max_instructions = icount{20'000'000}});
+    CAPTURE(stopped.detail);
+    REQUIRE(stopped.reason == stop_reason::user);
+    auto const elapsed = f.target->virtual_clock().time().ps - started;
+    if(std::string_view{entry} == "zero_overhead")
+    {
+      zero_overhead_ps = elapsed;
+    }
+    if(std::string_view{entry} == "polled")
+    {
+      polled_ps = elapsed;
+    }
+    auto const word = [&](std::uint64_t where) {
+      auto const value = f.target->mem().read(where, 4);
+      REQUIRE(value.has_value());
+      return static_cast<std::int32_t>(*value);
+    };
+    CHECK(word(sym(r.ll_firmware, "done")) == 16);
+    for(unsigned i = 0; i < 16; ++i)
+    {
+      CAPTURE(i);
+      auto const angle = word(sym(r.ll_firmware, "angles") + 4 * i);
+      auto const want  = expect(cordic_function::cosine, 6, 0, angle);
+      CHECK(word(sym(r.ll_firmware, "results") + 8 * i) == want.res1);
+      CHECK(word(sym(r.ll_firmware, "results") + 8 * i + 4) == want.res2);
+    }
+  }
+  CHECK(zero_overhead_ps != 0);
+  CHECK(zero_overhead_ps < polled_ps);
 }
 }

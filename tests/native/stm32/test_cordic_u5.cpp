@@ -9,6 +9,7 @@ auto desc() -> popcorn::part_description const&
 
 constexpr cordic_cases::rig u5{
     .firmware      = "rcc_ll",
+    .ll_firmware   = "cordic_ll",
     .desc          = &desc,
     .hclk_hz       = 4'000'000,
     .write_request = 102,
