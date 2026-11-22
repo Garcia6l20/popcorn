@@ -23,6 +23,7 @@ from typing import (
 )
 
 from popcorn import _core, _machine_call, _machine_hooks, _machine_run, _machine_snapshot
+from popcorn._analog import Analog
 from popcorn._arena import Arena
 from popcorn._audio import BLOCKS, AudioOptions, AudioPorts, Block, DeviceAudio
 from popcorn._call import (
@@ -132,6 +133,7 @@ from popcorn._streams import (
     Waited,
 )
 from popcorn._supply import SupplyOptions
+from popcorn._thermal import ThermalOptions, checked_die_c
 from popcorn._usb import UsbHostOptions, UsbHosts, checked_usb
 from popcorn._views import Memory, Peripherals, ViewAccess
 from popcorn._virtual_loop import VirtualLoop
@@ -348,6 +350,7 @@ class Machine:
 
     __slots__ = (
         "__weakref__",
+        "_analog",
         "_arena",
         "_audio",
         "_audio_hooks",
@@ -415,6 +418,7 @@ class Machine:
         audio: Mapping[str, Mapping[Block, AudioOptions]] | None = None,
         usb: Mapping[str, UsbHostOptions] | None = None,
         supply: SupplyOptions | None = None,
+        thermal: ThermalOptions | None = None,
         option_bytes: OptionBytes | None = None,
         rng: RngOptions | None = None,
         name: str | None = None,
@@ -482,6 +486,8 @@ class Machine:
                 not listed has no host: it sees no VBUS and never enumerates.
             supply: Supply voltages of the board, None for its defaults, a 3.0 V VDDA. VDDA is
                 the reference of every conversion of the built-in ADC model.
+            thermal: Thermal configuration of the board, None for its defaults, a 30.0 degrees
+                Celsius die. `m.analog.temperature` reads and sets the die temperature.
             option_bytes: User option bytes the built-in FLASH model encodes into its option
                 registers, None for the description's registers. With `tzen` the core boots
                 from the secure boot address and the machine has TrustZone, without it from the
@@ -566,6 +572,12 @@ class Machine:
             config.rcc_lsi_hz = rcc.lsi_hz
         if supply is not None:
             config.vdda_mv = supply.vdda_mv
+        if thermal is not None:
+            if not isinstance(cast(object, thermal), ThermalOptions):
+                raise TypeError(
+                    f"thermal: expected a ThermalOptions, not {type(thermal).__qualname__}"
+                )
+            config.die_c = checked_die_c("thermal.die_c", thermal.die_c)
         if option_bytes is not None:
             config.option_bytes = option_bytes_config(option_bytes)
         if rng is not None:
@@ -664,6 +676,7 @@ class Machine:
         self._memory = Memory(access)
         self._registers = Registers(access, self._handle.register_names())
         self._peripherals = Peripherals(access, description)
+        self._analog = Analog(access)
         self._nvic = Nvic(self._memory, description.core.num_irqs)
         self._coverage = MachineCoverage(self._handle, lambda: self._images, self._require_stopped)
         self._ring = Ring(self._handle, self.locate, self._require_stopped, self._require_idle)
@@ -1692,6 +1705,12 @@ class Machine:
     def irq(self) -> Irqs:
         """Interrupt numbers of the description by name, `m.irq.USART2_IRQn`."""
         return self._irqs
+
+    @property
+    def analog(self) -> Analog:
+        """The analog quantities of the machine that no peripheral owns, `m.analog.temperature`
+        for the die temperature in degrees Celsius."""
+        return self._analog
 
     @property
     def periph(self) -> Peripherals:

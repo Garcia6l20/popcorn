@@ -61,17 +61,28 @@ void machine::run_state::attach_peripherals()
 {
   lines.arch        = owner.arch_.get();
   auto const& units = owner.description_.peripherals;
-  owner.peripherals_.resize(units.size());
-  for(auto const& [index, unit] : std::views::enumerate(units))
+  for(auto const& [name, factory] : owner.options_.hidden_models)
   {
-    auto const at = static_cast<std::uint32_t>(index);
-    if(unit.alias_of)
+    if(std::ranges::contains(units, name, &peripheral_desc::name))
     {
-      continue;
+      throw config_error(
+          "hidden_models", 0, std::format("hidden_models.{}", name),
+          "a name no peripheral of the description has");
     }
+  }
+  owner.peripherals_.resize(units.size() + owner.options_.hidden_models.size());
+  auto const build = [&](peripheral_desc const& unit, std::uint32_t at, bool hidden) {
     auto slot = std::make_unique<peripheral_slot>(unit, owner.scheduler_, at);
-    fill_trace_ids(*slot, owner.description_, at);
-    auto const sources = irq_sources(owner.description_, unit, owner.options_.trustzone);
+    if(not hidden)
+    {
+      fill_trace_ids(*slot, owner.description_, at);
+    }
+    else
+    {
+      slot->trace_ids.clear();
+    }
+    auto const sources = hidden ? std::vector<std::uint16_t>{}
+                                : irq_sources(owner.description_, unit, owner.options_.trustzone);
     slot->irqs.reserve(sources.size());
     for(auto const source : sources)
     {
@@ -92,9 +103,17 @@ void machine::run_state::attach_peripherals()
             .strict_peripherals = owner.options_.strict_peripherals,
             .trustzone          = owner.options_.trustzone,
         });
-    auto const configured = owner.options_.models.find(unit.name);
-    auto       factory =
-        configured != owner.options_.models.end() ? configured->second : periph::find_model(unit);
+    periph::model_factory factory;
+    if(hidden)
+    {
+      factory = owner.options_.hidden_models.find(unit.name)->second;
+    }
+    else
+    {
+      auto const configured = owner.options_.models.find(unit.name);
+      factory =
+          configured != owner.options_.models.end() ? configured->second : periph::find_model(unit);
+    }
     if(factory)
     {
       auto* const installed = firewall;
@@ -168,7 +187,20 @@ void machine::run_state::attach_peripherals()
       }
     }
     slot->classify_unmodelled();
-    owner.peripherals_[index] = std::move(slot);
+    owner.peripherals_[at] = std::move(slot);
+  };
+  for(auto const& [index, unit] : std::views::enumerate(units))
+  {
+    if(not unit.alias_of)
+    {
+      build(unit, static_cast<std::uint32_t>(index), false);
+    }
+  }
+  for(auto const& [index, entry] : std::views::enumerate(owner.options_.hidden_models))
+  {
+    auto& unit = hidden_descs.emplace_back();
+    unit.name  = entry.first;
+    build(unit, static_cast<std::uint32_t>(units.size() + index), true);
   }
 
   for(auto const& [index, unit] : std::views::enumerate(units))
@@ -186,6 +218,10 @@ void machine::run_state::attach_peripherals()
       serving = static_cast<std::uint32_t>(target - units.begin());
     }
     peripheral_index.emplace_back(unit.name, serving);
+  }
+  for(auto const& [index, unit] : std::views::enumerate(hidden_descs))
+  {
+    peripheral_index.emplace_back(unit.name, static_cast<std::uint32_t>(units.size() + index));
   }
   std::ranges::sort(peripheral_index);
   for(auto const& [name, gated] : std::exchange(early_gates, {}))

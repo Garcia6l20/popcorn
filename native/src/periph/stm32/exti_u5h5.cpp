@@ -1,6 +1,7 @@
 #include "exti_rows.hpp"
 #include "gtzc.hpp"
 #include "model_base.hpp"
+#include "trigger_signal.hpp"
 
 #include <popcorn/periph/stm32/gpio.hpp>
 
@@ -11,6 +12,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace popcorn::periph::stm32
 {
@@ -42,8 +45,24 @@ struct exti_u5h5_state
  *        NVIC_ITNS bit. Under TZEN=0 these registers are storage.
  *
  * @limits exti
+ *
+ * @group u5,h5 rule "Trigger signals"
+ * - Every event of a line, a pin edge that sets `EXTI_RPR1` or `EXTI_FPR1` and a write of
+ *   `EXTI_SWIER1`, gives a pulse on the trigger signal `exti<n>` of the line at that instant, 1 ps
+ *   wide, which a model such as the DTS or an ADC takes as its hardware trigger, inferred. Only a
+ *   `EXTI_SWIER1` write is measured, as a start of the DTS through `TS1_INTRIG_SEL` 4. The pulse
+ *   waits for `EXTI_RTSR1` or `EXTI_FTSR1` on a pin edge and not for the line to be unmasked. If
+ *   silicon carries the output of the line's mux, an edge reaches the consumer with no edge
+ *   register set.
+ * - The pulse has a rising and a falling edge 1 ps apart, so the polarity bits of an ADC do not
+ *   distinguish the edges of an `exti` selection: `EXTEN` rising, falling and both start on the
+ *   same event, inferred.
+ * - The signal has no level, so a consumer that selects a line already active gets no edge,
+ *   inferred.
  */
-class exti_u5h5 final : public dispatch_model<exti_u5h5, exti_u5h5_state>, public exti_input
+class exti_u5h5 final : public dispatch_model<exti_u5h5, exti_u5h5_state>,
+                        public exti_input,
+                        public trigger_source
 {
 public:
   exti_u5h5(model_context& ctx, peripheral_desc const& desc);
@@ -51,6 +70,10 @@ public:
   void reset(register_file& regs, reset_kind kind) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   void pin_changed(std::uint8_t port, std::uint8_t pin, bool level) override;
+  void interest_changed() override
+  {}
+  [[nodiscard]] auto produces(std::string_view signal) const -> bool override;
+  [[nodiscard]] auto level(std::string_view signal) const -> std::optional<bool> override;
 
   template <bool Falling> void pending_written(std::uint32_t old, std::uint32_t now);
   void                         software_written(std::uint32_t old, std::uint32_t now);
@@ -79,6 +102,7 @@ private:
   std::array<std::uint32_t, 4>      selectors_{};
   std::optional<std::size_t>        unit_;
   illegal_event                     illegal_;
+  std::vector<trigger_output>       out_;
 };
 
 constexpr std::array<write_entry<exti_u5h5>, 8> exti_u5h5_writes{
@@ -129,6 +153,7 @@ exti_u5h5::exti_u5h5(model_context& ctx, peripheral_desc const& desc)
   }
   for(std::size_t line = 0; line < gpio_lines; ++line)
   {
+    out_.emplace_back(ctx.peers, "exti" + std::to_string(line));
     auto const n           = std::to_string(line);
     rising_[line]          = field("EXTI_RTSR1", "RT" + n);
     falling_[line]         = field("EXTI_FTSR1", "FT" + n);
@@ -176,13 +201,11 @@ void exti_u5h5::pin_changed(std::uint8_t port, std::uint8_t pin, bool level)
   {
     return;
   }
-  if(level and get(regs_, rising_[pin]) != 0)
+  auto const event = level ? get(regs_, rising_[pin]) != 0 : get(regs_, falling_[pin]) != 0;
+  if(event)
   {
-    update(regs_, rising_pending_[pin], 1);
-  }
-  if(not level and get(regs_, falling_[pin]) != 0)
-  {
-    update(regs_, falling_pending_[pin], 1);
+    update(regs_, level ? rising_pending_[pin] : falling_pending_[pin], 1);
+    out_[pin].pulse(ctx_.clock.time().ps, 1);
   }
   interrupts();
 }
@@ -201,10 +224,22 @@ void exti_u5h5::software_written(std::uint32_t, std::uint32_t now)
     if(software_[line].of(now) != 0)
     {
       update(regs_, rising_pending_[line], 1);
+      out_[line].pulse(ctx_.clock.time().ps, 1);
     }
   }
   regs_.poke(software_[0].offset, 0);
   interrupts();
+}
+
+auto exti_u5h5::produces(std::string_view signal) const -> bool
+{
+  return std::ranges::any_of(
+      out_, [&](trigger_output const& out) { return out.signal() == signal; });
+}
+
+auto exti_u5h5::level(std::string_view) const -> std::optional<bool>
+{
+  return std::nullopt;
 }
 
 void exti_u5h5::mask_written(std::uint32_t, std::uint32_t)

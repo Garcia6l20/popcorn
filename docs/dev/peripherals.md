@@ -41,14 +41,17 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | IP group | row `ip` strings | u5 | h5 | l1 | l4 | rows header |
 |---|---|---|---|---|---|---|
 | ADC | `ADC`, `ADC12`, `ADCC`, `ADC_Common` | `adc`, `adc4` | `adc` | `adc_l1` | `adc` | `adc_rows.hpp`, `adc4_rows.hpp` |
+| CORDIC | `CORDIC` | `cordic` | `cordic` | - | - | `cordic_rows.hpp` |
 | CRC | `CRC` | `crc` | `crc` | `crc` | `crc` | `crc_rows.hpp` |
 | CRS | `CRS` | `crs` | `crs` | - | - | `crs_rows.hpp` |
 | DAC | `DAC` | `dac` | `dac` | `dac` | `dac` | `dac_rows.hpp` |
 | DBGMCU | `DBGMCU`, `DBG` | `dbgmcu` | `dbgmcu` | `dbgmcu` | `dbgmcu` | `dbgmcu_rows.hpp` |
+| DTS | `DTS` | - | `dts` | - | - | `dts_rows.hpp` |
 | DMA channels | `DMA` | - | - | `dma_l1l4` | `dma_l1l4` | `dma_rows.hpp` |
 | GPDMA, LPDMA | `GPDMA`, `LPDMA` | `gpdma` | `gpdma` | - | - | `dma_rows.hpp` |
 | EXTI | `EXTI` | `exti_u5h5` | `exti_u5h5` | `exti_l1l4` | `exti_l1l4` | `exti_rows.hpp` |
 | FLASH | `flash`, `Flash` | `flash` | `flash` | `flash_l1` | `flash` | `flash_rows.hpp` |
+| FMAC | `FMAC` | `fmac` | `fmac` | - | - | `fmac_rows.hpp` |
 | GPIO | `GPIO` | `gpio`, `lpgpio` | `gpio` | `gpio` | `gpio` | `gpio_rows.hpp`, `lpgpio_rows.hpp` |
 | GTZC | `GTZC` | `gtzc` | `gtzc` | - | - | `gtzc_rows.hpp` |
 | HASH | `HASH` | `hash` | `hash` | - | - | `hash_rows.hpp` |
@@ -58,6 +61,7 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | LPTIM | `LPTIM` | `lptim_u5h5` | `lptim_u5h5` | - | `lptim_l4` | `lptim_u5h5_rows.hpp`, `lptim_l4_rows.hpp` |
 | MDF, ADF | `MDF` | `mdf` | - | - | - | `mdf_rows.hpp` |
 | PWR | `PWR` | `pwr` | `pwr` | `pwr` | `pwr` | `pwr_rows.hpp` |
+| RAMCFG | `RAMCFG` | `ramcfg` | `ramcfg` | - | - | `ramcfg_rows.hpp` |
 | RCC | `RCC` | `rcc` | `rcc` | `rcc` | `rcc` | `rcc_rows.hpp` |
 | RNG | `RNG` | `rng` | `rng` | - | `rng` | `rng_rows.hpp` |
 | RTC, TAMP | `RTC`, `TAMP` | `rtc_u5h5` | `rtc_u5h5` | `rtc_l1l4` | `rtc_l1l4` | `rtc_rows.hpp` |
@@ -69,6 +73,7 @@ One row per IP group. The `ip` column lists the strings the row tables use. A fa
 | USART, UART, LPUART | `USART`, `UART`, `LPUART` | `usart` | `usart` | `usart` | `usart` | `usart_rows.hpp` |
 | USB device | `USB`, `USB_SRAM` | - | `usb_drd` | `usb_drd` | - | `usb_rows.hpp` |
 | USB OTG_FS | `USB_OTG_FS` | `otg_fs` | - | - | `otg_fs` | `usb_rows.hpp` |
+| VREFBUF | `VREFBUF`, `VREF` | `vrefbuf` | `vrefbuf` | - | `vrefbuf` | `vrefbuf_rows.hpp` |
 | WWDG | `WWDG` | `wwdg` | `wwdg` | `wwdg` | `wwdg` | `wwdg_rows.hpp` |
 
 ### Tests
@@ -78,14 +83,17 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | IP group | u5 | h5 | l1 | l4 |
 |---|---|---|---|---|
 | ADC | `test_adc4.cpp`, `test_adc_u5.cpp` | `test_adc_h573.cpp` | `test_adc_l1.cpp` | `test_adc_l4.cpp` |
+| CORDIC | `test_cordic_u5.cpp` | `test_cordic_h5.cpp` | - | - |
 | CRC | `test_crc_u5.cpp` | - | `test_crc_l1.cpp` | `test_crc_l4.cpp` |
 | CRS | `test_crs_u5.cpp` | - | - | - |
 | DAC | `test_dac_u5.cpp` | `test_dac_h5.cpp` | `test_dac_l1.cpp` | `test_dac_l4.cpp` |
 | DBGMCU | `test_dbgmcu_u5.cpp` | - | - | - |
+| DTS | - | `test_dts_h5.cpp` | - | - |
 | DMA channels | - | - | `test_dma_l1.cpp` | `test_dma_l4.cpp` |
 | GPDMA, LPDMA | `test_gpdma_u5.cpp`, `test_lpdma.cpp` | `test_gpdma_h573.cpp` | - | - |
 | EXTI | - | - | `test_exti_l1.cpp` | `test_exti_l4.cpp` |
 | FLASH | `test_flash_u5.cpp` | `test_flash_h573.cpp` | `test_flash_l1.cpp` | `test_flash_l4.cpp` |
+| FMAC | `test_fmac_u5.cpp` | `test_fmac_h5.cpp` | - | - |
 | GPIO | `test_gpio_u5.cpp`, `test_lpgpio.cpp` | - | `test_gpio_l1.cpp` | `test_gpio_l4.cpp` |
 | GTZC | `test_gtzc_u5.cpp` | - | - | - |
 | HASH | `test_hash_u5.cpp` | `test_hash_h573.cpp` | - | - |
@@ -95,6 +103,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | LPTIM | `test_lptim_u5.cpp` | `test_lptim_h5.cpp` | - | `test_lptim_l4.cpp` |
 | MDF, ADF | `test_adf.cpp`, `test_mdf_u5.cpp` | - | - | - |
 | PWR | `test_power_u5.cpp` | `test_power_h573.cpp` | `test_power_l1.cpp` | `test_power_l4.cpp` |
+| RAMCFG | `test_ramcfg_u5.cpp` | `test_ramcfg_h5.cpp` | - | - |
 | RCC | `test_rcc_u5.cpp` | `test_rcc_h573.cpp` | `test_rcc_l1.cpp` | `test_rcc_l4.cpp` |
 | RNG | `test_rng_u5.cpp` | - | - | `test_rng_l4.cpp` |
 | RTC, TAMP | `test_rtc_u5.cpp` | - | `test_rtc_l1.cpp` | `test_rtc_l4.cpp` |
@@ -106,19 +115,20 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | USART, UART, LPUART | `test_usart_u5.cpp` | - | `test_usart_l1.cpp` | `test_usart_l4.cpp` |
 | USB device | - | `test_usb_drd.cpp`, `test_usb_drd_device.cpp` | `test_usb_l1.cpp` | - |
 | USB OTG_FS | `test_otg_fs_device.cpp`, `test_otg_fs_host.cpp`, `test_otg_fs_u5.cpp` | - | - | `test_otg_fs_l4.cpp` |
+| VREFBUF | `test_vrefbuf_u5.cpp` | `test_vrefbuf_h5.cpp` | - | `test_vrefbuf_l4.cpp` |
 | WWDG | `test_wwdg_u5.cpp` | `test_wwdg_h5.cpp` | `test_wwdg_l1.cpp` | `test_wwdg_l4.cpp` |
 
-Test files that cover no single IP: `test_at25sf.cpp`, `test_attach_h573.cpp`, `test_attach_u575.cpp`, `test_base.cpp`, `test_class_a_h573.cpp`, `test_dfilter_chain.cpp`, `test_dma_routing.cpp`, `test_engine_counters.cpp`, `test_family_rows.cpp`, `test_flash_geometry.cpp`, `test_flash_secure.cpp`, `test_gpio_analog.cpp`, `test_h5_names.cpp`, `test_i2c_devices.cpp`, `test_i2c_medium.cpp`, `test_link_queues.cpp`, `test_pty.cpp`, `test_rcc_gate.cpp`, `test_smc.cpp`, `test_smoke_l1.cpp`, `test_smoke_l4.cpp`, `test_spi_medium.cpp`, `test_system_uart.cpp`, `test_tim_spi_h573.cpp`, `test_tz_aware.cpp`, `test_uart_wire.cpp`, `test_unregistered.cpp`.
+Test files that cover no single IP: `test_at25sf.cpp`, `test_attach_h573.cpp`, `test_attach_u575.cpp`, `test_base.cpp`, `test_class_a_h573.cpp`, `test_cordic_engine.cpp`, `test_dfilter_chain.cpp`, `test_fmac_filter.cpp`, `test_dma_routing.cpp`, `test_engine_counters.cpp`, `test_family_rows.cpp`, `test_flash_geometry.cpp`, `test_flash_secure.cpp`, `test_gpio_analog.cpp`, `test_h5_names.cpp`, `test_i2c_devices.cpp`, `test_i2c_medium.cpp`, `test_link_queues.cpp`, `test_pty.cpp`, `test_rcc_gate.cpp`, `test_smc.cpp`, `test_smoke_l1.cpp`, `test_smoke_l4.cpp`, `test_spi_medium.cpp`, `test_system_uart.cpp`, `test_thermal.cpp`, `test_tim_spi_h573.cpp`, `test_tz_aware.cpp`, `test_uart_wire.cpp`, `test_unregistered.cpp`.
 
-Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `dac_ur_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `usb_drd_rig.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
+Benchmarks and test helpers: `bench_irq.cpp`, `bench_system.cpp`, `bench_common.hpp`, `boot_alias_checks.hpp`, `cordic_board_data.hpp`, `cordic_cases.hpp`, `dac_ur_cases.hpp`, `fmac_cases.hpp`, `h573_secure_rig.hpp`, `iwdg_prescaler_matrix.hpp`, `reserved_slave_word.hpp`, `stm32_fixture.hpp`, `trigger_probe.hpp`, `ramcfg_cases.hpp`, `usb_drd_rig.hpp`, `vrefbuf_cases.hpp`, `wwdg_cases.hpp`, `wwdg_hardware_cases.hpp`, `wwdg_ll_cases.hpp`, `wwdg_sleep_cases.hpp`.
 
 ### Other sources
 
-Sources in `native/src/periph/stm32/` that are not models: `models.cpp`, `plugin.cpp`, `uart_wire.cpp`, `i2c_medium.cpp`, `spi_medium.cpp`.
+Sources in `native/src/periph/stm32/` that are not models: `board_analog.cpp`, `models.cpp`, `plugin.cpp`, `uart_wire.cpp`, `i2c_medium.cpp`, `spi_medium.cpp`.
 
 `models.cpp` builds the row table and selects the row, `plugin.cpp` is the entry point of the library, and the three wires connect machines.
 
-Headers that are not rows headers: `adc_pads.hpp`, `analog_peers.hpp`, `backup_domain.hpp`, `booster_clock.hpp`, `bus_window.hpp`, `debug_freeze.hpp`, `dfilter_chain.hpp`, `dma.hpp`, `dma_data.hpp`, `dma_signal.hpp`, `ecc_nmi_mask.hpp`, `exti_l1l4.hpp`, `factory_data.hpp`, `family_names.hpp`, `flash_option.hpp`, `flash_unit.hpp`, `frame_signal.hpp`, `gpdma_requests.hpp`, `gpio_peers.hpp`, `gtzc.hpp`, `hash_wide.hpp`, `hook_failure.hpp`, `hsi16_source.hpp`, `i2c_link_port.hpp`, `i2c_medium.hpp`, `i2c_port_queue.hpp`, `kernel_gate.hpp`, `link_medium.hpp`, `lsi_source.hpp`, `medium_tap_queue.hpp`, `memory_alias.hpp`, `model_base.hpp`, `pin_range.hpp`, `pwr_peers.hpp`, `rcc_enables.hpp`, `rcc_graph.hpp`, `rcc_h5.hpp`, `rcc_l1.hpp`, `rcc_l4.hpp`, `rcc_resets.hpp`, `rcc_u5.hpp`, `read_protection.hpp`, `row_of.hpp`, `rows.hpp`, `rtc_calendar.hpp`, `rtc_core.hpp`, `secure_config.hpp`, `sigma_delta.hpp`, `spi_bus.hpp`, `spi_link_port.hpp`, `spi_medium.hpp`, `target_port.hpp`, `temporal_isolation.hpp`, `trigger_signal.hpp`, `usb_device_link.hpp`, `voltage_range.hpp`.
+Headers that are not rows headers: `adc_pads.hpp`, `board_analog.hpp`, `analog_peers.hpp`, `backup_domain.hpp`, `booster_clock.hpp`, `bus_window.hpp`, `cordic_engine.hpp`, `debug_freeze.hpp`, `dfilter_chain.hpp`, `die_temperature.hpp`, `dma.hpp`, `dma_data.hpp`, `dma_signal.hpp`, `ecc_nmi_mask.hpp`, `exti_l1l4.hpp`, `factory_data.hpp`, `family_names.hpp`, `flash_option.hpp`, `flash_unit.hpp`, `fmac_engine.hpp`, `frame_signal.hpp`, `gpdma_requests.hpp`, `gpio_peers.hpp`, `gtzc.hpp`, `hash_wide.hpp`, `hook_failure.hpp`, `hsi16_source.hpp`, `i2c_link_port.hpp`, `i2c_medium.hpp`, `i2c_port_queue.hpp`, `kernel_gate.hpp`, `link_medium.hpp`, `lsi_source.hpp`, `medium_tap_queue.hpp`, `memory_alias.hpp`, `model_base.hpp`, `pin_range.hpp`, `pwr_peers.hpp`, `rcc_enables.hpp`, `rcc_graph.hpp`, `rcc_h5.hpp`, `rcc_l1.hpp`, `rcc_l4.hpp`, `rcc_resets.hpp`, `rcc_u5.hpp`, `read_protection.hpp`, `row_of.hpp`, `rows.hpp`, `rtc_calendar.hpp`, `rtc_core.hpp`, `secure_config.hpp`, `sigma_delta.hpp`, `spi_bus.hpp`, `spi_link_port.hpp`, `spi_medium.hpp`, `target_port.hpp`, `temporal_isolation.hpp`, `trigger_signal.hpp`, `usb_device_link.hpp`, `voltage_range.hpp`.
 
 ## Choosing the model
 

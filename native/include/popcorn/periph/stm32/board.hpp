@@ -15,6 +15,7 @@
 #include <popcorn/periph/stm32/rng.hpp>
 #include <popcorn/periph/stm32/spi.hpp>
 #include <popcorn/periph/stm32/supply.hpp>
+#include <popcorn/periph/stm32/thermal.hpp>
 #include <popcorn/periph/stm32/usb.hpp>
 #include <popcorn/periph/uart.hpp>
 
@@ -49,6 +50,8 @@ struct board
   flash_options flash{};
   /** @brief Supply voltages, VDDA for the ADC model. */
   supply_options supply{};
+  /** @brief Die temperature the machine-level source starts at, read by hidden_models(). */
+  thermal_options thermal{};
   /** @brief Seed of the RNG model's word generator. */
   rng_options rng{};
   /** @brief Far end of each UART by instance name, such as `USART1`. A UART without one drops
@@ -97,6 +100,16 @@ struct board
  * @return Factories keyed by instance name, aliases excluded.
  */
 [[nodiscard]] POPCORN_API auto factories(board const& b, part_description const& part)
+    -> std::map<std::string, model_factory, std::less<>>;
+
+/**
+ * @brief Factory per hidden model of the STM32 machines, for core::machine_options::hidden_models:
+ *        `ANALOG`, the machine-level analog source of the board, which holds the die temperature.
+ *        It has no description entry and no registers.
+ * @param b Board the models read their configuration from, copied into the factories.
+ * @return Factories keyed by name.
+ */
+[[nodiscard]] POPCORN_API auto hidden_models(board const& b)
     -> std::map<std::string, model_factory, std::less<>>;
 
 /** @brief Why check_option_bytes() or configure_option_bytes() refuses option bytes. */

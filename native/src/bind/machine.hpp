@@ -114,6 +114,9 @@ struct[[= py::rename{"MachineConfig"}]] machine_config
   /** @brief VDDA in millivolts the board gives the ADC model, from 1620 to 3600, empty for the
    * model's default of 3000. */
   std::optional<std::uint32_t> vdda_mv{};
+  /** @brief Die temperature in degrees Celsius the board gives the machine-level analog source,
+   * above -273.15 and at most 200, empty for the default of 30. */
+  std::optional<double> die_c{};
   /** @brief Seed of the built-in RNG model's word generator, empty for the model's default of 0.
    * Refused with a board model on RNG. */
   std::optional<std::uint64_t> rng_seed{};
@@ -1716,6 +1719,39 @@ public:
    */
   [[= py::doc{"Arm the slow RNG clock fault of the built-in RNG after a number of DR reads."}]] void
       rng_set_clock_fault_after(std::string const& peripheral, std::optional<std::uint64_t> words);
+
+  /**
+   * @brief Reports an ECC error detected on a read of an SRAM, through the RAMCFG ECC hook.
+   * @param peripheral RAMCFG name.
+   * @param sram SRAM name, `SRAM2`, `SRAM3` or `BKPSRAM`.
+   * @param address Absolute bus address of the word.
+   * @param double_error True for a double error.
+   * @throws config_error when the part has no SRAM of that name with ECC.
+   * @throws model_error when the peripheral's model is not the built-in RAMCFG.
+   */
+  [[= py::doc{"Report an ECC error detected on a read of an SRAM of the built-in RAMCFG."}]] void
+      ramcfg_raise_ecc_error(
+          std::string const& peripheral,
+          std::string const& sram,
+          std::uint32_t      address,
+          bool               double_error);
+
+  /**
+   * @brief The die temperature of the machine-level analog source.
+   * @return Degrees Celsius.
+   * @throws model_error when the machine has no `ANALOG` source.
+   */
+  [[= py::doc{"The die temperature in degrees Celsius."}]] [[nodiscard]] auto
+      die_temperature() const -> double;
+
+  /**
+   * @brief Sets the die temperature of the machine-level analog source.
+   * @param celsius Degrees Celsius, above -273.15 and at most 200.
+   * @throws config_error outside that range, before any change.
+   * @throws model_error when the machine has no `ANALOG` source.
+   */
+  [[= py::doc{"Set the die temperature in degrees Celsius."}]] void
+      set_die_temperature(double celsius);
 
   /**
    * @brief Code ranges of functions, for coverage and traces.

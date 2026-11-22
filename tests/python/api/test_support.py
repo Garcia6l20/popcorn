@@ -21,9 +21,11 @@ INSTANCES = [p.name for p in U575.peripherals if p.alias_of is None]
 
 U575_BUILTIN = [
     "ADC4",
+    "CORDIC",
     "DAC1",
     "EXTI",
     "FLASH",
+    "FMAC",
     "GPIOA",
     "GPIOB",
     "GPIOC",
@@ -85,6 +87,8 @@ U575_BUILTIN = [
     "ADC12",
     "OTG_FS",
     "LPGPIO1",
+    "VREFBUF",
+    "RAMCFG",
 ]
 U575_TRUSTZONE_ONLY = [
     "GTZC1_MPCBB1",

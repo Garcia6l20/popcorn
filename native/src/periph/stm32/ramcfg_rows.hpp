@@ -1,0 +1,154 @@
+#pragma once
+
+#include "family_names.hpp"
+#include "row_of.hpp"
+
+#include <popcorn/periph/stm32/board.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+
+namespace popcorn::periph::stm32
+{
+/** @brief One SRAM of the RAMCFG register map, the registers `M<index>CR` and the ones after. */
+struct ramcfg_sram
+{
+  /** @brief The x of `MxCR`, 1 to 5. */
+  std::size_t index;
+  /** @brief Name the test hook takes, as the reference manual spells the memory. */
+  std::string_view name;
+  /** @brief The SRAM has ECC: `ECCE`, `ALE`, `IER`, `SEAR`, `DEAR`, `ICR` and `ECCKEYR`. */
+  bool ecc;
+  /** @brief The SRAM has page write protection: `WPR1` and `WPR2`. */
+  bool write_protect;
+  /** @brief Description region of the Non-secure alias the SRAM sits in. */
+  std::string_view region;
+  /** @brief Offset of the SRAM in that region. */
+  std::uint32_t offset;
+  /** @brief Size of the SRAM in bytes, 0 for the rest of the region. An SRAM that starts past
+   *         the end of the region has no memory on the part. */
+  std::uint32_t size;
+  /** @brief FLASH option field that enables the ECC check at 0, empty without ECC. */
+  field_name ecc_option;
+  /** @brief FLASH option field that erases the SRAM at a system reset at 0, empty when no option
+   *         erases it. */
+  field_name reset_option;
+};
+
+/** @brief Differences between the RAMCFG units the model rows serve. */
+struct ramcfg_variant
+{
+  /** @brief The SRAMs the model serves, in register map order. */
+  std::span<ramcfg_sram const> srams;
+  /** @brief `MxCR` has the wait state field `WSC`. */
+  bool wait_states = false;
+  /** @brief Manual sections that state the register rules, named in the log records. */
+  std::string_view access_rule;
+};
+
+inline constexpr std::array<ramcfg_sram, 5> u5_srams{
+    {
+     {1, "SRAM1", false, false, "SRAM_NS", 0x0'0000, 0x3'0000, {}, {"OPTR", "SRAM1345_RST"}},
+     {2,
+         "SRAM2",
+         true,
+         true,
+         "SRAM_NS",
+         0x3'0000,
+         0x1'0000,
+         {"OPTR", "SRAM2_ECC"},
+         {"OPTR", "SRAM2_RST"}},
+     {3,
+         "SRAM3",
+         true,
+         false,
+         "SRAM_NS",
+         0x4'0000,
+         0,
+         {"OPTR", "SRAM3_ECC"},
+         {"OPTR", "SRAM1345_RST"}},
+     {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
+     {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
+     }
+};
+inline constexpr std::array<ramcfg_sram, 5> u59_srams{
+    {
+     {1, "SRAM1", false, false, "SRAM_NS", 0x0'0000, 0xC'0000, {}, {"OPTR", "SRAM1345_RST"}},
+     {2,
+         "SRAM2",
+         true,
+         true,
+         "SRAM_NS",
+         0xC'0000,
+         0x1'0000,
+         {"OPTR", "SRAM2_ECC"},
+         {"OPTR", "SRAM2_RST"}},
+     {3,
+         "SRAM3",
+         true,
+         false,
+         "SRAM_NS",
+         0xD'0000,
+         0xD'0000,
+         {"OPTR", "SRAM3_ECC"},
+         {"OPTR", "SRAM1345_RST"}},
+     {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
+     {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
+     }
+};
+inline constexpr std::array<ramcfg_sram, 4> h5_srams{
+    {
+     {1, "SRAM1", false, false, "SRAM_NS", 0, 0x4'0000, {}, {"OPTSR2_CUR", "SRAM13_RST"}},
+     {2,
+         "SRAM2",
+         true,
+         true,
+         "SRAM_NS",
+         0x4'0000,
+         0x1'0000,
+         {"OPTSR2_CUR", "SRAM2_ECC"},
+         {"OPTSR2_CUR", "SRAM2_RST"}},
+     {3,
+         "SRAM3",
+         true,
+         false,
+         "SRAM_NS",
+         0x5'0000,
+         0,
+         {"OPTSR2_CUR", "SRAM3_ECC"},
+         {"OPTSR2_CUR", "SRAM13_RST"}},
+     {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTSR2_CUR", "BKPRAM_ECC"}, {}},
+     }
+};
+
+/** @brief STM32U535, U545, U575 and U585 RAMCFG, RM0456 6.6, SRAM1 192 KB, SRAM2 64 KB, SRAM3
+ *         512 KB on the U575 and U585 only, SRAM4 and BKPSRAM (Table 45). */
+inline constexpr ramcfg_variant u5_ramcfg{
+    .srams       = u5_srams,
+    .wait_states = true,
+    .access_rule = "RM0456 6.6"};
+/** @brief STM32U59x, U5Ax, U5Fx and U5Gx RAMCFG, RM0456 6.6, SRAM1 768 KB, SRAM2 64 KB, SRAM3
+ *         832 KB, SRAM4 and BKPSRAM (Table 45). SRAM5 and SRAM6 are not served. */
+inline constexpr ramcfg_variant u59_ramcfg{
+    .srams       = u59_srams,
+    .wait_states = true,
+    .access_rule = "RM0456 6.6"};
+/** @brief STM32H5 RAMCFG, RM0481 6.6, SRAM1 256 KB, SRAM2 64 KB, SRAM3 320 KB and BKPSRAM
+ *         (Table 42). */
+inline constexpr ramcfg_variant h5_ramcfg{
+    .srams       = h5_srams,
+    .wait_states = false,
+    .access_rule = "RM0481 6.6"};
+
+/**
+ * @brief Factory of the RAMCFG model, RM0456 section 6, RM0481 section 6.
+ * @param variant What differs between the RAMCFG of the family the row serves.
+ */
+[[nodiscard]] auto ramcfg_factory(ramcfg_variant variant) -> model_factory;
+
+/** @brief The RAMCFG model rows. */
+[[nodiscard]] auto ramcfg_rows() -> std::span<builtin const>;
+}

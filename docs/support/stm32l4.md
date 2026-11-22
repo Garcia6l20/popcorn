@@ -69,11 +69,12 @@ what each model leaves out.
 | RNG | RNG | one word per phase from a seed or a queue, clock and seed errors |
 | USB | OTG_FS | full-speed device with its packet memory |
 | DBGMCU | DBGMCU | `DBGMCU_IDCODE` reads DIE415 |
+| VREFBUF | VREFBUF | `VRR` after the start-up time, `VRS` output levels, `CCR.TRIM` |
 
 The model column of a part page marks the instances without a model as `none`. On the STM32L4
-these are CAN, COMP, DFSDM, FIREWALL, FMC, LCD, OPAMP, QUADSPI, SDMMC, SWPMI, TSC, VREFBUF and
-the AES. They keep plain register storage. A firmware access logs one `model_warning`
-per register and raises `ModelError` under `strict`.
+these are CAN, COMP, DFSDM, FIREWALL, FMC, LCD, OPAMP, QUADSPI, SDMMC, SWPMI, TSC and the
+AES. They keep plain register storage. A firmware access logs one `model_warning` per register
+and raises `ModelError` under `strict`.
 
 A timer whose description has no `TIMx_SMCR`, TIM6, TIM7, TIM16 and TIM17, serves the reserved
 word at offset 0x08. A read gives 0 and logs nothing, so `HAL_TIMEx_MasterConfigSynchronization`

@@ -60,11 +60,21 @@ firmwares = {
         "hash_ll",
         "rng_ll",
         "lptim_ll",
+        "cordic_ll",
+        "fmac_ll",
     )
 }
 h573_firmwares = {
     name: firmware("periph", name)
-    for name in ("h573_boot_ll", "h573_rcc_ll", "h573_pwr_ll", "h573_flash_ll", "h573_i2c_ll")
+    for name in (
+        "h573_boot_ll",
+        "h573_rcc_ll",
+        "h573_pwr_ll",
+        "h573_flash_ll",
+        "h573_i2c_ll",
+        "h573_cordic_ll",
+        "h573_fmac_ll",
+    )
 }
 h573_env = {
     "POPCORN_H573_DESC": str(h573),
@@ -173,6 +183,12 @@ dfilter_chain = add_doctest(
 )
 dfilter_chain.private.include_dirs.append(private_dir)
 
+cordic_engine = add_doctest("stm32-cordic-engine", [here / "test_cordic_engine.cpp"], static)
+cordic_engine.private.include_dirs.append(private_dir)
+
+fmac_filter = add_doctest("stm32-fmac-filter", [here / "test_fmac_filter.cpp"], static)
+fmac_filter.private.include_dirs.append(private_dir)
+
 add_doctest("stm32-at25sf", [here / "test_at25sf.cpp"], with_devices)
 add_doctest("stm32-i2c-devices", [here / "test_i2c_devices.cpp"], with_devices)
 
@@ -200,6 +216,8 @@ u575_programs = [
         ("stm32-iwdg", "test_iwdg_u5.cpp"),
         ("stm32-wwdg-u5", "test_wwdg_u5.cpp"),
         ("stm32-dac-u5", "test_dac_u5.cpp"),
+        ("stm32-cordic-u5", "test_cordic_u5.cpp"),
+        ("stm32-fmac-u5", "test_fmac_u5.cpp"),
         ("stm32-lptim-v2", "test_lptim_u5.cpp"),
         ("stm32-rtc", "test_rtc_u5.cpp"),
         ("stm32-spi", "test_spi_u5.cpp"),
@@ -218,6 +236,8 @@ u575_programs = [
         ("stm32-crs", "test_crs_u5.cpp"),
         ("stm32-hash", "test_hash_u5.cpp"),
         ("stm32-rng", "test_rng_u5.cpp"),
+        ("stm32-vrefbuf", "test_vrefbuf_u5.cpp"),
+        ("stm32-ramcfg", "test_ramcfg_u5.cpp"),
         ("stm32-gtzc", "test_gtzc_u5.cpp"),
         ("stm32-tz-aware", "test_tz_aware.cpp"),
         ("stm32-smc", "test_smc.cpp"),
@@ -279,6 +299,30 @@ for _, target in h573_firmwares.values():
     if target is not None:
         wwdg_h573.depends(target)
 
+cordic_h573 = add_doctest(
+    "stm32-cordic-h5",
+    [here / "test_cordic_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+cordic_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        cordic_h573.depends(target)
+
+fmac_h573 = add_doctest(
+    "stm32-fmac-h5",
+    [here / "test_fmac_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+fmac_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        fmac_h573.depends(target)
+
 dac_h573 = add_doctest(
     "stm32-dac-h5",
     [here / "test_dac_h5.cpp"],
@@ -290,6 +334,42 @@ dac_h573.private.include_dirs.append(private_dir)
 for _, target in h573_firmwares.values():
     if target is not None:
         dac_h573.depends(target)
+
+vrefbuf_h573 = add_doctest(
+    "stm32-vrefbuf-h5",
+    [here / "test_vrefbuf_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+vrefbuf_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        vrefbuf_h573.depends(target)
+
+dts_h573 = add_doctest(
+    "stm32-dts-h5",
+    [here / "test_dts_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+dts_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        dts_h573.depends(target)
+
+ramcfg_h573 = add_doctest(
+    "stm32-ramcfg-h5",
+    [here / "test_ramcfg_h5.cpp"],
+    static,
+    env=h573_env,
+    register=h573 is not None,
+)
+ramcfg_h573.private.include_dirs.append(private_dir)
+for _, target in h573_firmwares.values():
+    if target is not None:
+        ramcfg_h573.depends(target)
 
 lptim_u5h5_h573 = add_doctest(
     "stm32-lptim-v2-h5",
@@ -360,6 +440,7 @@ for program, source in (
     ("stm32-rtc-l4", "test_rtc_l4.cpp"),
     ("stm32-adc-l4", "test_adc_l4.cpp"),
     ("stm32-rng-l4", "test_rng_l4.cpp"),
+    ("stm32-vrefbuf-l4", "test_vrefbuf_l4.cpp"),
 ):
     l4_test = add_doctest(
         program,
@@ -468,6 +549,23 @@ for _, target in (
 ):
     if target is not None:
         rcc_gate.depends(target)
+
+thermal = add_doctest(
+    "stm32-thermal",
+    [here / "test_thermal.cpp"],
+    static,
+    env={**u575_env, **h573_env, **l1_env, **l4_env},
+    register=all(desc is not None for desc in (u575, h573, l152re, l476rc)),
+)
+thermal.private.include_dirs.append(private_dir)
+for _, target in (
+    *firmwares.values(),
+    *h573_firmwares.values(),
+    *l1_firmwares.values(),
+    *l4_firmwares.values(),
+):
+    if target is not None:
+        thermal.depends(target)
 
 flash_geometry = add_doctest(
     "stm32-flash-geometry",

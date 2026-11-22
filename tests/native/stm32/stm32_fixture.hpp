@@ -4,6 +4,7 @@
 
 #include <popcorn/arch/armv8m/armv8m.hpp>
 #include <popcorn/core/machine.hpp>
+#include <popcorn/periph/stm32/board.hpp>
 #include <popcorn/periph/stm32/builtin.hpp>
 
 #include <doctest/doctest.h>
@@ -97,6 +98,7 @@ inline auto stm32_options() -> core::machine_options
   core::machine_options options;
   options.faults         = arch::fault_policy::stop;
   options.spin_threshold = 1'000'000;
+  options.hidden_models  = periph::stm32::hidden_models(periph::stm32::board{});
   return options;
 }
 

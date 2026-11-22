@@ -4,6 +4,7 @@ I2C controllers, the clock sources of the RCC, the supply voltages and the RNG w
 
 from __future__ import annotations
 
+from popcorn._analog import Analog
 from popcorn._audio import AudioFrame, AudioLayout, AudioOptions, AudioStream, DeviceAudio
 from popcorn._devices import (
     DeviceBoard,
@@ -23,6 +24,7 @@ from popcorn._rcc import RccOptions
 from popcorn._rng import RngOptions, rng_words
 from popcorn._streams import Board, Frame, UartStream
 from popcorn._supply import SupplyOptions
+from popcorn._thermal import ThermalOptions
 from popcorn._usb import (
     CdcLineCoding,
     CdcPacket,
@@ -48,6 +50,7 @@ from popcorn._usb import (
 from popcorn._views import AnalogBank, AnalogInput, Pin, RngEntropy
 
 __all__ = [
+    "Analog",
     "AnalogBank",
     "AnalogInput",
     "AudioFrame",
@@ -83,6 +86,7 @@ __all__ = [
     "SpiController",
     "SpiTarget",
     "SupplyOptions",
+    "ThermalOptions",
     "UacFeatureUnit",
     "UacFormat",
     "UacFrame",

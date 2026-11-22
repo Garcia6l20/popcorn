@@ -335,6 +335,18 @@ void machine::restore_checked(core::snapshot const& saved, bool apply)
     }
     plan.models.push_back(part);
   }
+  for(auto const& image : data.peripherals)
+  {
+    auto const live = std::ranges::any_of(peripherals_, [&](auto const& slot) {
+      return slot and slot->desc.name == image.peripheral;
+    });
+    if(not live)
+    {
+      refuse(
+          std::format("peripherals.{}", image.peripheral),
+          "a peripheral or hidden model of this machine");
+    }
+  }
   if(not apply)
   {
     return;

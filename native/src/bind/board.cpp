@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "../periph/stm32/die_temperature.hpp"
 #include "../periph/stm32/pin_range.hpp"
 #include "gil_locks.hpp"
 #include "machine.hpp"
@@ -10,6 +11,7 @@
 #include <popcorn/periph/spi.hpp>
 #include <popcorn/periph/stm32/clock_output.hpp>
 #include <popcorn/periph/stm32/i2c.hpp>
+#include <popcorn/periph/stm32/ramcfg.hpp>
 
 #include <algorithm>
 #include <array>
@@ -999,6 +1001,53 @@ void machine_handle::rng_set_clock_fault_after(
     std::optional<std::uint64_t> words)
 {
   access([&](core::machine&) { entropy(peripheral).set_clock_fault_after(words); });
+}
+
+namespace
+{
+auto die_source(core::machine& machine) -> periph::stm32::die_temperature_source&
+{
+  periph::stm32::die_temperature_source* source = nullptr;
+  try
+  {
+    source = dynamic_cast<periph::stm32::die_temperature_source*>(machine.model("ANALOG"));
+  }
+  catch(config_error const&)
+  {
+    source = nullptr;
+  }
+  if(source == nullptr)
+  {
+    throw model_error("ANALOG", "", 0);
+  }
+  return *source;
+}
+}
+
+auto machine_handle::die_temperature() const -> double
+{
+  return access([&](core::machine& machine) { return die_source(machine).celsius(); });
+}
+
+void machine_handle::set_die_temperature(double celsius)
+{
+  access([&](core::machine& machine) { die_source(machine).set_celsius(celsius); });
+}
+
+void machine_handle::ramcfg_raise_ecc_error(
+    std::string const& peripheral,
+    std::string const& sram,
+    std::uint32_t      address,
+    bool               double_error)
+{
+  access([&](core::machine& machine) {
+    auto* const hook = dynamic_cast<periph::stm32::ecc_error_injector*>(machine.model(peripheral));
+    if(hook == nullptr)
+    {
+      throw model_error(peripheral, "", 0);
+    }
+    hook->raise_ecc_error(sram, address, double_error);
+  });
 }
 
 auto machine_handle::gpio_alternate(std::string const& peripheral, std::uint8_t pin) const

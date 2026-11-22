@@ -1,4 +1,5 @@
 #include "../support/inert_model.hpp"
+#include "model_base.hpp"
 #include "rcc_resets.hpp"
 #include "stm32_fixture.hpp"
 
@@ -57,6 +58,17 @@ public:
   [[nodiscard]] auto hz(std::string_view name) const -> std::uint64_t
   {
     return context.clock.hz(context.clock.domain(name));
+  }
+};
+
+class reset_counter final : public popcorn::testing::inert_model, public periph::bus_reset_listener
+{
+public:
+  int resets{};
+
+  void on_bus_reset() override
+  {
+    ++resets;
   }
 };
 
@@ -526,6 +538,34 @@ TEST_CASE(
   }
   r.set("AHB2RSTR", "ADCRST", 0);
   CHECK_FALSE(r.f.target->held_in_reset("ADC1"));
+}
+
+TEST_CASE("RM0351 6.4.10: APB2RSTR.SYSCFGRST resets VREFBUF together with SYSCFG")
+{
+  auto const bit = stm32::reset_bit_of(rcc_desc(), "VREFBUF");
+  REQUIRE(bit.has_value());
+  CHECK(bit->field == "SYSCFGRST");
+  auto probed = options();
+  for(auto const name : {"VREFBUF", "SYSCFG"})
+  {
+    probed.models.insert_or_assign(
+        name,
+        [](periph::model_context&, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> { return std::make_shared<reset_counter>(); });
+  }
+  stm32_fixture f{l476rc(), firmware, std::move(probed)};
+  for(auto const name : {"VREFBUF", "SYSCFG"})
+  {
+    CAPTURE(name);
+    REQUIRE(f.model_of<reset_counter>(name) != nullptr);
+    CHECK(f.model_of<reset_counter>(name)->resets == 0);
+  }
+  popcorn::testing::rcc_reset_pulse(f, "APB2RSTR", "SYSCFGRST");
+  for(auto const name : {"VREFBUF", "SYSCFG"})
+  {
+    CAPTURE(name);
+    CHECK(f.model_of<reset_counter>(name)->resets == 1);
+  }
 }
 
 TEST_CASE(

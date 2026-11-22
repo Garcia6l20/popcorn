@@ -1,5 +1,6 @@
 #include "gpio_peers.hpp"
 #include "stm32_fixture.hpp"
+#include "trigger_probe.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/machine.hpp>
@@ -208,6 +209,62 @@ TEST_CASE("a snapshot with a pending FPR restores to one handler entry, drives a
   auto const before = heard;
   pc.drive(13, true);
   CHECK(heard == before + 1);
+}
+
+namespace
+{
+auto probed_at_breakpoint() -> stm32_fixture
+{
+  auto options = popcorn::testing::stm32_options();
+  options.models.insert_or_assign(
+      "DAC1", [](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&) {
+        auto probe     = std::make_shared<popcorn::testing::trigger_probe>(ctx);
+        probe->watched = "exti13";
+        return probe;
+      });
+  stm32_fixture f{u575(), "gpio_ll", std::move(options)};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  return f;
+}
+}
+
+TEST_CASE(
+    "EXTI line 13 drives exti13: a selected PC13 edge pulses at its instant, an unselected edge "
+    "and a listener that stopped give none, a masked line still pulses")
+{
+  auto        f     = probed_at_breakpoint();
+  auto* const probe = f.model_of<popcorn::testing::trigger_probe>("DAC1");
+  REQUIRE(probe != nullptr);
+  auto const now = [&] { return f.now().ps; };
+  probe->listen(true);
+  write_register(f, "EXTI", "EXTI_IMR1", 0);
+  auto const before = now();
+  port(f, "GPIOC").drive(13, true);
+  CHECK(probe->pulses.empty());
+  port(f, "GPIOC").drive(13, false);
+  REQUIRE(probe->pulses.size() == 1);
+  CHECK(probe->pulses.back() >= before);
+  CHECK(probe->pulses.back() <= now());
+  CHECK(probe->falls.size() == 1);
+  write_register(f, "EXTI", "EXTI_RTSR1", 1u << 13);
+  port(f, "GPIOC").drive(13, true);
+  CHECK(probe->pulses.size() == 2);
+  probe->listen(false);
+  port(f, "GPIOC").drive(13, false);
+  CHECK(probe->pulses.size() == 2);
+}
+
+TEST_CASE("EXTI line 13 pulses exti13 on a SWIER1 write and on no other line's write")
+{
+  auto        f     = probed_at_breakpoint();
+  auto* const probe = f.model_of<popcorn::testing::trigger_probe>("DAC1");
+  REQUIRE(probe != nullptr);
+  probe->listen(true);
+  write_register(f, "EXTI", "EXTI_SWIER1", 1u << 12);
+  CHECK(probe->pulses.empty());
+  write_register(f, "EXTI", "EXTI_SWIER1", 1u << 13);
+  CHECK(probe->pulses.size() == 1);
+  CHECK(f.field("EXTI", "EXTI_RPR1", "RPIF13") == 1);
 }
 
 TEST_CASE("EXTI keeps a masked line off the NVIC and ignores edges it does not select")

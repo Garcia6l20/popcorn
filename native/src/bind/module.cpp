@@ -30,9 +30,13 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
+#include <meta>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 namespace py = reflex::py;
@@ -49,6 +53,94 @@ namespace popcorn::bind
 {
   return periph::stm32::rng_max_queued;
 }
+}
+
+namespace popcorn::bind::detail
+{
+/**
+ * @brief The method groups of machine_handle, one member per distinct name in declaration order.
+ *
+ * Same list as reflex's bindable_method_groups, found by sorting the names instead of comparing
+ * each against every group kept, which exceeds GCC's constexpr operation limit on this class.
+ */
+consteval auto machine_method_groups() -> std::vector<std::meta::info>
+{
+  namespace rd = reflex::py::detail;
+
+  std::vector<std::meta::info> methods;
+  std::vector<std::string>     names;
+  for(auto const m : std::meta::members_of(^^machine_handle, std::meta::access_context::current()))
+  {
+    if(rd::is_bindable_method(m))
+    {
+      methods.push_back(m);
+      names.push_back(reflex::meta::spelling_of(m));
+    }
+  }
+
+  std::vector<std::size_t> order(methods.size());
+  for(std::size_t i = 0; i < order.size(); ++i)
+  {
+    order[i] = i;
+  }
+  std::ranges::sort(order, [&](std::size_t a, std::size_t b) {
+    return names[a] == names[b] ? a < b : names[a] < names[b];
+  });
+
+  std::vector<std::size_t> first;
+  for(std::size_t i = 0; i < order.size(); ++i)
+  {
+    if(i == 0 or names[order[i]] != names[order[i - 1]])
+    {
+      first.push_back(order[i]);
+    }
+  }
+  std::ranges::sort(first);
+
+  std::vector<std::meta::info> groups;
+  for(auto const i : first)
+  {
+    groups.push_back(methods[i]);
+  }
+  return groups;
+}
+
+/** @brief The method groups of machine_handle, computed once. */
+inline constexpr auto machine_groups = std::define_static_array(machine_method_groups());
+
+/** @brief Binds the @p Part th of @p Parts slices of the machine_handle method groups. */
+template <std::size_t Part, std::size_t Parts>
+void bind_machine_method_part(nb::class_<machine_handle>& c)
+{
+  namespace rd = reflex::py::detail;
+
+  constexpr auto first = machine_groups.size() * Part / Parts;
+  constexpr auto last  = machine_groups.size() * (Part + 1) / Parts;
+
+  template for(constexpr auto group : machine_groups.subspan(first, last - first))
+  {
+    constexpr auto written = std::define_static_string(reflex::meta::spelling_of(group));
+    constexpr auto name =
+        std::define_static_string(rd::group_python_name(^^machine_handle, written).get());
+
+    template for(constexpr auto o :
+                 std::define_static_array(rd::bindable_overloads(^^machine_handle, written)))
+    {
+      rd::bind_overload<machine_handle, o>(c, name);
+    }
+  }
+}
+}
+
+template <>
+void reflex::py::detail::
+    bind_methods<popcorn::bind::machine_handle, nanobind::class_<popcorn::bind::machine_handle>>(
+        nanobind::class_<popcorn::bind::machine_handle>& c)
+{
+  popcorn::bind::detail::bind_machine_method_part<0, 4>(c);
+  popcorn::bind::detail::bind_machine_method_part<1, 4>(c);
+  popcorn::bind::detail::bind_machine_method_part<2, 4>(c);
+  popcorn::bind::detail::bind_machine_method_part<3, 4>(c);
 }
 
 REFLEX_PY_MODULE(_core, m)

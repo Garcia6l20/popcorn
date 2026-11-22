@@ -23,10 +23,10 @@ inline constexpr std::array<std::string_view, 8> reset_registers{
 /** @brief Instances whose reset bit is not named `<instance>RST` in at least one family, the
  *         STM32U5 RM0456 11.8.21 to 11.8.28, the STM32H5 RM0481 11.8.19 to 11.8.25, the
  *         STM32L1 RM0038 6.3.6 and the STM32L47x/L48x RM0351 6.4.10 to 6.4.15, where ADCRST
- *         resets ADC1 to ADC3 and their common registers. An instance may have several rows,
- *         one per family spelling, searched in order. A name found in no reset register of a
- *         part falls back to `<instance>RST`. */
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 25> reset_bit_names{
+ *         resets ADC1 to ADC3 and their common registers and SYSCFGRST resets SYSCFG, COMP and
+ *         VREFBUF. An instance may have several rows, one per family spelling, searched in
+ *         order. A name found in no reset register of a part falls back to `<instance>RST`. */
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 26> reset_bit_names{
     {
      {"ADC", "ADC1RST"},         {"ADC1", "ADC12RST"},     {"ADC12", "ADC12RST"},
      {"ADC2", "ADC12RST"},       {"ADCC", "ADC12RST"},     {"OTG_FS", "OTGRST"},
@@ -36,7 +36,7 @@ inline constexpr std::array<std::pair<std::string_view, std::string_view>, 25> r
      {"OCTOSPI", "OCTOSPI1RST"}, {"UCPD1", "UCPDRST"},     {"I3C", "I3C1RST"},
      {"FLASH", "FLITFRST"},      {"ADC1", "ADCRST"},       {"ADC2", "ADCRST"},
      {"ADC3", "ADCRST"},         {"ADC_Common", "ADCRST"}, {"OTG_FS", "OTGFSRST"},
-     {"QUADSPI", "QSPIRST"},
+     {"QUADSPI", "QSPIRST"},     {"VREFBUF", "SYSCFGRST"},
      }
 };
 
