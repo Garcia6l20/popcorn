@@ -2,6 +2,7 @@
 
 #include <popcorn/core/description.hpp>
 #include <popcorn/core/machine.hpp>
+#include <popcorn/export.hpp>
 
 #include <cstddef>
 #include <memory>
@@ -18,12 +19,38 @@ class model;
 
 namespace popcorn::core
 {
-/** @brief Frees a page-aligned host allocation. */
-struct aligned_free
+/** @brief Frees a page-aligned host allocation, an aligned `operator new[]` block or an anonymous
+ * mapping. */
+struct POPCORN_API buffer_free
 {
+  /** @brief Bytes of the mapping, read when @ref mapped is set. */
+  std::size_t size{};
+  /** @brief Whether the allocation is an anonymous mapping, unmapped with `munmap`. */
+  bool mapped{};
+
   /** @brief Frees @p bytes. */
   void operator()(std::byte* bytes) const noexcept;
 };
+
+/** @brief Page-aligned host bytes with the deleter that matches how they were allocated. */
+using host_bytes = std::unique_ptr<std::byte[], buffer_free>;
+
+/**
+ * @brief Allocates @p size zero bytes that cost no resident memory until touched.
+ * @param size Bytes, a multiple of the host page size.
+ * @return An anonymous private mapping, `MAP_NORESERVE`, page aligned.
+ * @throws emulation_error when the mapping fails, naming @p size.
+ */
+[[nodiscard]] POPCORN_API auto allocate_lazy(std::size_t size) -> host_bytes;
+
+/**
+ * @brief Returns the pages of a lazily allocated range to the kernel, so they read zero again.
+ * @param bytes Buffer from `allocate_lazy`. An eager buffer is left unchanged.
+ * @param offset First byte of the range, a multiple of the host page size.
+ * @param size Bytes of the range, a multiple of the host page size.
+ * @throws emulation_error when the kernel refuses the range.
+ */
+POPCORN_API void release(host_bytes const& bytes, std::size_t offset, std::size_t size);
 
 /** @brief Guest address range through which a host buffer is mapped. */
 struct buffer_window
@@ -52,7 +79,7 @@ struct buffer_window
 struct host_buffer
 {
   /** @brief Bytes, aligned to 4096. */
-  std::unique_ptr<std::byte[], aligned_free> bytes;
+  host_bytes bytes;
   /** @brief Size in bytes. */
   std::size_t size{};
   /** @brief Whether any mapping of the buffer has execute access. */

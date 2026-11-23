@@ -3,8 +3,13 @@
 
 #include "../support/test_arch.hpp"
 
+#include "../../../native/src/core/memory_map.hpp"
+
 #include <doctest/doctest.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <unicorn/unicorn.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <memory>
 #include <span>
 #include <string>
@@ -27,6 +33,23 @@ auto description(char const* variable) -> popcorn::part_description
   char const* const path = std::getenv(variable);
   REQUIRE_MESSAGE(path != nullptr, variable);
   return popcorn::load_description(path);
+}
+
+auto resident_bytes(std::byte const* base, std::size_t size) -> std::size_t
+{
+  auto const page  = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+  auto       pages = std::vector<unsigned char>((size + page - 1) / page);
+  REQUIRE(::mincore(const_cast<std::byte*>(base), size, pages.data()) == 0);
+  return static_cast<std::size_t>(std::ranges::count_if(pages, [](auto bits) { return bits & 1; }))
+       * page;
+}
+
+auto mapped_bytes() -> std::size_t
+{
+  auto          stream = std::ifstream{"/proc/self/statm"};
+  std::uint64_t total{};
+  stream >> total;
+  return total * static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
 }
 
 auto m33() -> popcorn::part_description
@@ -473,4 +496,86 @@ TEST_CASE("register view round-trips every test arch register")
   }
   registers.write(*registers.find("pc"), 0x0800'0120);
   CHECK(registers.pc() == 0x0800'0120);
+}
+
+TEST_CASE("a lazy buffer reads zero and costs only the pages it touches")
+{
+  constexpr auto size  = std::size_t{64} << 20;
+  auto           bytes = core::allocate_lazy(size);
+  REQUIRE(bytes != nullptr);
+  CHECK(reinterpret_cast<std::uintptr_t>(bytes.get()) % 4096 == 0);
+  CHECK(bytes.get_deleter().mapped);
+  CHECK(bytes.get_deleter().size == size);
+
+  CHECK(bytes[0] == std::byte{0});
+  CHECK(bytes[size / 2] == std::byte{0});
+  CHECK(bytes[size - 1] == std::byte{0});
+  CHECK(resident_bytes(bytes.get(), size) <= (std::size_t{6} << 20));
+
+  std::fill_n(bytes.get() + (std::size_t{8} << 20), std::size_t{1} << 20, std::byte{0xa5});
+  auto const grown = resident_bytes(bytes.get(), size);
+  CHECK(grown >= (std::size_t{1} << 20));
+  CHECK(grown <= (std::size_t{10} << 20));
+}
+
+TEST_CASE("release zeroes a touched range and returns its pages")
+{
+  constexpr auto size  = std::size_t{16} << 20;
+  auto           bytes = core::allocate_lazy(size);
+  std::fill_n(bytes.get(), size, std::byte{0x5a});
+  CHECK(resident_bytes(bytes.get(), size) == size);
+
+  core::release(bytes, std::size_t{4} << 20, std::size_t{8} << 20);
+  CHECK(resident_bytes(bytes.get(), size) == size - (std::size_t{8} << 20));
+  CHECK(bytes[(std::size_t{4} << 20)] == std::byte{0});
+  CHECK(bytes[(std::size_t{12} << 20) - 1] == std::byte{0});
+  CHECK(bytes[(std::size_t{4} << 20) - 1] == std::byte{0x5a});
+  CHECK(bytes[std::size_t{12} << 20] == std::byte{0x5a});
+
+  CHECK_NOTHROW(core::release(bytes, std::size_t{4} << 20, std::size_t{8} << 20));
+  CHECK(bytes[std::size_t{8} << 20] == std::byte{0});
+}
+
+TEST_CASE("release leaves an eager buffer unchanged")
+{
+  auto bytes =
+      core::host_bytes{static_cast<std::byte*>(::operator new[](4096, std::align_val_t{4096}))};
+  bytes[0] = std::byte{0x11};
+  core::release(bytes, 0, 4096);
+  CHECK(bytes[0] == std::byte{0x11});
+}
+
+TEST_CASE("a lazy buffer the address space cannot hold throws and names the size")
+{
+  constexpr auto size  = std::size_t{1} << 30;
+  auto           saved = rlimit{};
+  REQUIRE(::getrlimit(RLIMIT_AS, &saved) == 0);
+  auto limited     = saved;
+  limited.rlim_cur = mapped_bytes() + (std::size_t{64} << 20);
+  REQUIRE(::setrlimit(RLIMIT_AS, &limited) == 0);
+  std::string message;
+  try
+  {
+    [[maybe_unused]] auto const bytes = core::allocate_lazy(size);
+  }
+  catch(popcorn::emulation_error const& error)
+  {
+    message = error.what();
+  }
+  REQUIRE(::setrlimit(RLIMIT_AS, &saved) == 0);
+  CHECK(message.find("0x40000000") != std::string::npos);
+}
+
+TEST_CASE("destroying a lazy buffer unmaps it")
+{
+  constexpr auto size  = std::size_t{4} << 20;
+  auto           bytes = core::allocate_lazy(size);
+  auto* const    base  = bytes.get();
+  unsigned char  vec[1]{};
+  CHECK(::mincore(base, 4096, vec) == 0);
+  auto const mapped = mapped_bytes();
+  bytes.reset();
+  CHECK(mapped - mapped_bytes() == size);
+  CHECK(::mincore(base, 4096, vec) == -1);
+  CHECK(errno == ENOMEM);
 }

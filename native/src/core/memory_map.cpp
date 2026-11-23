@@ -5,7 +5,11 @@
 
 #include <popcorn/core/errors.hpp>
 
+#include <sys/mman.h>
+
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <format>
 #include <ranges>
 #include <string>
@@ -82,10 +86,10 @@ void check_content(std::string const& part, region_desc const& region)
 
 auto allocate(region_desc const& region) -> std::shared_ptr<host_buffer>
 {
-  auto buffer   = std::make_shared<host_buffer>();
-  buffer->size  = region.size;
-  buffer->bytes = std::unique_ptr<std::byte[], aligned_free>{
-      static_cast<std::byte*>(::operator new[](region.size, host_alignment))};
+  auto buffer  = std::make_shared<host_buffer>();
+  buffer->size = region.size;
+  buffer->bytes =
+      host_bytes{static_cast<std::byte*>(::operator new[](region.size, host_alignment))};
   std::ranges::fill_n(
       buffer->bytes.get(), region.size,
       std::byte{region.fill.value_or(region.kind == region_kind::rom ? 0xff : 0)});
@@ -152,9 +156,44 @@ auto machine::mapped_region::scratch_region(
       mapped_region{.desc = desc, .buffer = {}, .offset = 0, .owned = std::move(owned)});
 }
 
-void aligned_free::operator()(std::byte* bytes) const noexcept
+void buffer_free::operator()(std::byte* bytes) const noexcept
 {
-  ::operator delete[](bytes, host_alignment);
+  if(mapped)
+  {
+    ::munmap(bytes, size);
+  }
+  else
+  {
+    ::operator delete[](bytes, host_alignment);
+  }
+}
+
+auto allocate_lazy(std::size_t size) -> host_bytes
+{
+  void* const bytes = ::mmap(
+      nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if(bytes == MAP_FAILED)
+  {
+    throw emulation_error(
+        std::format("cannot map {:#x} bytes of host memory: {}", size, std::strerror(errno)));
+  }
+  return host_bytes{
+      static_cast<std::byte*>(bytes), buffer_free{.size = size, .mapped = true}
+  };
+}
+
+void release(host_bytes const& bytes, std::size_t offset, std::size_t size)
+{
+  if(not bytes.get_deleter().mapped or size == 0)
+  {
+    return;
+  }
+  if(::madvise(bytes.get() + offset, size, MADV_DONTNEED) != 0)
+  {
+    throw emulation_error(
+        std::format(
+            "cannot release {:#x} bytes at offset {:#x}: {}", size, offset, std::strerror(errno)));
+  }
 }
 
 auto machine::mapped_region::build(
