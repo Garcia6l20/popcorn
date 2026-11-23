@@ -273,6 +273,18 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     test_arm_exit_request tests, four test_arm_exit_after_insn tests for an
     IT block closed by a store, a branch, ISB or SB,
     test_arm64_exit_request_load and test_mips_exit_request_delay_slot.
+  2026-11-23, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - uc.c, qemu/softmmu/memory.c, qemu/include/exec/memory.h: uc_mem_protect
+    joins the neighbouring RAM pieces that split_region made when they map one
+    host buffer without a gap, have equal permissions, sit in system memory and
+    have no alias. Upstream leaves the pieces, so the region list grows with
+    every protect over part of a region.
+  - qemu/softmmu/memory.c: memory_unmap and memory_moveout flush a range of
+    more than 64 pages with one tlb_flush. Upstream flushes one page at a time.
+  - tests/unit/test_arm.c: added the test_arm_mem_protect_join tests,
+    test_arm_mem_protect_joins_regions, test_arm_mem_protect_mmio and the
+    test_arm_mem_unmap_after_warm_tlb and test_arm_mem_remap_after_warm_tlb
+    tests.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.
