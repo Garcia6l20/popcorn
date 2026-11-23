@@ -184,7 +184,19 @@ auto allocate_lazy(std::size_t size) -> host_bytes
 
 void release(host_bytes const& bytes, std::size_t offset, std::size_t size)
 {
-  if(not bytes.get_deleter().mapped or size == 0)
+  auto const& deleter = bytes.get_deleter();
+  if(not deleter.mapped)
+  {
+    return;
+  }
+  if(offset > deleter.size or size > deleter.size - offset)
+  {
+    throw emulation_error(
+        std::format(
+            "cannot release {:#x} bytes at offset {:#x} of a buffer of {:#x} bytes", size, offset,
+            deleter.size));
+  }
+  if(size == 0)
   {
     return;
   }

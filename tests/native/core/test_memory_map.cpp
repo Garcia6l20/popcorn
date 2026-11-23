@@ -44,6 +44,22 @@ auto resident_bytes(std::byte const* base, std::size_t size) -> std::size_t
        * page;
 }
 
+auto commit_unit() -> std::size_t
+{
+  auto const page    = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+  auto       enabled = std::string{};
+  auto       setting = std::ifstream{"/sys/kernel/mm/transparent_hugepage/enabled"};
+  std::getline(setting, enabled);
+  if(enabled.find("[always]") == std::string::npos)
+  {
+    return page;
+  }
+  auto huge  = std::size_t{};
+  auto sizes = std::ifstream{"/sys/kernel/mm/transparent_hugepage/hpage_pmd_size"};
+  sizes >> huge;
+  return huge != 0 ? huge : page;
+}
+
 auto mapped_bytes() -> std::size_t
 {
   auto          stream = std::ifstream{"/proc/self/statm"};
@@ -510,12 +526,14 @@ TEST_CASE("a lazy buffer reads zero and costs only the pages it touches")
   CHECK(bytes[0] == std::byte{0});
   CHECK(bytes[size / 2] == std::byte{0});
   CHECK(bytes[size - 1] == std::byte{0});
-  CHECK(resident_bytes(bytes.get(), size) <= (std::size_t{6} << 20));
+  auto const unit = commit_unit();
+  INFO("commit unit ", unit);
+  CHECK(resident_bytes(bytes.get(), size) <= 3 * unit);
 
   std::fill_n(bytes.get() + (std::size_t{8} << 20), std::size_t{1} << 20, std::byte{0xa5});
   auto const grown = resident_bytes(bytes.get(), size);
   CHECK(grown >= (std::size_t{1} << 20));
-  CHECK(grown <= (std::size_t{10} << 20));
+  CHECK(grown <= 3 * unit + (std::size_t{1} << 20) + unit);
 }
 
 TEST_CASE("release zeroes a touched range and returns its pages")
@@ -545,25 +563,64 @@ TEST_CASE("release leaves an eager buffer unchanged")
   CHECK(bytes[0] == std::byte{0x11});
 }
 
+struct address_space_limit
+{
+  rlimit saved{};
+
+  explicit address_space_limit(std::size_t bytes)
+  {
+    REQUIRE(::getrlimit(RLIMIT_AS, &saved) == 0);
+    auto limited     = saved;
+    limited.rlim_cur = bytes;
+    REQUIRE(::setrlimit(RLIMIT_AS, &limited) == 0);
+  }
+
+  address_space_limit(address_space_limit const&)                    = delete;
+  auto operator=(address_space_limit const&) -> address_space_limit& = delete;
+
+  ~address_space_limit()
+  {
+    ::setrlimit(RLIMIT_AS, &saved);
+  }
+};
+
 TEST_CASE("a lazy buffer the address space cannot hold throws and names the size")
 {
-  constexpr auto size  = std::size_t{1} << 30;
-  auto           saved = rlimit{};
-  REQUIRE(::getrlimit(RLIMIT_AS, &saved) == 0);
-  auto limited     = saved;
-  limited.rlim_cur = mapped_bytes() + (std::size_t{64} << 20);
-  REQUIRE(::setrlimit(RLIMIT_AS, &limited) == 0);
-  std::string message;
-  try
+  constexpr auto size = std::size_t{1} << 30;
+  std::string    message;
   {
-    [[maybe_unused]] auto const bytes = core::allocate_lazy(size);
+    address_space_limit const limit{mapped_bytes() + (std::size_t{64} << 20)};
+    try
+    {
+      [[maybe_unused]] auto const bytes = core::allocate_lazy(size);
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      message = error.what();
+    }
   }
-  catch(popcorn::emulation_error const& error)
-  {
-    message = error.what();
-  }
-  REQUIRE(::setrlimit(RLIMIT_AS, &saved) == 0);
   CHECK(message.find("0x40000000") != std::string::npos);
+}
+
+TEST_CASE("release refuses a range that leaves the buffer and leaves its neighbour intact")
+{
+  auto const       unit = std::size_t{1} << 20;
+  auto             base = core::allocate_lazy(3 * unit).release();
+  core::host_bytes first{
+      base, core::buffer_free{.size = unit, .mapped = true}
+  };
+  core::host_bytes rest{
+      base + unit, core::buffer_free{.size = 2 * unit, .mapped = true}
+  };
+  std::fill_n(rest.get(), 2 * unit, std::byte{0x5a});
+
+  CHECK_THROWS_AS(core::release(first, 0, 2 * unit), popcorn::emulation_error);
+  CHECK_THROWS_AS(core::release(first, unit, 4096), popcorn::emulation_error);
+  CHECK_THROWS_AS(core::release(first, 2 * unit, 0), popcorn::emulation_error);
+  CHECK(rest[0] == std::byte{0x5a});
+  CHECK(rest[2 * unit - 1] == std::byte{0x5a});
+  CHECK_NOTHROW(core::release(first, 0, unit));
+  CHECK_NOTHROW(core::release(first, unit, 0));
 }
 
 TEST_CASE("destroying a lazy buffer unmaps it")

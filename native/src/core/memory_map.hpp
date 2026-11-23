@@ -36,7 +36,9 @@ struct POPCORN_API buffer_free
 using host_bytes = std::unique_ptr<std::byte[], buffer_free>;
 
 /**
- * @brief Allocates @p size zero bytes that cost no resident memory until touched.
+ * @brief Allocates @p size zero bytes that cost no resident memory until touched, as long as the
+ *        kernel does not charge the whole size to a commit limit: under
+ *        `vm.overcommit_memory=2` the mapping fails when the limit refuses the size.
  * @param size Bytes, a multiple of the host page size.
  * @return An anonymous private mapping, `MAP_NORESERVE`, page aligned.
  * @throws emulation_error when the mapping fails, naming @p size.
@@ -48,7 +50,7 @@ using host_bytes = std::unique_ptr<std::byte[], buffer_free>;
  * @param bytes Buffer from `allocate_lazy`. An eager buffer is left unchanged.
  * @param offset First byte of the range, a multiple of the host page size.
  * @param size Bytes of the range, a multiple of the host page size.
- * @throws emulation_error when the kernel refuses the range.
+ * @throws emulation_error when the range leaves the buffer or the kernel refuses it.
  */
 POPCORN_API void release(host_bytes const& bytes, std::size_t offset, std::size_t size);
 
