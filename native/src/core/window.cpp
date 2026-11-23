@@ -25,7 +25,7 @@ auto machine::run_state::window_block::name() const noexcept -> std::string_view
   return range_.name;
 }
 
-auto machine::run_state::window_block::range() const noexcept -> address_range
+auto machine::run_state::window_block::range() const noexcept -> address_range const&
 {
   return range_;
 }
@@ -64,7 +64,7 @@ void machine::run_state::window_block::set_state(window_state const& next)
   if(state_.mode == window_mode::floating)
   {
     state_.read  = true;
-    state_.store = true;
+    state_.write = true;
     state_.fetch = false;
   }
 }
@@ -171,11 +171,7 @@ auto machine::run_state::declare_window(window_request const& request) -> device
   });
   auto region = std::make_unique<mapped_region>(
       mapped_region{.desc = owned.get(), .buffer = allocate_window(*owned), .offset = 0});
-  region->owned = std::move(owned);
-  check(
-      uc_mem_map_ptr(
-          engine, request.start, request.size, UC_PROT_NONE, region->buffer->bytes.get()),
-      std::format("mapping window {}", request.name));
+  region->owned              = std::move(owned);
   region->buffer->executable = request.executable;
   region->buffer->mappings.push_back(
       {.start    = request.start,
@@ -198,12 +194,32 @@ auto machine::run_state::declare_window(window_request const& request) -> device
       .secure     = request.secure,
       .controller = building->name,
       .store      = request.store};
+  owner.memory_.reserve(owner.memory_.size() + 1);
+  window_raz.reserve(window_raz.size() + 1);
+  window_infos.reserve(window_infos.size() + 1);
+  window_blocks.reserve(window_blocks.size() + 1);
 
+  check(
+      uc_mem_map_ptr(
+          engine, request.start, request.size, UC_PROT_NONE, region->buffer->bytes.get()),
+      std::format("mapping window {}", request.name));
   owner.memory_.push_back(std::move(region));
-  mapped_region::reindex(owner.memory_);
   window_raz.push_back(std::move(raz));
   window_infos.push_back(std::move(info));
   window_blocks.push_back(std::move(block));
+  try
+  {
+    mapped_region::reindex(owner.memory_);
+  }
+  catch(...)
+  {
+    std::ignore = uc_mem_unmap(engine, request.start, request.size);
+    owner.memory_.pop_back();
+    window_raz.pop_back();
+    window_infos.pop_back();
+    window_blocks.pop_back();
+    throw;
+  }
   return *window_blocks.back();
 }
 
@@ -215,7 +231,7 @@ void machine::run_state::adopt_windows(std::size_t first, periph::model* control
   }
 }
 
-void machine::run_state::drop_windows(std::size_t first) noexcept
+void machine::run_state::drop_windows(std::size_t first)
 {
   while(window_blocks.size() > first)
   {

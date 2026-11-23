@@ -1798,7 +1798,7 @@ struct machine::run_state
     window_state state_{};
 
     [[nodiscard]] auto name() const noexcept -> std::string_view override;
-    [[nodiscard]] auto range() const noexcept -> address_range override;
+    [[nodiscard]] auto range() const noexcept -> address_range const& override;
     [[nodiscard]] auto bytes() noexcept -> std::span<std::byte> override;
     void               set_state(window_state const& next) override;
     [[nodiscard]] auto state() const noexcept -> window_state const& override;
@@ -1827,7 +1827,7 @@ struct machine::run_state
   void adopt_windows(std::size_t first, periph::model* controller) noexcept;
 
   /** @brief Unmaps and forgets the windows declared from index @p first on. */
-  void drop_windows(std::size_t first) noexcept;
+  void drop_windows(std::size_t first);
 
   /** @brief A `bit_band` region of the description, its alias window mapped as engine MMIO. */
   struct bit_band_window

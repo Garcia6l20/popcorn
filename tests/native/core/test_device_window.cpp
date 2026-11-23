@@ -62,6 +62,21 @@ auto refused_key(core::window_request const& declared, core::machine_options opt
   return {};
 }
 
+auto accepted(std::vector<core::window_request> requests, core::machine_options options = {})
+    -> bool
+{
+  try
+  {
+    [[maybe_unused]] auto const target =
+        build_declaring(std::move(requests), nullptr, std::move(options));
+  }
+  catch(popcorn::config_error const&)
+  {
+    return false;
+  }
+  return true;
+}
+
 auto refused_expected(core::window_request const& declared, core::machine_options options = {})
     -> std::string
 {
@@ -119,7 +134,7 @@ TEST_CASE("popcorn lists windows in declaration order with the controller and th
   CHECK(run.window_blocks[0]->region->controller == made);
 }
 
-TEST_CASE("popcorn lets the host read a declared window")
+TEST_CASE("popcorn lets the unfiltered host view read a declared window in any state")
 {
   auto const target = build_declaring({request("W0")});
   CHECK(target->mem().read(base, 4).has_value());
@@ -258,11 +273,15 @@ TEST_CASE("popcorn normalizes a floating state and refuses an extent off the pag
   auto const       target = build_declaring({request("W0")}, &made);
   auto&            window = *made->windows[0];
   window.set_state(
-      {.mode = core::window_mode::floating, .read = false, .store = false, .fetch = true});
+      {.mode = core::window_mode::floating, .read = false, .write = false, .fetch = true});
   CHECK(window.state().mode == core::window_mode::floating);
   CHECK(window.state().read);
-  CHECK(window.state().store);
+  CHECK(window.state().write);
   CHECK_FALSE(window.state().fetch);
+  window.set_state({.mode = core::window_mode::open, .read = false, .write = false});
+  window.set_state({.mode = core::window_mode::floating, .read = false, .write = false});
+  CHECK(window.state().read);
+  CHECK(window.state().write);
   window.set_state({.mode = core::window_mode::floating});
   CHECK_FALSE(window.state().fetch);
   window.set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x2000});
@@ -320,4 +339,53 @@ TEST_CASE("popcorn gives a window a floating registration with no raz_wi entry")
   run.note_raz(*run.window_raz[0], 0, true, popcorn::initiator::cpu);
   REQUIRE(target->coverage().unmodelled.size() == 1);
   CHECK(target->coverage().unmodelled[0].peripheral == "W0");
+}
+
+TEST_CASE(
+    "popcorn takes a window that touches another window, a region or a peripheral and refuses one "
+    "page of overlap")
+{
+  CHECK(accepted({request("W0"), request("W1", base + 0x1'0000)}));
+  CHECK_FALSE(accepted({request("W0"), request("W1", base + 0xf000)}));
+  CHECK(accepted({request("W0", base + 0x1'0000), request("W1")}));
+  CHECK_FALSE(accepted({request("W0", base + 0xf000), request("W1")}));
+  CHECK(accepted({request("W0", 0x1fff'f000, 0x1000)}));
+  CHECK_FALSE(accepted({request("W0", 0x1fff'e000, 0x3000)}));
+  CHECK(accepted({request("W0", 0x200c'0000, 0x1000)}));
+  CHECK_FALSE(accepted({request("W0", 0x200b'f000, 0x2000)}));
+  CHECK_FALSE(accepted({request("W0", 0x1fff'0000, 0x20'0000)}));
+  CHECK(accepted({request("W0", 0x4000'f000, 0x1000)}));
+  CHECK_FALSE(accepted({request("W0", 0x4000'f000, 0x2000)}));
+  CHECK(accepted({request("W0", 0xffff'f000, 0x1000)}));
+  CHECK_FALSE(accepted({request("W0", 0xffff'f000, 0x2000)}));
+  core::machine_options scratch;
+  scratch.scratch = popcorn::address_range{.name = "SCR", .start = 0x7000'0000, .size = 0x1000};
+  CHECK(accepted({request("W0", 0x7000'1000, 0x1000)}, scratch));
+  CHECK(accepted({request("W0", 0x6fff'f000, 0x1000)}, scratch));
+  CHECK_FALSE(accepted({request("W0", 0x6fff'f000, 0x2000)}, scratch));
+  core::machine_options raz;
+  raz.raz_wi = {
+      {.name = "RAZ", .start = 0x7100'0000, .size = 0x1000}
+  };
+  CHECK(accepted({request("W0", 0x7100'1000, 0x1000)}, raz));
+  CHECK(accepted({request("W0", 0x7100'0000 - 0x1000, 0x1000)}, raz));
+  CHECK_FALSE(accepted({request("W0", 0x7100'0000 - 0x1000, 0x2000)}, raz));
+}
+
+TEST_CASE(
+    "popcorn refuses set_state from the host thread of a running machine and takes it from a "
+    "handler")
+{
+  window_declarer* made   = nullptr;
+  auto             target = build_declaring({request("W0")}, &made);
+  auto&            run    = core::machine_internals::run(*target);
+  auto&            window = *made->windows[0];
+  run.running             = true;
+  CHECK_THROWS_AS(window.set_state({.mode = core::window_mode::open}), popcorn::machine_running);
+  CHECK(window.state().mode == core::window_mode::closed);
+  run.in_handler = true;
+  CHECK_NOTHROW(window.set_state({.mode = core::window_mode::open}));
+  CHECK(window.state().mode == core::window_mode::open);
+  run.in_handler = false;
+  run.running    = false;
 }

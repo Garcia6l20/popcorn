@@ -70,7 +70,7 @@ struct window_state
   /** @brief Whether the guest may load, in an open window. */
   bool read{true};
   /** @brief Whether the guest may store, in an open window. */
-  bool store{true};
+  bool write{true};
   /** @brief Whether the guest may fetch, in an open window. */
   bool fetch{true};
   /** @brief Window offset of the reachable extent, a multiple of the engine page size. */
@@ -107,15 +107,15 @@ public:
   /** @brief Name given at declaration. */
   [[nodiscard]] virtual auto name() const noexcept -> std::string_view = 0;
 
-  /** @brief Guest range of the window. */
-  [[nodiscard]] virtual auto range() const noexcept -> address_range = 0;
+  /** @brief Guest range of the window, valid for the machine's life. */
+  [[nodiscard]] virtual auto range() const noexcept -> address_range const& = 0;
 
   /** @brief Host bytes behind the window, one per guest byte, valid for the machine's life. */
   [[nodiscard]] virtual auto bytes() noexcept -> std::span<std::byte> = 0;
 
   /**
    * @brief Sets what the guest sees at the window. A `floating` state ignores the access bits and
-   *        state() returns it with `read` and `store` set and `fetch` clear.
+   *        state() returns it with `read` and `write` set and `fetch` clear.
    * @param state New state.
    * @throws config_error keyed `windows[<name>].state` when `first` or `size` is not a multiple
    *         of the engine page size or the extent leaves the window.
