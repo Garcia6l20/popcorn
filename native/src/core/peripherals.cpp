@@ -116,10 +116,19 @@ void machine::run_state::attach_peripherals()
     }
     if(factory)
     {
-      auto* const installed = firewall;
-      building              = &unit;
-      slot->model           = factory(*slot->context, unit);
-      building              = nullptr;
+      auto* const installed    = firewall;
+      auto const  first_window = window_blocks.size();
+      building                 = &unit;
+      slot->model              = factory(*slot->context, unit);
+      building                 = nullptr;
+      if(slot->model)
+      {
+        adopt_windows(first_window, slot->model.get());
+      }
+      else
+      {
+        drop_windows(first_window);
+      }
       if(not slot->model and firewall != installed)
       {
         firewall = installed;

@@ -9,6 +9,7 @@
 #include <popcorn/core/fwd.hpp>
 #include <popcorn/core/log.hpp>
 #include <popcorn/core/types.hpp>
+#include <popcorn/core/window.hpp>
 #include <popcorn/export.hpp>
 
 #include <cstddef>
@@ -420,6 +421,31 @@ public:
   }
 
   /**
+   * @brief Declares a window, a guest range backed by host memory. Called through
+   *        periph::model_context::declare_window.
+   * @param request The window.
+   * @return The window, which lives as long as the machine.
+   * @throws model_error when the machine no longer builds its models.
+   * @throws config_error keyed `windows[<name>]` for an empty range, a start or size off the
+   *         engine page, a name already used by a window, region or peripheral, an overlap with a
+   *         region, a peripheral window, the scratch region, a `raz_wi` range or another window,
+   *         or `derived` with `retain`. An implementation without windows throws config_error.
+   */
+  auto declare_window(window_request const& request) -> device_window&
+  {
+    return do_declare_window(request);
+  }
+
+  /**
+   * @brief Windows declared so far, in declaration order, complete once every model is built. The
+   *        span is valid until the next declaration.
+   */
+  [[nodiscard]] auto windows() const -> std::span<window_info const>
+  {
+    return do_windows();
+  }
+
+  /**
    * @brief From the model that owns the bus firewall, after a change of its memory policy, a
    *        periph::bus_firewall::memory_page verdict: drops every page verdict the engine keeps,
    *        so the next access of each page asks the firewall again. A data verdict then holds
@@ -551,16 +577,18 @@ private:
   virtual auto do_read_block(address addr, std::span<std::byte> out, bus_attrs attrs)
       -> std::expected<void, block_error> = 0;
   virtual auto do_write_block(address addr, std::span<std::byte const> in, bus_attrs attrs)
-      -> std::expected<void, block_error>           = 0;
-  virtual void do_trace(trace_record const& record) = 0;
-  virtual void do_log(log_record record)            = 0;
-  virtual void do_watch_reads(address at, std::uint32_t size, bool on);
-  virtual void do_hold_in_reset(std::string_view peripheral, bool held);
-  virtual void do_gate_bus_clock(std::string_view peripheral, bool gated);
-  virtual void do_install_firewall(periph::bus_firewall& firewall);
-  virtual void do_memory_policy_changed();
-  virtual auto do_emulated_instruction(address at) -> emulated_arrival;
-  virtual void do_enter_engine_callback() noexcept;
-  virtual void do_leave_engine_callback() noexcept;
+      -> std::expected<void, block_error>                         = 0;
+  virtual void               do_trace(trace_record const& record) = 0;
+  virtual void               do_log(log_record record)            = 0;
+  virtual void               do_watch_reads(address at, std::uint32_t size, bool on);
+  virtual void               do_hold_in_reset(std::string_view peripheral, bool held);
+  virtual void               do_gate_bus_clock(std::string_view peripheral, bool gated);
+  virtual void               do_install_firewall(periph::bus_firewall& firewall);
+  virtual auto               do_declare_window(window_request const& request) -> device_window&;
+  [[nodiscard]] virtual auto do_windows() const -> std::span<window_info const>;
+  virtual void               do_memory_policy_changed();
+  virtual auto               do_emulated_instruction(address at) -> emulated_arrival;
+  virtual void               do_enter_engine_callback() noexcept;
+  virtual void               do_leave_engine_callback() noexcept;
 };
 }

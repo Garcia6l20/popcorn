@@ -145,6 +145,11 @@ void machine::run_state::map_peripherals()
     contract_assert(std::uint64_t{before->base} + before->size <= after->base);
   }
   ranges.append_range(map_raz_wi(page));
+  for(auto const& [position, raz] : std::views::enumerate(window_raz))
+  {
+    raz->id = static_cast<std::uint32_t>(
+        windows.size() + owner.options_.raz_wi.size() + static_cast<std::size_t>(position));
+  }
   ranges.append_range(map_bit_bands());
   std::ranges::sort(ranges);
   if(not ranges.empty())
@@ -1094,6 +1099,10 @@ void machine::run_state::note_gated(
 auto machine::run_state::raz_name(std::size_t index) const -> std::string
 {
   auto const& ranges = owner.options_.raz_wi;
+  if(index >= ranges.size())
+  {
+    return window_blocks[index - ranges.size()]->range_.name;
+  }
   auto const& name   = ranges[index].name;
   auto const  shared = std::ranges::count(ranges, name, &address_range::name) > 1;
   if(name.empty())

@@ -170,4 +170,14 @@ void model_context::install_firewall(bus_firewall& firewall)
 {
   services.install_firewall(firewall);
 }
+
+auto model_context::declare_window(core::window_request const& request) -> core::device_window&
+{
+  return services.declare_window(request);
+}
+
+auto model_context::windows() const -> std::span<core::window_info const>
+{
+  return services.windows();
+}
 }

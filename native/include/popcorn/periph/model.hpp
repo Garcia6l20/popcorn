@@ -9,6 +9,7 @@
 #include <popcorn/core/description.hpp>
 #include <popcorn/core/fwd.hpp>
 #include <popcorn/core/types.hpp>
+#include <popcorn/core/window.hpp>
 #include <popcorn/export.hpp>
 #include <popcorn/periph/lines.hpp>
 #include <popcorn/periph/register_file.hpp>
@@ -380,6 +381,23 @@ struct POPCORN_API model_context
    *         it, naming the peripheral, when a factory installs a firewall and returns no model.
    */
   void install_firewall(bus_firewall& firewall);
+
+  /**
+   * @brief Declares a window, forwarding to services: a guest range backed by host memory that
+   *        this model gates at run time. Only from the model's factory or constructor.
+   * @param request The window. It starts closed.
+   * @return The window, which lives as long as the machine. The machine drops it when the
+   *         factory returns no model.
+   * @throws model_error when the machine no longer builds its models.
+   * @throws config_error keyed `windows[<name>]`, see core::machine_services::declare_window.
+   */
+  auto declare_window(core::window_request const& request) -> core::device_window&;
+
+  /**
+   * @brief Windows of the machine declared so far, in declaration order, models of the
+   *        description first, then hidden models. Complete once every factory ran.
+   */
+  [[nodiscard]] auto windows() const -> std::span<core::window_info const>;
 
   /**
    * @brief Asks the run loop to stop, forwarding to services. Deferred: it only records the

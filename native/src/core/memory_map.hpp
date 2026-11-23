@@ -185,6 +185,13 @@ struct machine::mapped_region
       std::uint32_t           page) -> std::unique_ptr<mapped_region>;
 
   /**
+   * @brief Rebuilds the region index of @p memory, which find() reads, after a region was added or
+   *        removed.
+   * @param memory Every region of the machine.
+   */
+  static void reindex(std::span<std::unique_ptr<mapped_region> const> memory);
+
+  /**
    * @brief Region holding every byte of an access.
    * @param memory Mapped regions.
    * @param addr First guest address.
@@ -215,6 +222,14 @@ struct machine::mapped_region
    */
   void host_wrote(run_state& run, address addr, std::size_t size) const pre(contains(addr, size));
 };
+
+/**
+ * @brief Host buffer of a window: zero and lazily committed when @p region has no non-zero fill,
+ *        filled at once otherwise.
+ * @param region Region of the window, ram.
+ * @throws emulation_error when the host refuses the memory.
+ */
+auto allocate_window(region_desc const& region) -> std::shared_ptr<host_buffer>;
 
 /**
  * @brief Removes translated code over buffer bytes [@p first, @p last) at every window with

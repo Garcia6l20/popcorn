@@ -30,6 +30,7 @@ sources = [
         "system.cpp",
         "trace_feed.cpp",
         "views.cpp",
+        "window.cpp",
         "window_barrier.cpp",
     )
 ]

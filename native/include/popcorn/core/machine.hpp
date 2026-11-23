@@ -1015,14 +1015,16 @@ private:
       -> std::expected<void, block_error> override;
   auto do_write_block(address addr, std::span<std::byte const> in, bus_attrs attrs)
       -> std::expected<void, block_error> override;
-  void do_trace(trace_record const& record) override;
-  void do_log(log_record record) override;
-  void do_watch_reads(address at, std::uint32_t size, bool on) override;
-  void do_install_firewall(periph::bus_firewall& firewall) override;
-  void do_memory_policy_changed() override;
-  auto do_emulated_instruction(address at) -> emulated_arrival override;
-  void do_enter_engine_callback() noexcept override;
-  void do_leave_engine_callback() noexcept override;
+  void               do_trace(trace_record const& record) override;
+  void               do_log(log_record record) override;
+  void               do_watch_reads(address at, std::uint32_t size, bool on) override;
+  void               do_install_firewall(periph::bus_firewall& firewall) override;
+  auto               do_declare_window(window_request const& request) -> device_window& override;
+  [[nodiscard]] auto do_windows() const -> std::span<window_info const> override;
+  void               do_memory_policy_changed() override;
+  auto               do_emulated_instruction(address at) -> emulated_arrival override;
+  void               do_enter_engine_callback() noexcept override;
+  void               do_leave_engine_callback() noexcept override;
 
   friend class memory_view;
   friend class register_view;

@@ -34,6 +34,18 @@ void machine_services::do_install_firewall(periph::bus_firewall&)
       "machine_services", 0, "install_firewall", "an implementation with a bus firewall");
 }
 
+auto machine_services::do_declare_window(window_request const& request) -> device_window&
+{
+  throw config_error(
+      "machine_services", 0, std::format("windows[{}]", request.name),
+      "an implementation with windows");
+}
+
+auto machine_services::do_windows() const -> std::span<window_info const>
+{
+  return {};
+}
+
 void machine_services::do_memory_policy_changed()
 {}
 

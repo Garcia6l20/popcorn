@@ -1781,6 +1781,54 @@ struct machine::run_state
   /** @brief The machine_options::raz_wi windows, in option order. */
   std::vector<std::unique_ptr<raz_window>> raz_windows{};
 
+  /** @brief A window a model declared: its guest range, backed by the host buffer of its region. */
+  struct window_block final : device_window
+  {
+    /** @brief Run state of the machine owning the window. */
+    run_state* run{};
+    /** @brief The declaration. */
+    window_request request{};
+    /** @brief Name and range, which the floating registration of the window points to. */
+    address_range range_{};
+    /** @brief Region in machine::memory_ that holds the window's bytes. */
+    mapped_region* region{};
+    /** @brief Engine page size in bytes at declaration. */
+    std::uint32_t page{};
+    /** @brief Current state. */
+    window_state state_{};
+
+    [[nodiscard]] auto name() const noexcept -> std::string_view override;
+    [[nodiscard]] auto range() const noexcept -> address_range override;
+    [[nodiscard]] auto bytes() noexcept -> std::span<std::byte> override;
+    void               set_state(window_state const& next) override;
+    [[nodiscard]] auto state() const noexcept -> window_state const& override;
+  };
+
+  /** @brief The declared windows, in declaration order. */
+  std::vector<std::unique_ptr<window_block>> window_blocks{};
+  /** @brief The floating registration of each window, parallel to window_blocks and never in
+   * raz_windows. Its id is assigned by map_peripherals. */
+  std::vector<std::unique_ptr<raz_window>> window_raz{};
+  /** @brief What model_context::windows() returns, parallel to window_blocks. */
+  std::vector<window_info> window_infos{};
+
+  /**
+   * @brief Declares a window for the model being built: a region in machine::memory_ mapped in
+   *        the engine with no access, and its floating registration.
+   * @throws model_error outside attach_peripherals, config_error as
+   *         machine_services::declare_window documents.
+   * @throws emulation_error when the engine refuses the mapping.
+   */
+  auto declare_window(window_request const& request) -> device_window&;
+
+  /**
+   * @brief Makes @p controller the controller of the windows declared from index @p first on.
+   */
+  void adopt_windows(std::size_t first, periph::model* controller) noexcept;
+
+  /** @brief Unmaps and forgets the windows declared from index @p first on. */
+  void drop_windows(std::size_t first) noexcept;
+
   /** @brief A `bit_band` region of the description, its alias window mapped as engine MMIO. */
   struct bit_band_window
   {
@@ -2775,6 +2823,12 @@ struct machine::run_state
 /** @brief Read access to a machine's run state for native tests and benches. */
 struct machine_internals
 {
+  /** @brief The run state of @p target. */
+  [[nodiscard]] static auto run(machine& target) noexcept -> machine::run_state&
+  {
+    return *target.run_;
+  }
+
   /** @brief The spin detection state of @p target. */
   [[nodiscard]] static auto spin(machine& target) noexcept -> spin_state&
   {

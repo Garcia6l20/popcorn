@@ -1,0 +1,133 @@
+#pragma once
+
+#include <popcorn/core/types.hpp>
+#include <popcorn/export.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+namespace popcorn::core
+{
+/** @brief How a guest store to an open window is served. */
+enum class window_store : std::uint8_t
+{
+  /** @brief The store writes the window's host bytes. */
+  direct,
+  /** @brief The store goes to the declaring model. */
+  routed,
+  /** @brief The store faults. */
+  fault,
+};
+
+/** @brief What the guest sees at a window's range. */
+enum class window_mode : std::uint8_t
+{
+  /** @brief No access reaches the host bytes. */
+  closed,
+  /** @brief Accesses reach the host bytes as the state's access bits allow. */
+  open,
+  /** @brief The range reads as zero and ignores writes, as a `raz_wi` range does. */
+  floating,
+};
+
+/** @brief Declaration of a window, the guest range a model backs with host memory. */
+struct window_request
+{
+  /** @brief Name, unique among windows, regions and peripherals of the machine. */
+  std::string name{};
+  /** @brief First guest address, a multiple of the engine page size. */
+  address start{};
+  /** @brief Size in bytes, a non-zero multiple of the engine page size. */
+  std::uint32_t size{};
+  /** @brief How guest stores to the open window are served. */
+  window_store store{window_store::direct};
+  /** @brief Whether the guest may execute code from the window. */
+  bool executable{};
+  /** @brief Whether the owner refills the bytes, so a snapshot skips them. */
+  bool derived{};
+  /** @brief Whether the bytes survive a power cycle. Not with `derived`. */
+  bool retain{};
+  /** @brief Whether the window is in the Secure address space. */
+  bool secure{};
+  /** @brief Whether the window's data loads go through the engine bus filter. A model declares it
+   * only when the device can be put in a mode that needs it: it turns the host bulk paths of the
+   * whole machine off. */
+  bool data_view{};
+  /** @brief Byte every address holds at construction. Without it the window reads zero and costs
+   * no resident memory until touched. */
+  std::optional<std::uint8_t> fill{};
+};
+
+/** @brief What a model asks of a window at run time. */
+struct window_state
+{
+  /** @brief What the guest sees. */
+  window_mode mode{window_mode::closed};
+  /** @brief Whether the guest may load, in an open window. */
+  bool read{true};
+  /** @brief Whether the guest may store, in an open window. */
+  bool store{true};
+  /** @brief Whether the guest may fetch, in an open window. */
+  bool fetch{true};
+  /** @brief Window offset of the reachable extent, a multiple of the engine page size. */
+  std::uint32_t first{};
+  /** @brief Bytes of the reachable extent, a multiple of the engine page size, all ones for the
+   * rest of the window. */
+  std::uint32_t size{~std::uint32_t{}};
+};
+
+/** @brief Read-only description of a declared window. */
+struct window_info
+{
+  /** @brief Name. */
+  std::string name{};
+  /** @brief First guest address. */
+  address start{};
+  /** @brief Size in bytes. */
+  std::uint32_t size{};
+  /** @brief Whether the window is in the Secure address space, as declared. */
+  bool secure{};
+  /** @brief Peripheral whose model declared the window. */
+  std::string controller{};
+  /** @brief How guest stores to the open window are served. */
+  window_store store{window_store::direct};
+};
+
+/**
+ * @brief A guest range backed by host memory, owned by the machine and declared by one model while
+ *        the machine builds its models. It lives as long as the machine.
+ */
+class POPCORN_API device_window
+{
+public:
+  /** @brief Name given at declaration. */
+  [[nodiscard]] virtual auto name() const noexcept -> std::string_view = 0;
+
+  /** @brief Guest range of the window. */
+  [[nodiscard]] virtual auto range() const noexcept -> address_range = 0;
+
+  /** @brief Host bytes behind the window, one per guest byte, valid for the machine's life. */
+  [[nodiscard]] virtual auto bytes() noexcept -> std::span<std::byte> = 0;
+
+  /**
+   * @brief Sets what the guest sees at the window. A `floating` state ignores the access bits and
+   *        state() returns it with `read` and `store` set and `fetch` clear.
+   * @param state New state.
+   * @throws config_error keyed `windows[<name>].state` when `first` or `size` is not a multiple
+   *         of the engine page size or the extent leaves the window.
+   * @throws machine_running when called from the host thread of a running machine.
+   */
+  virtual void set_state(window_state const& state) = 0;
+
+  /** @brief Current state, normalized as set_state() documents. */
+  [[nodiscard]] virtual auto state() const noexcept -> window_state const& = 0;
+
+protected:
+  /** @brief Destroys the window, only through the machine. */
+  ~device_window() = default;
+};
+}

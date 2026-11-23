@@ -208,6 +208,18 @@ void release(host_bytes const& bytes, std::size_t offset, std::size_t size)
   }
 }
 
+auto allocate_window(region_desc const& region) -> std::shared_ptr<host_buffer>
+{
+  if(region.fill.value_or(0) != 0)
+  {
+    return allocate(region);
+  }
+  auto buffer   = std::make_shared<host_buffer>();
+  buffer->size  = region.size;
+  buffer->bytes = allocate_lazy(region.size);
+  return buffer;
+}
+
 auto machine::mapped_region::build(
     uc_struct*                          engine,
     part_description const&             description,
@@ -345,10 +357,17 @@ auto machine::mapped_region::build(
     }
     throw;
   }
+  mapped_region::reindex(memory);
+  return memory;
+}
+
+void machine::mapped_region::reindex(std::span<std::unique_ptr<mapped_region> const> memory)
+{
   auto index = std::make_shared<mapped_region::region_index>();
   for(auto const& mapped : memory)
   {
     index->sorted.push_back({mapped->desc->start, mapped.get()});
+    mapped->index.reset();
   }
   std::ranges::sort(index->sorted, {}, &mapped_region::region_index::entry::start);
   for(std::size_t at = 1; at < index->sorted.size(); ++at)
@@ -359,7 +378,6 @@ auto machine::mapped_region::build(
   {
     memory.front()->index = std::move(index);
   }
-  return memory;
 }
 
 auto machine::mapped_region::find(

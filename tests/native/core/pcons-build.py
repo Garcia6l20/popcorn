@@ -275,6 +275,16 @@ for _, target in core_firmware.values():
     if target is not None:
         test_facade_support.depends(target)
 
+test_device_window = add_doctest(
+    "core-device-window",
+    [here / "test_device_window.cpp"],
+    [test_support_static, core_static],
+    env=m33_env,
+)
+for _, target in core_firmware.values():
+    if target is not None:
+        test_device_window.depends(target)
+
 test_hidden_models = add_doctest(
     "core-hidden-models", [here / "test_hidden_models.cpp"], [test_support, core], env=m33_env
 )

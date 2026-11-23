@@ -1,0 +1,63 @@
+#pragma once
+
+#include <popcorn/core/window.hpp>
+#include <popcorn/periph/model.hpp>
+
+#include "../support/inert_model.hpp"
+
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace popcorn::testing
+{
+/** @brief A model that declares windows from its factory and keeps them and its context. */
+class window_declarer final : public inert_model
+{
+public:
+  /**
+   * @brief Declares @p requests in order.
+   * @param ctx Context of the model, kept.
+   * @param requests Windows to declare.
+   */
+  window_declarer(periph::model_context& ctx, std::vector<core::window_request> const& requests)
+      : context{&ctx}
+  {
+    for(auto const& request : requests)
+    {
+      windows.push_back(&ctx.declare_window(request));
+    }
+  }
+
+  /** @brief Context the model was built with. */
+  periph::model_context* context{};
+  /** @brief The windows, in declaration order. */
+  std::vector<core::device_window*> windows;
+};
+
+/**
+ * @brief Factory of a window_declarer.
+ * @param requests Windows the model declares.
+ * @param made Receives the model, null when @p returns_model is false.
+ * @param returns_model Whether the factory returns the model after declaring.
+ */
+inline auto declaring(
+    std::vector<core::window_request> requests,
+    window_declarer**                 made          = nullptr,
+    bool                              returns_model = true) -> periph::model_factory
+{
+  return [requests = std::move(requests), made, returns_model](
+             periph::model_context& ctx, peripheral_desc const&) -> std::shared_ptr<periph::model> {
+    auto model = std::make_shared<window_declarer>(ctx, requests);
+    if(made != nullptr)
+    {
+      *made = returns_model ? model.get() : nullptr;
+    }
+    if(not returns_model)
+    {
+      return nullptr;
+    }
+    return model;
+  };
+}
+}
