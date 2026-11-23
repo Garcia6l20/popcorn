@@ -277,7 +277,8 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
   - uc.c, qemu/softmmu/memory.c, qemu/include/exec/memory.h: uc_mem_protect
     joins the neighbouring RAM pieces that split_region made when they map one
     host buffer without a gap, have equal permissions, sit in system memory and
-    have no alias. Upstream leaves the pieces, so the region list grows with
+    have no alias, and returns UC_ERR_NOMEM when a joined range cannot be
+    mapped again. Upstream leaves the pieces, so the region list grows with
     every protect over part of a region.
   - qemu/softmmu/memory.c: memory_unmap and memory_moveout flush a range of
     more than 64 pages with one tlb_flush. Upstream flushes one page at a time.
