@@ -5,7 +5,11 @@
 
 #include "../support/inert_model.hpp"
 
+#include <cstdint>
+#include <expected>
+#include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -57,6 +61,87 @@ inline auto declaring(
     {
       return nullptr;
     }
+    return model;
+  };
+}
+
+/**
+ * @brief A model that declares windows, claims `DATA` and runs a hook on each write of it, and
+ *        counts the stores of a routed window it serves.
+ */
+class window_gater final : public inert_model
+{
+public:
+  /**
+   * @brief Declares @p requests in order.
+   * @param ctx Context of the model, kept.
+   * @param requests Windows to declare.
+   */
+  window_gater(periph::model_context& ctx, std::vector<core::window_request> const& requests)
+  {
+    for(auto const& request : requests)
+    {
+      windows.push_back(&ctx.declare_window(request));
+    }
+  }
+
+  [[nodiscard]] auto claims() const -> std::vector<std::string> override
+  {
+    return {"DATA"};
+  }
+
+  auto on_write(
+      periph::register_file&,
+      std::uint32_t,
+      std::uint8_t,
+      std::uint32_t,
+      std::uint32_t,
+      periph::access_ctx) -> std::expected<void, bus_error> override
+  {
+    ++data_writes;
+    if(on_data_write)
+    {
+      on_data_write(*this);
+    }
+    return {};
+  }
+
+  auto on_memory_write(
+      region_desc const&,
+      address,
+      std::uint8_t,
+      std::uint32_t value,
+      periph::access_ctx) -> std::expected<void, bus_error> override
+  {
+    ++memory_writes;
+    last_store = value;
+    return {};
+  }
+
+  /** @brief The windows, in declaration order. */
+  std::vector<core::device_window*> windows;
+  /** @brief Called on every write of `DATA`. */
+  std::function<void(window_gater&)> on_data_write;
+  /** @brief Writes of `DATA` seen. */
+  int data_writes{};
+  /** @brief Stores of a routed window the model took. */
+  int memory_writes{};
+  /** @brief Value of the last of them. */
+  std::uint32_t last_store{};
+};
+
+/**
+ * @brief Factory of a window_gater.
+ * @param requests Windows the model declares.
+ * @param made Receives the model.
+ */
+inline auto gating(std::vector<core::window_request> requests, window_gater** made)
+    -> periph::model_factory
+{
+  return [requests = std::move(requests), made](
+             periph::model_context& ctx, peripheral_desc const&) -> std::shared_ptr<periph::model> {
+    auto model = std::make_shared<window_gater>(ctx, requests);
+    *made      = model.get();
     return model;
   };
 }

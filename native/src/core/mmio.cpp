@@ -530,7 +530,13 @@ void machine::do_memory_policy_changed()
 
 void machine::run_state::install_memory_filter()
 {
-  if(firewall == nullptr or not firewall->filters_memory())
+  auto const data_view = std::ranges::any_of(
+      window_blocks, [](auto const& block) { return block->request.data_view; });
+  if(data_view and firewall == nullptr)
+  {
+    firewall = &view_firewall;
+  }
+  if(not data_view and (firewall == nullptr or not firewall->filters_memory()))
   {
     return;
   }

@@ -1502,7 +1502,8 @@ struct machine::run_state
   /** @brief Clock gates set by models while attach_peripherals builds them, applied once every
    * peripheral is named. */
   std::vector<std::pair<std::string, bool>> early_gates{};
-  /** @brief Whether the firewall filters memory, its engine filter installed by install_hooks. */
+  /** @brief Whether the engine bus filter is installed by install_hooks, for a firewall that
+   * filters memory or a window that declared `data_view`. */
   bool memory_filter{};
   /** @brief Whether the arch reset runs, before the models reset: its vector reads are not
    * filtered, since the firewall still holds the policy from before the reset. */
@@ -1794,8 +1795,6 @@ struct machine::run_state
     mapped_region* region{};
     /** @brief Engine page size in bytes at declaration. */
     std::uint32_t page{};
-    /** @brief Current state. */
-    window_state state_{};
 
     [[nodiscard]] auto name() const noexcept -> std::string_view override;
     [[nodiscard]] auto range() const noexcept -> address_range const& override;
@@ -1803,6 +1802,25 @@ struct machine::run_state
     void               set_state(window_state const& next) override;
     [[nodiscard]] auto state() const noexcept -> window_state const& override;
   };
+
+  /** @brief The firewall of a machine whose only memory filter is a data-view window: it allows
+   * every access, so the engine bus filter and the host checks run with a firewall always set. */
+  struct window_view_firewall final : periph::bus_firewall
+  {
+    auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> periph::bus_verdict override
+    {
+      return periph::bus_verdict::allow;
+    }
+
+    [[nodiscard]] auto filters_memory() const -> bool override
+    {
+      return true;
+    }
+  };
+
+  /** @brief Installed by install_memory_filter() when a data-view window needs the filter and no
+   * model installed a firewall. */
+  window_view_firewall view_firewall{};
 
   /** @brief The declared windows, in declaration order. */
   std::vector<std::unique_ptr<window_block>> window_blocks{};
@@ -1828,6 +1846,26 @@ struct machine::run_state
 
   /** @brief Unmaps and forgets the windows declared from index @p first on. */
   void drop_windows(std::size_t first);
+
+  /** @brief Whether a window change waits for the next block boundary. */
+  bool window_pending{};
+
+  /**
+   * @brief Takes @p next as the state of @p block. Applies it to the engine at once, or, when the
+   *        engine runs and the guest pc is inside the window, at the next block boundary.
+   * @throws emulation_error when the engine refuses a protection change.
+   */
+  void request_window_state(window_block& block, window_state const& next);
+
+  /**
+   * @brief Shows @p block's requested state in the engine: the old extent closed, the new one
+   *        mapped with the permission bits, then one TLB flush.
+   * @throws emulation_error when the engine refuses a protection change.
+   */
+  void apply_window(window_block& block);
+
+  /** @brief Applies the window changes that waited for a block boundary. Outside the engine. */
+  void apply_pending_windows();
 
   /** @brief A `bit_band` region of the description, its alias window mapped as engine MMIO. */
   struct bit_band_window

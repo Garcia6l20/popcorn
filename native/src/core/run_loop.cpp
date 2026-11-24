@@ -430,6 +430,10 @@ void machine::run_state::drain_stale_code()
         remove_translated(engine, *range.buffer, range.first, range.last);
     stale_code.pop_back();
   }
+  if(window_pending)
+  {
+    apply_pending_windows();
+  }
   clear_internal_stop();
   if(payload_pending())
   {
@@ -748,6 +752,16 @@ auto machine::run_state::stop_on_pending() -> bool
   return true;
 }
 
+namespace
+{
+[[gnu::cold, gnu::noinline]] auto window_routes_store(window_gate const& gate) noexcept -> bool
+{
+  return gate.state.mode == window_mode::open
+     and gate.state.write
+     and gate.store == window_store::routed;
+}
+}
+
 auto machine::run_state::on_bad_access(
     uc_struct*,
     uc_mem_type   type,
@@ -761,7 +775,9 @@ auto machine::run_state::on_bad_access(
   {
     auto const* const region = mapped_region::find(
         run.owner.memory_, static_cast<address>(addr), static_cast<std::size_t>(size));
-    if(region != nullptr and region->controller != nullptr)
+    if(region != nullptr
+       and region->controller != nullptr
+       and (not region->gate or window_routes_store(*region->gate)))
     {
       run.guarded([&] {
         auto const done = run.dispatch_controller_write(

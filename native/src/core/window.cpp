@@ -37,7 +37,7 @@ auto machine::run_state::window_block::bytes() noexcept -> std::span<std::byte>
 
 auto machine::run_state::window_block::state() const noexcept -> window_state const&
 {
-  return state_;
+  return region->gate->state;
 }
 
 void machine::run_state::window_block::set_state(window_state const& next)
@@ -60,13 +60,14 @@ void machine::run_state::window_block::set_state(window_state const& next)
   {
     refuse(std::format("an extent inside the window's {:#x} bytes", request.size));
   }
-  state_ = next;
-  if(state_.mode == window_mode::floating)
+  auto normal = next;
+  if(normal.mode == window_mode::floating)
   {
-    state_.read  = true;
-    state_.write = true;
-    state_.fetch = false;
+    normal.read  = true;
+    normal.write = true;
+    normal.fetch = false;
   }
+  run->request_window_state(*this, normal);
 }
 
 auto machine::run_state::declare_window(window_request const& request) -> device_window&
@@ -161,8 +162,8 @@ auto machine::run_state::declare_window(window_request const& request) -> device
       .name       = request.name,
       .start      = request.start,
       .size       = request.size,
-      .kind       = region_kind::ram,
-      .acc        = {.read = true, .write = true, .execute = request.executable},
+      .kind       = region_kind::rom,
+      .acc        = {.read = true, .write = false, .execute = request.executable},
       .secure     = request.secure,
       .physical   = std::nullopt,
       .controller = std::nullopt,
@@ -171,7 +172,12 @@ auto machine::run_state::declare_window(window_request const& request) -> device
   });
   auto region = std::make_unique<mapped_region>(
       mapped_region{.desc = owned.get(), .buffer = allocate_window(*owned), .offset = 0});
-  region->owned              = std::move(owned);
+  region->owned = std::move(owned);
+  region->gate  = window_gate{
+      .store   = request.store,
+      .derived = request.derived,
+      .retain  = request.retain,
+  };
   region->buffer->executable = request.executable;
   region->buffer->mappings.push_back(
       {.start    = request.start,
@@ -243,6 +249,121 @@ void machine::run_state::drop_windows(std::size_t first)
     window_infos.pop_back();
   }
   mapped_region::reindex(owner.memory_);
+}
+
+namespace
+{
+struct extent
+{
+  std::uint32_t first{};
+  std::uint32_t size{};
+  std::uint32_t bits{};
+};
+
+auto target_of(window_request const& request, window_state const& state) -> extent
+{
+  if(state.mode != window_mode::open)
+  {
+    return {};
+  }
+  auto const size = state.size == ~std::uint32_t{} ? request.size - state.first : state.size;
+  auto       bits = std::uint32_t{};
+  bits |= state.read ? std::uint32_t{UC_PROT_READ} : 0u;
+  bits |= state.fetch and request.executable ? std::uint32_t{UC_PROT_EXEC} : 0u;
+  bits |= state.write and request.store == window_store::direct ? std::uint32_t{UC_PROT_WRITE} : 0u;
+  return {.first = state.first, .size = size, .bits = size == 0 ? 0u : bits};
+}
+}
+
+void machine::run_state::apply_window(window_block& block)
+{
+  auto&      gate    = *block.region->gate;
+  auto const want    = target_of(block.request, gate.state);
+  auto const start   = std::uint64_t{block.request.start};
+  auto const same    = gate.applied_size == want.size and gate.applied_first == want.first;
+  auto       changed = false;
+  auto const retire =
+      (gate.applied_bits & UC_PROT_EXEC) != 0 and (not same or (want.bits & UC_PROT_EXEC) == 0);
+  auto const retire_first = std::size_t{gate.applied_first};
+  auto const retire_last  = retire_first + gate.applied_size;
+  if(gate.applied_size != 0 and (not same or want.size == 0))
+  {
+    check(
+        uc_mem_protect(engine, start + gate.applied_first, gate.applied_size, UC_PROT_NONE),
+        std::format("closing window {}", block.request.name));
+    gate.applied_size = 0;
+    gate.applied_bits = 0;
+    changed           = true;
+  }
+  if(want.size != 0 and (gate.applied_size != want.size or gate.applied_bits != want.bits))
+  {
+    check(
+        uc_mem_protect(engine, start + want.first, want.size, want.bits),
+        std::format("opening window {}", block.request.name));
+    changed = true;
+  }
+  gate.applied_first = want.first;
+  gate.applied_size  = want.size;
+  gate.applied_bits  = want.bits;
+  gate.applied       = gate.state.mode;
+  if(changed)
+  {
+    if(retire)
+    {
+      remove_translated(engine, *block.region->buffer, retire_first, retire_last);
+    }
+    check(
+        uc_ctl_flush_tlb(engine),
+        std::format("flushing the TLB for window {}", block.request.name));
+  }
+}
+
+void machine::run_state::request_window_state(window_block& block, window_state const& next)
+{
+  auto&      gate         = *block.region->gate;
+  auto const before       = target_of(block.request, gate.pending.value_or(gate.state));
+  auto const after        = target_of(block.request, next);
+  auto const mapping_gone = before.size != 0
+                        and (after.size == 0
+                             or after.first != before.first
+                             or after.size != before.size
+                             or ((before.bits & UC_PROT_EXEC) != 0
+                                 and (after.bits & UC_PROT_EXEC) == 0));
+  gate.state = next;
+  ++memory_generation;
+  auto const inside =
+      in_engine
+      and std::uint64_t{access_pc()} >= block.request.start
+      and std::uint64_t{access_pc()} < std::uint64_t{block.request.start} + block.request.size;
+  if(inside)
+  {
+    gate.pending   = next;
+    window_pending = true;
+    raise_stop();
+  }
+  else
+  {
+    gate.pending.reset();
+    apply_window(block);
+  }
+  if(mapping_gone and in_engine)
+  {
+    request_precise_exit();
+  }
+}
+
+void machine::run_state::apply_pending_windows()
+{
+  window_pending = false;
+  for(auto const& block : window_blocks)
+  {
+    auto& gate = *block->region->gate;
+    if(gate.pending)
+    {
+      gate.pending.reset();
+      apply_window(*block);
+    }
+  }
 }
 
 auto machine::do_declare_window(window_request const& request) -> device_window&

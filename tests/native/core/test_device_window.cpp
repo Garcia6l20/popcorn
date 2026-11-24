@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -388,4 +389,352 @@ TEST_CASE(
   CHECK(window.state().mode == core::window_mode::open);
   run.in_handler = false;
   run.running    = false;
+}
+
+namespace
+{
+using popcorn::testing::gating;
+using popcorn::testing::window_gater;
+
+constexpr popcorn::address sram_code = 0x2000'0400;
+constexpr popcorn::address data_reg  = 0x4001'0058;
+
+struct rig
+{
+  window_gater*                  gater = nullptr;
+  std::unique_ptr<core::machine> target;
+
+  explicit rig(
+      std::vector<core::window_request> requests,
+      bool                              live    = false,
+      core::machine_options             options = {})
+  {
+    options.models.emplace("TESTDEV", gating(std::move(requests), &gater));
+    target = build(std::move(options));
+    if(live)
+    {
+      core::machine_internals::set_budget_off(*target, true);
+    }
+  }
+
+  auto window(std::size_t index = 0) -> core::device_window&
+  {
+    return *gater->windows[index];
+  }
+
+  auto gate(std::size_t index = 0) -> core::window_gate&
+  {
+    return *core::machine_internals::run(*target).window_blocks[index]->region->gate;
+  }
+
+  void put(popcorn::address at, std::initializer_list<std::uint8_t> code)
+  {
+    std::vector<std::byte> bytes;
+    for(auto const byte : code)
+    {
+      bytes.push_back(static_cast<std::byte>(byte));
+    }
+    REQUIRE(target->mem().write_block(at, bytes));
+  }
+
+  void set(std::string_view name, std::uint64_t value)
+  {
+    auto const registers = target->regs();
+    registers.write(*registers.find(name), value);
+  }
+
+  auto reg(std::string_view name) -> std::uint64_t
+  {
+    auto const registers = target->regs();
+    return registers.read(*registers.find(name));
+  }
+
+  auto run_from(popcorn::address at) -> popcorn::stop
+  {
+    set("pc", at);
+    auto const slice = target->run_slice({.wall_budget = std::chrono::seconds{5}});
+    if(not slice.stopped)
+    {
+      return {};
+    }
+    return *slice.stopped;
+  }
+};
+
+auto open_exec() -> core::window_state
+{
+  return {.mode = core::window_mode::open};
+}
+
+constexpr auto exec_window = [](std::string name = "W0") {
+  return core::window_request{
+      .name = std::move(name), .start = base, .size = 0x1'0000, .executable = true};
+};
+}
+
+TEST_CASE("popcorn runs code from an open executable window and faults on it once it is closed")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{exec_window()}, live};
+    f.put(base, {0x01, 0x20, 0x00, 0xbe});
+    f.window().set_state(open_exec());
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r0") == 1);
+    f.window().set_state({});
+    f.set("r0", 0);
+    auto const closed = f.run_from(base);
+    CHECK(closed.reason == popcorn::stop_reason::fault);
+    CHECK(f.reg("r0") == 0);
+    f.window().set_state(open_exec());
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.gate().applied_bits == unsigned{UC_PROT_ALL});
+  }
+}
+
+TEST_CASE("popcorn keeps a warm TLB honest across open and closed cycles of a window")
+{
+  rig f{{exec_window()}};
+  f.put(sram_code, {0x08, 0x68, 0x00, 0xbe});
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  auto const data = base + 0x8000;
+  for(int cycle = 0; cycle < 6; ++cycle)
+  {
+    CAPTURE(cycle);
+    f.window().set_state(open_exec());
+    f.set("r1", data);
+    f.set("r0", 0);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    f.window().set_state({});
+    f.set("r1", data);
+    CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+    CHECK(f.run_from(base).reason != popcorn::stop_reason::user);
+  }
+}
+
+TEST_CASE("popcorn faults a fetch from a window with fetch off, loads fine, and honours the extent")
+{
+  rig f{{exec_window()}};
+  f.put(sram_code, {0x08, 0x68, 0x00, 0xbe});
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state({.mode = core::window_mode::open, .fetch = false});
+  CHECK(f.run_from(base).reason != popcorn::stop_reason::user);
+  f.set("r1", base + 0x10);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x2000});
+  f.set("r1", base + 0x1000);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  f.set("r1", base + 0x2ffc);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  f.set("r1", base + 0xffc);
+  CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+  f.set("r1", base + 0x3000);
+  CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+  f.window().set_state({.mode = core::window_mode::open, .first = 0, .size = 0x1000});
+  f.set("r1", base + 0x1000);
+  CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+}
+
+TEST_CASE("popcorn gives an open window without the executable declaration no EXEC bit")
+{
+  rig f{{request("W0")}};
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state({.mode = core::window_mode::open, .fetch = true});
+  CHECK((f.gate().applied_bits & UC_PROT_EXEC) == 0);
+  CHECK((f.gate().applied_bits & UC_PROT_READ) != 0);
+  CHECK(f.run_from(base).reason != popcorn::stop_reason::user);
+}
+
+TEST_CASE(
+    "popcorn defers a close and reopen from the store of code in the window 200 times, in both run "
+    "modes")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{exec_window()}, live};
+    f.put(base, {0x08, 0x60, 0x01, 0x3a, 0xfc, 0xd1, 0x02, 0x20, 0x00, 0xbe});
+    f.window().set_state(open_exec());
+    bool pending_in_hook   = false;
+    f.gater->on_data_write = [&](window_gater& model) {
+      model.windows[0]->set_state({});
+      model.windows[0]->set_state(open_exec());
+      pending_in_hook = f.gate().pending.has_value();
+    };
+    f.set("r1", data_reg);
+    f.set("r2", 200);
+    auto const runs_before = core::machine_internals::counters(*f.target).engine_runs;
+    auto const stop        = f.run_from(base);
+    CHECK(stop.reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r0") == 2);
+    CHECK(f.gater->data_writes == 200);
+    CHECK(core::machine_internals::counters(*f.target).engine_runs - runs_before <= 202);
+    CHECK(pending_in_hook);
+    CHECK_FALSE(f.gate().pending.has_value());
+    CHECK(f.gate().applied == core::window_mode::open);
+  }
+}
+
+TEST_CASE(
+    "popcorn applies a change at once when the guest pc is outside the window, in both run modes")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{exec_window()}, live};
+    f.put(sram_code, {0x08, 0x60, 0x00, 0xbe});
+    f.window().set_state(open_exec());
+    core::window_mode applied = core::window_mode::open;
+    bool              pending = true;
+    f.gater->on_data_write    = [&](window_gater& model) {
+      model.windows[0]->set_state({});
+      applied = f.gate().applied;
+      pending = f.gate().pending.has_value();
+    };
+    f.set("r1", data_reg);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(applied == core::window_mode::closed);
+    CHECK_FALSE(pending);
+    CHECK(f.gate().applied_bits == 0);
+  }
+}
+
+TEST_CASE("popcorn takes a change between slices and from a timer-free host call at once")
+{
+  rig f{{exec_window()}};
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  f.window().set_state({});
+  f.window().set_state(open_exec());
+  CHECK(f.gate().applied == core::window_mode::open);
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+}
+
+TEST_CASE("popcorn lets the last of two deferred changes win and costs one engine stop each")
+{
+  constexpr std::uint32_t changes = 2000;
+  rig                     f{{exec_window()}};
+  f.put(base, {0x08, 0x60, 0x01, 0x3a, 0xfc, 0xd1, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  bool flip              = false;
+  f.gater->on_data_write = [&](window_gater& model) {
+    flip = not flip;
+    model.windows[0]->set_state({.mode = core::window_mode::open, .write = flip});
+  };
+  f.set("r1", data_reg);
+  f.set("r2", changes);
+  auto const runs_before = core::machine_internals::counters(*f.target).engine_runs;
+  auto const begin       = std::chrono::steady_clock::now();
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  auto const elapsed = std::chrono::steady_clock::now() - begin;
+  auto const runs    = core::machine_internals::counters(*f.target).engine_runs - runs_before;
+  MESSAGE(
+      "deferred changes ", changes, ", engine runs ", runs, ", ns per change ",
+      std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() / changes);
+  CHECK(f.gater->data_writes == static_cast<int>(changes));
+  CHECK(runs <= changes + 2);
+  CHECK(f.gate().state.write == flip);
+  CHECK_FALSE(f.gate().pending.has_value());
+}
+
+TEST_CASE("popcorn bumps the memory generation on every set_state")
+{
+  rig        f{{exec_window()}};
+  auto&      run = core::machine_internals::run(*f.target);
+  auto const g   = run.memory_generation;
+  f.window().set_state(open_exec());
+  CHECK(run.memory_generation == g + 1);
+  f.window().set_state(open_exec());
+  CHECK(run.memory_generation == g + 2);
+}
+
+TEST_CASE("popcorn serves a store to a window by its state for the host, DMA and the CPU")
+{
+  using popcorn::bus_error;
+  using popcorn::initiator;
+  auto& zero = base;
+  SUBCASE("direct")
+  {
+    rig   f{{request("W0")}};
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.write(zero, 4, 0x1234, initiator::dma).error() == bus_error::denied);
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(services.write(zero, 4, 0x1234, initiator::dma).has_value());
+    CHECK(services.read(zero, 4, initiator::dma).value() == 0x1234);
+    f.window().set_state({.mode = core::window_mode::open, .write = false});
+    auto const refused = services.write(zero, 4, 0x5678, initiator::dma);
+    CHECK(refused.error() == bus_error::denied);
+    CHECK(services.read(zero, 4, initiator::dma).value() == 0x1234);
+    CHECK(f.target->mem().write(zero, 4, 0x9999).has_value());
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(services.write(zero, 4, 0x4321, initiator::dma).has_value());
+  }
+  SUBCASE("routed reaches the model only while open with writes on")
+  {
+    rig   f{{{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed}}};
+    auto& services = core::machine_internals::services(*f.target);
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(services.write(zero, 4, 7, initiator::dma).has_value());
+    CHECK(f.gater->memory_writes == 1);
+    CHECK(f.gater->last_store == 7);
+    f.window().set_state({.mode = core::window_mode::open, .write = false});
+    CHECK(services.write(zero, 4, 8, initiator::dma).error() == bus_error::denied);
+    f.window().set_state({});
+    CHECK(services.write(zero, 4, 9, initiator::dma).error() == bus_error::denied);
+    CHECK(f.gater->memory_writes == 1);
+  }
+  SUBCASE("a fault window refuses every store")
+  {
+    rig   f{{{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::fault}}};
+    auto& services = core::machine_internals::services(*f.target);
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(services.write(zero, 4, 7, initiator::dma).error() == bus_error::denied);
+    CHECK(f.gater->memory_writes == 0);
+  }
+}
+
+TEST_CASE(
+    "popcorn routes a CPU store to the model of an open routed window and to no model when closed")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{
+        {{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed}},
+        live};
+    f.put(sram_code, {0x08, 0x60, 0x00, 0xbe});
+    f.set("r1", base + 0x10);
+    f.set("r0", 0x55);
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.gater->memory_writes == 1);
+    CHECK(f.gater->last_store == 0x55);
+    for(int attempt = 0; attempt < 3; ++attempt)
+    {
+      f.window().set_state({});
+      CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+    }
+    f.window().set_state({.mode = core::window_mode::open, .write = false});
+    CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+    CHECK(f.gater->memory_writes == 1);
+  }
+}
+
+TEST_CASE("popcorn installs the engine bus filter only for a window that declares a data view")
+{
+  rig   plain{{request("W0")}};
+  auto& plain_run = core::machine_internals::run(*plain.target);
+  CHECK_FALSE(plain_run.memory_filter);
+  CHECK_FALSE(plain_run.filters_host({.by = popcorn::initiator::dma}));
+  rig   viewed{{{.name = "V0", .start = base, .size = 0x1000, .data_view = true}}};
+  auto& view_run = core::machine_internals::run(*viewed.target);
+  CHECK(view_run.memory_filter);
+  CHECK(view_run.filters_host({.by = popcorn::initiator::dma}));
+  CHECK_FALSE(view_run.filters_host({.by = popcorn::initiator::debugger}));
+  auto& services = core::machine_internals::services(*viewed.target);
+  CHECK(services.write(0x2000'0000, 4, 5, popcorn::initiator::dma).has_value());
+  CHECK(services.read(0x2000'0000, 4, popcorn::initiator::dma).value() == 5);
 }

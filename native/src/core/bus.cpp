@@ -22,9 +22,50 @@ constexpr auto reports_reads(bus_attrs attrs) noexcept -> bool
   return attrs.by == initiator::dma or (attrs.by == initiator::debugger and attrs.filtered);
 }
 
-auto writable_by(region_desc const& region, initiator by) noexcept -> bool
+enum class store_route : std::uint8_t
 {
-  return by == initiator::debugger or (region.acc.write and region.kind != region_kind::rom);
+  store,
+  route,
+  refuse,
+};
+
+[[gnu::cold, gnu::noinline]] auto window_route(window_gate const& gate) noexcept -> store_route
+{
+  if(gate.state.mode != window_mode::open or not gate.state.write)
+  {
+    return store_route::refuse;
+  }
+  switch(gate.store)
+  {
+    case window_store::direct:
+      return store_route::store;
+    case window_store::routed:
+      return store_route::route;
+    case window_store::fault:
+      break;
+  }
+  return store_route::refuse;
+}
+
+template <typename Region>
+[[gnu::cold, gnu::noinline]] auto store_elsewhere(Region const& region) noexcept -> store_route
+{
+  if(region.gate)
+  {
+    return window_route(*region.gate);
+  }
+  return store_route::route;
+}
+
+template <typename Region>
+auto store_for(Region const& region, initiator by) noexcept -> store_route
+{
+  if(by == initiator::debugger
+     or (region.desc->acc.write and region.desc->kind != region_kind::rom))
+  {
+    return store_route::store;
+  }
+  return store_elsewhere(region);
 }
 }
 
@@ -163,9 +204,9 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
     std::uint32_t        value,
     bus_attrs            attrs) -> std::expected<void, bus_error>
 {
-  if(not writable_by(*region.desc, attrs.by))
+  if(auto const route = store_for(region, attrs.by); route != store_route::store)
   {
-    if(region.controller != nullptr)
+    if(route == store_route::route and region.controller != nullptr)
     {
       return run_->dispatch_controller_write(region, addr, size, value, attrs);
     }
@@ -275,14 +316,17 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
   {
     auto const        at     = static_cast<address>(addr + done);
     auto const* const region = mapped_region::find(memory_, at, 1);
-    if(region != nullptr and region->controller != nullptr and by != initiator::debugger)
+    if(region != nullptr
+       and region->controller != nullptr
+       and not region->gate
+       and by != initiator::debugger)
     {
       return std::unexpected(block_error{.error = bus_error::denied, .at = at});
     }
     if(region != nullptr
        and ((by == initiator::debugger and not attrs.filtered) or (run_->watches.empty() and not run_->filters_host(attrs))))
     {
-      if(not writable_by(*region->desc, by))
+      if(store_for(*region, by) != store_route::store)
       {
         return std::unexpected(block_error{.error = bus_error::denied, .at = at});
       }
@@ -292,7 +336,7 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
       done += run;
       continue;
     }
-    if(region != nullptr and run_->watches.empty() and writable_by(*region->desc, by))
+    if(region != nullptr and run_->watches.empty() and store_for(*region, by) == store_route::store)
     {
       auto const  end   = done + std::min(in.size() - done, region->remaining(at));
       auto        first = at;

@@ -2,6 +2,7 @@
 
 #include <popcorn/core/description.hpp>
 #include <popcorn/core/machine.hpp>
+#include <popcorn/core/window.hpp>
 #include <popcorn/export.hpp>
 
 #include <cstddef>
@@ -118,6 +119,30 @@ constexpr auto bit_band_target(region_desc const& band, address addr, std::uint8
       .bit  = static_cast<unsigned>((byte - unit) * 8 + ((offset >> 2) & 7))};
 }
 
+/** @brief What the core keeps of a window beside its region. */
+struct window_gate
+{
+  /** @brief How guest stores to the open window are served. */
+  window_store store{window_store::direct};
+  /** @brief Whether the owner refills the bytes. */
+  bool derived{};
+  /** @brief Whether the bytes survive a power cycle. */
+  bool retain{};
+  /** @brief The state the model last requested. */
+  window_state state{};
+  /** @brief The state waiting for the next block boundary, when a request came from the engine
+   * with the pc inside the window. */
+  std::optional<window_state> pending{};
+  /** @brief What the engine mapping shows: the mode, the extent and the permission bits. */
+  window_mode applied{window_mode::closed};
+  /** @brief Window offset of the applied extent. */
+  std::uint32_t applied_first{};
+  /** @brief Bytes of the applied extent, 0 while nothing is reachable. */
+  std::uint32_t applied_size{};
+  /** @brief `UC_PROT_*` bits of the applied extent. */
+  std::uint32_t applied_bits{};
+};
+
 /** @brief One description region as mapped in the engine. */
 struct machine::mapped_region
 {
@@ -146,6 +171,8 @@ struct machine::mapped_region
   /** @brief Model of the peripheral the description names as the region's controller, null
    * without one or when that peripheral has no model. Set once every model is attached. */
   periph::model* controller{};
+  /** @brief The window state of a region a model declared, empty for a description region. */
+  std::optional<window_gate> gate{};
   /** @brief Index over every region of the machine, set by build() on the first region only,
    * which find() reads. */
   std::shared_ptr<region_index const> index{};
