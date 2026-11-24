@@ -817,7 +817,8 @@ auto machine::run_state::window_store_verdict(
       handler_scope const scope{in_handler};
       return firewall->check_memory(addr, size, store_attrs(region, addr), arch::memory_op::write);
     });
-    if(verdict == periph::bus_verdict::read_zero_write_ignore)
+    if(verdict == periph::bus_verdict::read_zero_write_ignore
+       and not region.guest_store_runs(addr, size))
     {
       note_watched(addr, size, value, true, initiator::cpu);
     }

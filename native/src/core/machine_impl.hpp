@@ -2001,7 +2001,9 @@ struct machine::run_state
    * @brief The firewall's verdict on a CPU store to a window the engine maps without write, which
    *        reaches on_bad_access before the bus filter: asked only when the window is open at the
    *        state the engine serves and reaches the store, as the host store paths ask it after
-   *        the window gate. A read-zero verdict reports the store to the watches.
+   *        the window gate. A read-zero verdict reports the store to the watches, unless the
+   *        engine's write hooks already reported it, for a store mapped_region::guest_store_runs
+   *        lets complete.
    * @return The verdict, `allow` for a closed or out-of-extent window, which stays unmapped.
    */
   [[nodiscard, gnu::cold, gnu::noinline]] auto window_store_verdict(

@@ -2863,19 +2863,29 @@ TEST_CASE(
   auto&      bus    = r.bus->services();
   auto const dma_ns = bus_attrs{.by = initiator::dma, .secure = false};
   auto const dma_s  = bus_attrs{.by = initiator::dma, .secure = true};
+  int        hits   = 0;
+  auto const watch  = r.target->add_watch(
+      routed_base + 0x40, 8, core::watch_kind::write, [&hits](core::watch_hit const&) {
+        ++hits;
+        return core::watch_action::resume;
+      });
   CHECK(
       f.cpu(str_r1_r0, true, routed_base + 0x40, 0x5555'5555).reason == popcorn::stop_reason::user);
   CHECK(f.made->stores.empty());
+  CHECK(hits == 1);
   CHECK(f.flag());
   clear_events(r);
   CHECK(bus.write(routed_base + 0x44, 4, 0x6666, dma_ns).has_value());
   CHECK(f.made->stores.empty());
+  CHECK(hits == 2);
   CHECK(f.flag());
   clear_events(r);
   CHECK(
       f.cpu(str_r1_r0, false, routed_base + 0x40, 0x5555'5555).reason
       == popcorn::stop_reason::user);
+  CHECK(hits == 3);
   CHECK(bus.write(routed_base + 0x44, 4, 0x6666, dma_s).has_value());
+  CHECK(hits == 4);
   CHECK(f.made->stores == std::vector<address>{routed_base + 0x40, routed_base + 0x44});
   CHECK_FALSE(f.flag());
 }

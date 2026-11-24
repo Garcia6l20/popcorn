@@ -3106,26 +3106,73 @@ TEST_CASE(
   using popcorn::periph::bus_verdict;
   struct leg
   {
-    char const*        name;
+    std::string_view   name;
     core::window_store store;
     bool               write;
     bus_verdict        verdict;
     bool               cpu_done;
     bool               dma_done;
     int                calls;
+    int                cpu_hits;
+    int                dma_hits;
   };
+  using enum core::window_store;
+  using enum bus_verdict;
   auto const legs = std::to_array<leg>({
-      {"routed, read-zero",     core::window_store::routed, true,  bus_verdict::read_zero_write_ignore,
-       true,                                                                                                   true,  0},
-      {"routed, bus error",     core::window_store::routed, true,  bus_verdict::bus_error,              false, false,
-       0                                                                                                               },
-      {"routed, allowed",       core::window_store::routed, true,  bus_verdict::allow,                  true,  true,  1},
-      {"unwritable, read-zero", core::window_store::direct, false,
-       bus_verdict::read_zero_write_ignore,                                                             true,  true,  0},
-      {"unwritable, bus error", core::window_store::direct, false, bus_verdict::bus_error,              false,
-       false,                                                                                                         0},
-      {"unwritable, allowed",   core::window_store::direct, false, bus_verdict::allow,                  false, false,
-       0                                                                                                               },
+      {.name     = "routed, read-zero",
+       .store    = routed,
+       .write    = true,
+       .verdict  = read_zero_write_ignore,
+       .cpu_done = true,
+       .dma_done = true,
+       .calls    = 0,
+       .cpu_hits = 1,
+       .dma_hits = 1},
+      {.name     = "routed, bus error, the engine's write hook reports the store before the fault",
+       .store    = routed,
+       .write    = true,
+       .verdict  = bus_error,
+       .cpu_done = false,
+       .dma_done = false,
+       .calls    = 0,
+       .cpu_hits = 1,
+       .dma_hits = 0},
+      {.name     = "routed, allowed",
+       .store    = routed,
+       .write    = true,
+       .verdict  = allow,
+       .cpu_done = true,
+       .dma_done = true,
+       .calls    = 1,
+       .cpu_hits = 1,
+       .dma_hits = 1},
+      {.name     = "unwritable, read-zero",
+       .store    = direct,
+       .write    = false,
+       .verdict  = read_zero_write_ignore,
+       .cpu_done = true,
+       .dma_done = true,
+       .calls    = 0,
+       .cpu_hits = 1,
+       .dma_hits = 1},
+      {.name     = "unwritable, bus error",
+       .store    = direct,
+       .write    = false,
+       .verdict  = bus_error,
+       .cpu_done = false,
+       .dma_done = false,
+       .calls    = 0,
+       .cpu_hits = 0,
+       .dma_hits = 0},
+      {.name     = "unwritable, allowed",
+       .store    = direct,
+       .write    = false,
+       .verdict  = allow,
+       .cpu_done = false,
+       .dma_done = false,
+       .calls    = 0,
+       .cpu_hits = 0,
+       .dma_hits = 0},
   });
   for(bool const live : {false, true})
   {
@@ -3146,11 +3193,19 @@ TEST_CASE(
       firewall.verdict     = one.verdict;
       REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
       f.window().set_state({.mode = core::window_mode::open, .write = one.write});
+      int        hits  = 0;
+      auto const watch = f.target->add_watch(
+          base + 0x40, 4, core::watch_kind::write, [&hits](core::watch_hit const&) {
+            ++hits;
+            return core::watch_action::resume;
+          });
       f.put16(sram_code, {0x600a, 0xbe00});
       f.set("r1", base + 0x40);
       f.set("r2", 0x1234'5678);
       auto const cpu = f.run_from(sram_code).reason;
       CHECK((cpu == popcorn::stop_reason::user) == one.cpu_done);
+      CHECK(hits == one.cpu_hits);
+      hits = 0;
       CHECK(firewall.memory_calls == 1);
       CHECK(f.gater->memory_writes == one.calls);
       CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
@@ -3158,6 +3213,7 @@ TEST_CASE(
       f.gater->memory_writes = 0;
       auto const dma         = services.write(base + 0x40, 4, 0x1234'5678, dma_attrs);
       CHECK(dma.has_value() == one.dma_done);
+      CHECK(hits == one.dma_hits);
       CHECK(firewall.memory_calls == 1);
       CHECK(f.gater->memory_writes == one.calls);
       CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
