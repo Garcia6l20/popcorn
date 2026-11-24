@@ -125,7 +125,8 @@ machine::machine(part_description description, arch::arch_factory factory, machi
   }
   engine_.reset(open_engine(arch_->engine()).release());
   run_->engine = engine_.get();
-  run_->page_hooks.attach(engine_.get(), run_.get(), &run_state::enter_page_hook);
+  run_->page_hooks.attach(
+      engine_.get(), run_.get(), &run_state::enter_page_hook, &run_state::leave_page_hook);
   memory_ = mapped_region::build(engine_.get(), description_, options_.scratch);
   try
   {

@@ -196,7 +196,7 @@ TEST_CASE("every engine callback is registered through a guarded entry")
   CHECK(helpers.contains("&entry_thunk<write, User, true>::call"));
   CHECK(helpers.contains("&entry_thunk<page, run_state, true>::call"));
   CHECK(helpers.contains("&entry_thunk<access, run_state, true>::call"));
-  CHECK(files.at("core/page_hooks.cpp").contains("refs->enter_(refs->run_,"));
+  CHECK(files.at("core/page_hooks.cpp").contains("refs->enter_(refs->run_);"));
 
   auto const& arch  = files.at("arch/armv8m/cortex_m.cpp");
   auto const& sleep = files.at("arch/armv8m/sleep.cpp");

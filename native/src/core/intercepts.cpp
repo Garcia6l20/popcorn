@@ -568,14 +568,14 @@ void machine::run_state::note_watched(
   }
 }
 
-void machine::run_state::enter_page_hook(void* run, std::function_ref<void()> body) noexcept
+void machine::run_state::enter_page_hook(void* run) noexcept
 {
-  auto&              state = *static_cast<run_state*>(run);
-  engine_entry const entry{state};
-  state.guarded([&] {
-    body();
-    return false;
-  });
+  static_cast<run_state*>(run)->enter_callback();
+}
+
+void machine::run_state::leave_page_hook(void* run) noexcept
+{
+  static_cast<run_state*>(run)->leave_callback();
 }
 
 void machine::run_state::on_watch_access(

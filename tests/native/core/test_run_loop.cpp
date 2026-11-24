@@ -760,6 +760,46 @@ TEST_CASE("a guest store through a partial window reaches code at the other thro
   CHECK(core::machine_internals::counters(*f.target).guest_stores_hooked > hooked);
 }
 
+TEST_CASE("a store ending just below a partial window is not reported by the window's hook")
+{
+  auto desc = m33();
+  desc.regions.push_back({
+      .name       = "SRAM_ALIAS",
+      .start      = 0x1000'0000,
+      .size       = 64 * 1024,
+      .kind       = popcorn::region_kind::ram,
+      .acc        = {.read = true, .write = true, .execute = true},
+      .secure     = false,
+      .physical   = 0x2000'0000,
+      .controller = std::nullopt,
+      .content    = std::nullopt,
+      .fill       = std::nullopt,
+  });
+  desc.regions.push_back({
+      .name       = "BELOW",
+      .start      = 0x0fff'0000,
+      .size       = 64 * 1024,
+      .kind       = popcorn::region_kind::ram,
+      .acc        = {.read = true, .write = true, .execute = false},
+      .secure     = false,
+      .physical   = std::nullopt,
+      .controller = std::nullopt,
+      .content    = std::nullopt,
+      .fill       = std::nullopt,
+  });
+  auto const hooks_for = [&](address store_at) {
+    auto       f      = boot_run(desc);
+    auto const before = core::machine_internals::counters(*f.target).guest_stores_hooked;
+    enter(f, "guest_patch");
+    f.set("r0", sym("run", "ram_fn") | 1);
+    f.set("r1", store_at);
+    f.set("r2", 0x2009);
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    return core::machine_internals::counters(*f.target).guest_stores_hooked - before;
+  };
+  CHECK(hooks_for(0x0fff'fffe) == hooks_for(0x0fff'8000));
+}
+
 TEST_CASE("a stop requested from a handler is taken at the next block with its detail")
 {
   auto f = boot_with<stop_request_arch>(m33(), request_kind::stop);

@@ -2352,8 +2352,10 @@ struct machine::run_state
 
   static void
       on_code_site(uc_struct* engine, std::uint64_t addr, std::uint32_t size, void* user) noexcept;
-  /** @brief Runs @p body inside an engine entry of the run state @p run, a page_enter. */
-  static void enter_page_hook(void* run, std::function_ref<void()> body) noexcept;
+  /** @brief Enters an engine callback of the run state @p run, a page_enter. */
+  static void enter_page_hook(void* run) noexcept;
+  /** @brief Leaves the engine entry enter_page_hook() made, a page_enter. */
+  static void leave_page_hook(void* run) noexcept;
   static void on_watch_access(
       void*        user,
       address      addr,

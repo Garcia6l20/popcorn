@@ -58,13 +58,14 @@ page_hook_refs::~page_hook_refs()
   }
 }
 
-void page_hook_refs::attach(uc_struct* engine, void* run, page_enter enter)
+void page_hook_refs::attach(uc_struct* engine, void* run, page_enter enter, page_enter leave)
 {
   std::uint32_t page = 0;
   check(uc_ctl_get_page_size(engine, &page), "reading the engine page size");
   engine_     = engine;
   run_        = run;
   enter_      = enter;
+  leave_      = leave;
   page_bytes_ = page;
 }
 
@@ -124,6 +125,10 @@ auto page_hook_refs::acquire(
   for(auto const index : {std::size_t{0}, std::size_t{1}})
   {
     commit(index, changes[index]);
+    if(has_kind(kinds, index == 0 ? hook_kind::read : hook_kind::write))
+    {
+      refresh_single(index);
+    }
   }
   if(crossed[0] or crossed[1])
   {
@@ -315,6 +320,13 @@ void page_hook_refs::unrecord(std::uint64_t id) noexcept
     catch(...)
     {}
   }
+  for(auto const index : {std::size_t{0}, std::size_t{1}})
+  {
+    if(has_kind(gone.kinds, index == 0 ? hook_kind::read : hook_kind::write))
+    {
+      refresh_single(index);
+    }
+  }
   if(crossed[0] or crossed[1])
   {
     flush();
@@ -341,7 +353,33 @@ void page_hook_refs::on_engine_access(
 {
   auto& hook = *static_cast<engine_hook*>(user);
   auto* refs = hook.refs;
-  refs->enter_(refs->run_, [&] { refs->dispatch(hook, type, addr, size, value); });
+  refs->enter_(refs->run_);
+  refs->dispatch(hook, type, addr, size, value);
+  refs->leave_(refs->run_);
+}
+
+void page_hook_refs::refresh_single(std::size_t index) noexcept
+{
+  for(auto& [first, hook] : hooks_[index])
+  {
+    hook->only     = nullptr;
+    hook->covering = 0;
+  }
+  for(auto const& span : by_low_[index])
+  {
+    auto const page  = span.low / page_bytes_;
+    auto const after = hooks_[index].upper_bound(page);
+    if(after == hooks_[index].begin())
+    {
+      continue;
+    }
+    auto& hook = *std::prev(after)->second;
+    if(hook.last_page < page)
+    {
+      continue;
+    }
+    hook.only = ++hook.covering == 1 ? span.held : nullptr;
+  }
 }
 
 void page_hook_refs::dispatch(
@@ -349,7 +387,7 @@ void page_hook_refs::dispatch(
     uc_mem_type        type,
     std::uint64_t      addr,
     int                size,
-    std::int64_t       value)
+    std::int64_t       value) noexcept
 {
   auto const kind   = type == UC_MEM_WRITE ? hook_kind::write : hook_kind::read;
   auto const index  = index_of(kind);
@@ -362,50 +400,74 @@ void page_hook_refs::dispatch(
       return;
     }
   }
-  std::array<record*, 8> inline_ids;
-  std::vector<record*>   spill;
-  std::size_t            count = 0;
-  auto const             from  = addr >= reach_ ? addr - reach_ : 0;
-  auto const&            held  = by_low_[index];
-  for(auto at = std::ranges::lower_bound(held, static_cast<address>(from), {}, &span_entry::low);
-      at != held.end() and at->low <= addr; ++at)
-  {
-    auto* const entry = at->held;
-    if(at->last >= addr and entry->live)
-    {
-      if(count < inline_ids.size())
-      {
-        inline_ids[count] = entry;
-      }
-      else
-      {
-        spill.push_back(entry);
-      }
-      ++count;
-    }
-  }
-  std::span<record*> picked{inline_ids.data(), std::min(count, inline_ids.size())};
-  if(not spill.empty())
-  {
-    spill.insert(spill.begin(), picked.begin(), picked.end());
-    picked = spill;
-  }
-  if(picked.size() > 1)
-  {
-    std::ranges::sort(picked, {}, &record::id);
-  }
   auto const entered = hook_serial_;
-  ++dispatching_;
-  for(auto* const entry : picked)
-  {
-    if(not entry->live)
+  auto const call    = [&](record* entry) {
+    if(entry->live)
     {
-      continue;
+      auto const  fn   = entry->fn;
+      auto* const user = entry->user;
+      fn(user, static_cast<address>(addr), static_cast<std::uint8_t>(size), kind,
+         kind == hook_kind::write ? value : 0);
     }
-    auto const  fn   = entry->fn;
-    auto* const user = entry->user;
-    fn(user, static_cast<address>(addr), static_cast<std::uint8_t>(size), kind,
-       kind == hook_kind::write ? value : 0);
+  };
+  if(auto* const only = hook.only) [[likely]]
+  {
+    if(addr < only->low or addr > only->last or not only->live)
+    {
+      return;
+    }
+    ++dispatching_;
+    call(only);
+  }
+  else
+  {
+    std::array<record*, 8> inline_ids;
+    std::vector<record*>   spill;
+    std::size_t            count = 0;
+    auto const             from  = addr >= reach_ ? addr - reach_ : 0;
+    auto const&            held  = by_low_[index];
+    try
+    {
+      for(auto at =
+              std::ranges::lower_bound(held, static_cast<address>(from), {}, &span_entry::low);
+          at != held.end() and at->low <= addr; ++at)
+      {
+        if(at->last >= addr and at->held->live)
+        {
+          if(count < inline_ids.size())
+          {
+            inline_ids[count] = at->held;
+          }
+          else
+          {
+            spill.push_back(at->held);
+          }
+          ++count;
+        }
+      }
+    }
+    catch(...)
+    {}
+    std::span<record*> picked{inline_ids.data(), std::min(count, inline_ids.size())};
+    if(not spill.empty())
+    {
+      try
+      {
+        spill.insert(spill.begin(), picked.begin(), picked.end());
+        picked = spill;
+      }
+      catch(...)
+      {}
+    }
+    if(picked.size() > 1)
+    {
+      std::ranges::sort(picked, {}, &record::id);
+    }
+    ++dispatching_;
+    for(auto* const entry : picked)
+    {
+      call(entry);
+    }
   }
   if(--dispatching_ == 0)
   {

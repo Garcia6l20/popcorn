@@ -421,3 +421,82 @@ TEST_CASE("no engine memory hook over a host buffer is added outside the page ho
   }
   CHECK(found.empty());
 }
+
+TEST_CASE("ten leases over one page report in acquisition order, one lease at a time too")
+{
+  rig f;
+  struct tagged
+  {
+    std::vector<int>* order;
+    int               id;
+  };
+  std::vector<int>    order;
+  std::vector<tagged> tags;
+  for(int id = 0; id < 10; ++id)
+  {
+    tags.push_back({&order, id});
+  }
+  auto const call = [](void* user, popcorn::address, std::uint8_t, core::hook_kind,
+                       std::int64_t) noexcept {
+    auto& tag = *static_cast<tagged*>(user);
+    tag.order->push_back(tag.id);
+  };
+  std::vector<core::page_lease> leases;
+  leases.push_back(f.refs().acquire(data, data + 3, reads, call, &tags[0], 0));
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order == std::vector<int>{0});
+  for(int id = 9; id >= 1; --id)
+  {
+    leases.push_back(
+        f.refs().acquire(data, data + 3, reads, call, &tags[static_cast<std::size_t>(id)], 0));
+  }
+  order.clear();
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order == std::vector<int>{0, 9, 8, 7, 6, 5, 4, 3, 2, 1});
+  for(std::size_t at = 1; at < leases.size(); ++at)
+  {
+    leases[at].release();
+  }
+  order.clear();
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order == std::vector<int>{0});
+}
+
+TEST_CASE("a sink does not report a load that starts in the 3 bytes below its region twice")
+{
+  using core::window_mode;
+  popcorn::testing::window_gater* gater = nullptr;
+  core::machine_options           options;
+  options.models.emplace(
+      "TESTDEV", popcorn::testing::gating(
+                     {
+                         {.name = "A", .start = 0x5fff'0000, .size = 0x1'0000},
+                         {.name = "B", .start = 0x6000'0000, .size = 0x1'0000}
+  },
+                     &gater));
+  core::machine target{m33(), popcorn::testing::test_arch_factory(), std::move(options)};
+  for(auto* const window : gater->windows)
+  {
+    window->set_state({.mode = window_mode::open});
+  }
+  std::size_t at_edge = 0;
+  auto const  traced  = target.add_trace_sink(
+      {
+          core::trace_kind::mem
+  },
+      [&](std::span<core::trace_record const> batch) {
+        at_edge += static_cast<std::size_t>(std::ranges::count_if(
+            batch, [](auto const& record) { return record.payload[1] == 0x5fff'fffe; }));
+      },
+      {{.name = "code", .start = sram_code, .size = 0x20}});
+  REQUIRE(target.mem().write_block(
+      sram_code,
+      std::vector<std::byte>{std::byte{0x08}, std::byte{0x78}, std::byte{0x00}, std::byte{0xbe}}));
+  auto const registers = target.regs();
+  registers.write(*registers.find("pc"), sram_code);
+  registers.write(*registers.find("r1"), 0x5fff'fffe);
+  CHECK(
+      target.run_slice({.wall_budget = std::chrono::seconds{5}}).stopped->reason
+      == popcorn::stop_reason::user);
+  CHECK(at_edge == 1);
+}

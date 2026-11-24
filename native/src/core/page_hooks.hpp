@@ -51,9 +51,8 @@ using page_callback = void (*)(
     hook_kind    kind,
     std::int64_t value) noexcept;
 
-/** @brief Runs @p body inside an engine entry of the run state @p run names, absorbing what it
- * throws. */
-using page_enter = void (*)(void* run, std::function_ref<void()> body) noexcept;
+/** @brief Enters or leaves an engine callback of the run state @p run names. */
+using page_enter = void (*)(void* run) noexcept;
 
 class page_hook_refs;
 
@@ -127,10 +126,11 @@ public:
   /**
    * @brief Binds the helper to an open engine.
    * @param engine The engine, which outlives the helper.
-   * @param run The run state @p enter is called with.
-   * @param enter Wraps every engine callback in an engine entry.
+   * @param run The run state @p enter and @p leave are called with.
+   * @param enter Called before every callback the helper serves.
+   * @param leave Called after it.
    */
-  void attach(uc_struct* engine, void* run, page_enter enter);
+  void attach(uc_struct* engine, void* run, page_enter enter, page_enter leave);
 
   /**
    * @brief Reports the accesses of kinds @p kinds that start in [@p first - @p lead, @p last] to
@@ -218,6 +218,8 @@ private:
     uc_hook         id{};
     std::uint64_t   first_page{};
     std::uint64_t   last_page{};
+    record*         only{};
+    std::uint32_t   covering{};
   };
 
   struct change
@@ -255,7 +257,8 @@ private:
       uc_mem_type        type,
       std::uint64_t      addr,
       int                size,
-      std::int64_t       value);
+      std::int64_t       value) noexcept;
+  void refresh_single(std::size_t index) noexcept;
   void release_id(std::uint64_t id) noexcept;
   void unrecord(std::uint64_t id) noexcept;
   void apply_deferred() noexcept;
@@ -268,6 +271,7 @@ private:
   uc_struct*                                                                     engine_{};
   void*                                                                          run_{};
   page_enter                                                                     enter_{};
+  page_enter                                                                     leave_{};
   std::uint64_t                                                                  page_bytes_{};
   std::uint64_t                                                                  next_id_{};
   std::uint64_t                                                                  hook_serial_{};
