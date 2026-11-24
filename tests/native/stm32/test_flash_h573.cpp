@@ -3435,7 +3435,7 @@ TEST_CASE(
 
 TEST_CASE(
     "an H5 description whose OTP region has no FLASH controller builds and resets, the OTP read "
-    "watch is installed only with the controller")
+    "watch is installed only with the controller, as one hook over its two consecutive pages")
 {
   auto desc = h573();
   for(auto& region : desc.regions)
@@ -3449,7 +3449,7 @@ TEST_CASE(
   REQUIRE(bare.run_to_stop().reason == stop_reason::user);
   rig r;
   CHECK(r.f.target->controller_watches() == bare.target->controller_watches() + 1);
-  CHECK(r.f.target->controller_watch_hooks() == bare.target->controller_watch_hooks() + 2);
+  CHECK(r.f.target->controller_watch_hooks() == bare.target->controller_watch_hooks() + 1);
 }
 
 TEST_CASE(

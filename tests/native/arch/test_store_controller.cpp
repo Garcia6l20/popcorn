@@ -530,6 +530,14 @@ TEST_CASE("a range watched again by a store after an in-call change reports its 
   CHECK(m.model->reads == std::vector{cpu_read(watched_at), cpu_read(watched_at)});
 }
 
+TEST_CASE("a 64-bit load starting in the page below a range that starts a page reports once")
+{
+  auto m = booted();
+  m.model->watch(target, 16);
+  REQUIRE(load(m, "vldr_entry", target - 4).reason == stop_reason::user);
+  CHECK(m.model->reads == std::vector{cpu_read(target - 4, 8)});
+}
+
 TEST_CASE("a 64-bit load reaching the last byte of its span reports, the lead is 7 bytes")
 {
   auto m = booted();
@@ -614,7 +622,9 @@ TEST_CASE("watch_reads off stops reports, twice on and once off stops them")
   CHECK(m.f->target->controller_watches() == 0);
 }
 
-TEST_CASE("ranges on one engine page share one hook per alias span")
+TEST_CASE(
+    "ranges on one engine page share one hook per alias span, consecutive pages share one hook "
+    "per alias span")
 {
   auto        m        = booted();
   auto const& target_m = *m.f->target;
@@ -635,7 +645,7 @@ TEST_CASE("ranges on one engine page share one hook per alias span")
   CHECK(loads(m, watched_at + 0x18).empty());
   CHECK(loads(m, watched_at + 0x20) == std::vector{cpu_read(watched_at + 0x20)});
   m.model->watch(watched_at + 0x400, 16);
-  CHECK(target_m.controller_watch_hooks() == 4);
+  CHECK(target_m.controller_watch_hooks() == 2);
   for(auto const offset : {0x0u, 0x20u, 0x40u})
   {
     m.model->watch(watched_at + offset, 16, false);
@@ -646,11 +656,11 @@ TEST_CASE("ranges on one engine page share one hook per alias span")
   CHECK(target_m.controller_watches() == 0);
   CHECK(target_m.controller_watch_hooks() == 0);
   m.model->watch(target + 0x3f8, 16);
-  CHECK(target_m.controller_watch_hooks() == 4);
+  CHECK(target_m.controller_watch_hooks() == 2);
   CHECK(loads(m, target + 0x400) == std::vector{cpu_read(target + 0x400)});
   m.model->watch(target + 0x3f8, 16, false);
   m.model->watch(target, 16);
-  CHECK(target_m.controller_watch_hooks() == 4);
+  CHECK(target_m.controller_watch_hooks() == 2);
 }
 
 TEST_CASE("64 ranges on one page cost 2 hooks, apart or adjacent")

@@ -5,6 +5,7 @@ sources = [
     here / name
     for name in (
         "version.cpp",
+        "page_hooks.cpp",
         "errors.cpp",
         "description.cpp",
         "time.cpp",

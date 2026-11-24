@@ -442,31 +442,26 @@ void machine::run_state::update_sink_hooks()
   }
   if(not want_mem)
   {
-    for(auto const hook : std::exchange(sink_mem_hooks, {}))
-    {
-      uc_hook_del(engine, hook);
-    }
+    sink_mem_hooks.clear();
     release_exact_pc();
     sink_mem_active = false;
     return;
   }
   acquire_exact_pc();
-  for(auto const& region : owner.memory_)
+  try
   {
-    uc_hook    hook = 0;
-    auto const err  = add_engine_hook<&on_sink_access>(
-        hook, UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, *this, region->desc->start,
-        std::uint64_t{region->desc->start} + region->desc->size - 1);
-    if(err != UC_ERR_OK)
+    for(auto const& region : owner.memory_)
     {
-      for(auto const added : std::exchange(sink_mem_hooks, {}))
-      {
-        uc_hook_del(engine, added);
-      }
-      release_exact_pc();
-      check(err, std::format("adding the trace hook over {}", region->desc->name));
+      sink_mem_hooks.push_back(page_hooks.acquire(
+          region->desc->start, region->desc->start + (region->desc->size - 1),
+          hook_kind::read | hook_kind::write, &on_sink_access, this, 0));
     }
-    sink_mem_hooks.push_back(hook);
+  }
+  catch(...)
+  {
+    sink_mem_hooks.clear();
+    release_exact_pc();
+    throw;
   }
   sink_mem_active = true;
 }
@@ -559,18 +554,15 @@ void machine::run_state::remove_sink(std::uint64_t id) noexcept
 }
 
 void machine::run_state::on_sink_access(
-    uc_struct*,
-    uc_mem_type   type,
-    std::uint64_t addr,
-    int           size,
-    std::int64_t  value,
-    void*         user) noexcept
+    void*        user,
+    address      at,
+    std::uint8_t bytes,
+    hook_kind    kind,
+    std::int64_t value) noexcept
 {
   auto& run = *static_cast<run_state*>(user);
   run.guarded([&] {
-    auto const        at     = static_cast<address>(addr);
-    auto const        bytes  = static_cast<std::uint8_t>(size);
-    auto const        write  = type == UC_MEM_WRITE;
+    auto const        write  = kind == hook_kind::write;
     auto              seen   = static_cast<std::uint32_t>(value);
     auto const* const region = write and run.window_blocks.empty()
                                  ? nullptr

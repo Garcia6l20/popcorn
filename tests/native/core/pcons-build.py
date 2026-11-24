@@ -285,6 +285,16 @@ for _, target in core_firmware.values():
     if target is not None:
         test_device_window.depends(target)
 
+test_page_hooks = add_doctest(
+    "core-page-hooks",
+    [here / "test_page_hooks.cpp"],
+    [test_support_static, core_static],
+    env={**m33_env, "POPCORN_NATIVE_SRC": str(project_dir / "native" / "src")},
+)
+for _, target in core_firmware.values():
+    if target is not None:
+        test_page_hooks.depends(target)
+
 test_hidden_models = add_doctest(
     "core-hidden-models", [here / "test_hidden_models.cpp"], [test_support, core], env=m33_env
 )

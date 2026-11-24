@@ -5,6 +5,7 @@
 #include "engine.hpp"
 #include "handler_scope.hpp"
 #include "memory_map.hpp"
+#include "page_hooks.hpp"
 
 #include <popcorn/arch/arch.hpp>
 #include <popcorn/core/coverage.hpp>
@@ -901,6 +902,8 @@ struct machine::run_state
     host_buffer const* buffer{};
     /** @brief Window watched. */
     buffer_window window{};
+    /** @brief Write lease over the window. */
+    page_lease lease{};
   };
 
   /** @brief One engine MMIO mapping of a peripheral window, its own or an alias's. */
@@ -991,9 +994,9 @@ struct machine::run_state
     watch_handler handler{};
     /** @brief Inclusive guest ranges reaching the watched bytes, every alias mapping included. */
     std::vector<std::pair<std::uint64_t, std::uint64_t>> spans{};
-    /** @brief Memory hooks over the RAM and flash spans, each starting 3 bytes lower, since
-     * Unicorn matches a hook on the access start address only. */
-    std::vector<uc_hook> hooks{};
+    /** @brief Leases over the RAM and flash spans, each starting 3 bytes lower, since Unicorn
+     * matches a hook on the access start address only. */
+    std::vector<page_lease> leases{};
 
     /** @brief Whether [@p addr, @p addr + @p size) overlaps a span. */
     [[nodiscard]] auto covers(address addr, std::uint8_t size) const noexcept -> bool
@@ -1016,10 +1019,8 @@ struct machine::run_state
     mapped_region const* region{};
     /** @brief Buffer offset of the span's first byte, less its guest address. */
     std::int64_t to_buffer{};
-    /** @brief Order of creation, from controller_hook_serial. */
-    std::uint64_t serial{};
-    /** @brief Engine hook. */
-    uc_hook hook{};
+    /** @brief Lease over the span. */
+    page_lease lease{};
   };
 
   /** @brief Hooks of one watched engine page, one per guest span mapping it. */
@@ -1052,20 +1053,6 @@ struct machine::run_state
       return after != ranges.begin()
          and reach[static_cast<std::size_t>(after - ranges.begin()) - 1] >= from;
     }
-  };
-
-  /** @brief A load whose on_memory_read call rehooked the page holding it: the new hook of
-   * that span, which the same pass of the engine's hook list reaches, skips that load. */
-  struct controller_reentry
-  {
-    /** @brief Address of the load. */
-    std::uint64_t addr{};
-    /** @brief Size of the load. */
-    int size{};
-    /** @brief Serial of the new hook over the load. */
-    std::uint64_t serial{};
-    /** @brief Whether the guard applies to the next hook call. */
-    bool armed{};
   };
 
   /** @brief Bytes a controller span starts before its range: Unicorn matches a hook on the
@@ -1172,6 +1159,8 @@ struct machine::run_state
   machine& owner;
   /** @brief Engine of the machine, set once it is open. */
   uc_struct* engine{};
+  /** @brief Engine memory hooks of every lease below. Declared before them: it outlives them. */
+  page_hook_refs page_hooks{};
   /** @brief Arch module of the machine, cached for the block hook, set by install_hooks(). */
   arch::arch* arch{};
   /** @brief Whether a slice runs. */
@@ -1287,10 +1276,6 @@ struct machine::run_state
   std::map<std::pair<host_buffer const*, std::size_t>, controller_page> controller_pages{};
   /** @brief Engine page size in bytes, read on the first watch_reads(). */
   std::size_t controller_page_bytes{};
-  /** @brief Serial of the last controller hook added. */
-  std::uint64_t controller_hook_serial{};
-  /** @brief Guard against a hook added during an on_memory_read call reporting its load. */
-  controller_reentry controller_guard{};
   /** @brief Trace sinks by handle id. */
   std::map<std::uint64_t, std::unique_ptr<sink_entry>> sinks{};
   /** @brief The sinks selecting each kind, by kind value, in handle id order. Rebuilt by
@@ -1403,7 +1388,7 @@ struct machine::run_state
   /** @brief Whether the mem record hooks and their exact pc reference are held. */
   bool sink_mem_active = false;
   /** @brief Memory hooks feeding mem records while some sink selects them. */
-  std::vector<uc_hook> sink_mem_hooks{};
+  std::vector<page_lease> sink_mem_hooks{};
   /** @brief Symbols of machine::observed_images(), concatenated in that order. */
   std::vector<popcorn::image::symbol const*> symbols{};
   /** @brief Symbols of the loaded images by address. */
@@ -2305,12 +2290,11 @@ struct machine::run_state
   [[nodiscard]] auto locate(address pc) const -> location;
 
   static void on_sink_access(
-      uc_struct*    engine,
-      uc_mem_type   type,
-      std::uint64_t addr,
-      int           size,
-      std::int64_t  value,
-      void*         user) noexcept;
+      void*        user,
+      address      addr,
+      std::uint8_t size,
+      hook_kind    kind,
+      std::int64_t value) noexcept;
 
   /** @brief Guest ranges reaching [@p at, @p last] through every mapping of the same bytes. */
   [[nodiscard]] auto watch_spans(address at, std::uint64_t last) const
@@ -2359,19 +2343,6 @@ struct machine::run_state
   void drop_controller_hooks(controller_page& page) noexcept;
 
   /**
-   * @brief After an on_memory_read call that added hooks, arms controller_guard with the hook
-   *        made during the call over the span of @p region holding buffer offset @p first, if
-   *        any.
-   */
-  void arm_controller_guard(
-      host_buffer const*   buffer,
-      mapped_region const* region,
-      std::size_t          first,
-      std::uint64_t        before,
-      std::uint64_t        addr,
-      int                  size) noexcept;
-
-  /**
    * @brief Whether a run of @p buffer reaches buffer offsets [@p first, @p last].
    */
   [[nodiscard]] auto controller_block_hit(
@@ -2381,20 +2352,20 @@ struct machine::run_state
 
   static void
       on_code_site(uc_struct* engine, std::uint64_t addr, std::uint32_t size, void* user) noexcept;
+  /** @brief Runs @p body inside an engine entry of the run state @p run, a page_enter. */
+  static void enter_page_hook(void* run, std::function_ref<void()> body) noexcept;
   static void on_watch_access(
-      uc_struct*    engine,
-      uc_mem_type   type,
-      std::uint64_t addr,
-      int           size,
-      std::int64_t  value,
-      void*         user) noexcept;
+      void*        user,
+      address      addr,
+      std::uint8_t size,
+      hook_kind    kind,
+      std::int64_t value) noexcept;
   static void on_controller_read(
-      uc_struct*    engine,
-      uc_mem_type   type,
-      std::uint64_t addr,
-      int           size,
-      std::int64_t  value,
-      void*         user) noexcept;
+      void*        user,
+      address      addr,
+      std::uint8_t size,
+      hook_kind    kind,
+      std::int64_t value) noexcept;
 
   /**
    * @brief Takes a reference on the exact pc hook, between slices only.
@@ -2811,12 +2782,11 @@ struct machine::run_state
       std::int64_t  value,
       void*         user) noexcept -> bool;
   static void on_guest_store(
-      uc_struct*    engine,
-      uc_mem_type   type,
-      std::uint64_t addr,
-      int           size,
-      std::int64_t  value,
-      void*         user) noexcept;
+      void*        user,
+      address      addr,
+      std::uint8_t size,
+      hook_kind    kind,
+      std::int64_t value) noexcept;
   static auto on_bus_page(
       uc_struct*    engine,
       std::uint64_t page,

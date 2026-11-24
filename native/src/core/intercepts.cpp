@@ -19,18 +19,18 @@ namespace popcorn::core
 {
 namespace
 {
-constexpr auto hook_types(watch_kind kind) noexcept -> int
+constexpr auto hook_kinds(watch_kind kind) noexcept -> hook_kind
 {
   switch(kind)
   {
     case watch_kind::read:
-      return UC_HOOK_MEM_READ;
+      return hook_kind::read;
     case watch_kind::write:
-      return UC_HOOK_MEM_WRITE;
+      return hook_kind::write;
     case watch_kind::access:
-      return UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE;
+      return hook_kind::read | hook_kind::write;
   }
-  return 0;
+  return hook_kind::read;
 }
 
 constexpr auto reports(watch_kind kind, bool write) noexcept -> bool
@@ -182,10 +182,6 @@ void machine::run_state::remove_hook(std::uint64_t id) noexcept
   }
   if(auto const found = watches.find(id); found != watches.end())
   {
-    for(auto const hook : found->second->hooks)
-    {
-      uc_hook_del(engine, hook);
-    }
     watches.erase(found);
     release_exact_pc();
   }
@@ -572,24 +568,31 @@ void machine::run_state::note_watched(
   }
 }
 
+void machine::run_state::enter_page_hook(void* run, std::function_ref<void()> body) noexcept
+{
+  auto&              state = *static_cast<run_state*>(run);
+  engine_entry const entry{state};
+  state.guarded([&] {
+    body();
+    return false;
+  });
+}
+
 void machine::run_state::on_watch_access(
-    uc_struct*,
-    uc_mem_type   type,
-    std::uint64_t addr,
-    int           size,
-    std::int64_t  value,
-    void*         user) noexcept
+    void*        user,
+    address      at,
+    std::uint8_t bytes,
+    hook_kind    kind,
+    std::int64_t value) noexcept
 {
   auto& watch = *static_cast<watch_entry*>(user);
   auto& run   = *watch.run;
   run.guarded([&] {
-    auto const at    = static_cast<address>(addr);
-    auto const bytes = static_cast<std::uint8_t>(size);
     if(not watch.covers(at, bytes))
     {
       return false;
     }
-    auto const        write  = type == UC_MEM_WRITE;
+    auto const        write  = kind == hook_kind::write;
     auto              seen   = static_cast<std::uint32_t>(value);
     auto const* const region = write and run.window_blocks.empty()
                                  ? nullptr
@@ -687,7 +690,7 @@ auto machine::add_watch(address at, std::uint32_t size, watch_kind kind, watch_h
       .size    = size,
       .kind    = kind,
       .handler = std::move(handler),
-      .hooks   = {}});
+      .leases  = {}});
   entry->spans     = run_->watch_spans(at, std::uint64_t{at} + size - 1);
   if(entry->spans.empty())
   {
@@ -702,33 +705,13 @@ auto machine::add_watch(address at, std::uint32_t size, watch_kind kind, watch_h
     {
       continue;
     }
-    auto const lowest = std::max<std::uint64_t>(
-        region->desc->start, first_byte - std::min<std::uint64_t>(first_byte, 3));
-    uc_hook    hook = 0;
-    auto const err  = run_->add_engine_hook<&run_state::on_watch_access>(
-        hook, hook_types(kind), *entry, lowest, last_byte);
-    if(err != UC_ERR_OK)
-    {
-      for(auto const added : entry->hooks)
-      {
-        uc_hook_del(engine_.get(), added);
-      }
-      check(err, std::format("adding the watch hook at {:#010x}", first_byte));
-    }
-    entry->hooks.push_back(hook);
+    auto const lead =
+        static_cast<std::uint8_t>(std::min<std::uint64_t>(3, first_byte - region->desc->start));
+    entry->leases.push_back(run_->page_hooks.acquire(
+        static_cast<address>(first_byte), static_cast<address>(last_byte), hook_kinds(kind),
+        &run_state::on_watch_access, entry.get(), lead));
   }
-  try
-  {
-    run_->acquire_exact_pc();
-  }
-  catch(...)
-  {
-    for(auto const added : entry->hooks)
-    {
-      uc_hook_del(engine_.get(), added);
-    }
-    throw;
-  }
+  run_->acquire_exact_pc();
   run_->watches.emplace(id, std::move(entry));
   return hook_handle{hooks_, id};
 }
@@ -795,9 +778,15 @@ auto machine::controller_watches() const noexcept -> std::size_t
 
 auto machine::controller_watch_hooks() const noexcept -> std::size_t
 {
-  return std::ranges::fold_left(
-      run_->controller_pages, std::size_t{0},
-      [](std::size_t sum, auto const& entry) { return sum + entry.second.hooks.size(); });
+  std::set<std::uint64_t> engine_hooks;
+  for(auto const& [key, page] : run_->controller_pages)
+  {
+    for(auto const& hook : page.hooks)
+    {
+      engine_hooks.insert(run_->page_hooks.hook_of(hook->lease));
+    }
+  }
+  return engine_hooks.size();
 }
 
 void machine::run_state::sync_controller_runs(host_buffer const* buffer)
@@ -887,18 +876,15 @@ auto machine::run_state::new_controller_page(host_buffer const& buffer, std::siz
       {
         continue;
       }
-      auto hook = std::make_unique<controller_hook>(controller_hook{
+      auto hook   = std::make_unique<controller_hook>(controller_hook{
           .owner     = this,
           .buffer    = &buffer,
           .region    = region,
           .to_buffer = static_cast<std::int64_t>(from) - static_cast<std::int64_t>(guest),
-          .serial    = controller_hook_serial + 1,
-          .hook      = 0});
-      check(
-          add_engine_hook<&on_controller_read>(
-              hook->hook, UC_HOOK_MEM_READ, *hook, guest, guest + (to - from)),
-          std::format("adding the controller read hook at {:#010x}", guest));
-      ++controller_hook_serial;
+          .lease     = {}});
+      hook->lease = page_hooks.acquire(
+          static_cast<address>(guest), static_cast<address>(guest + (to - from)), hook_kind::read,
+          &on_controller_read, hook.get(), 0);
       made.hooks.push_back(std::move(hook));
     }
   }
@@ -912,33 +898,7 @@ auto machine::run_state::new_controller_page(host_buffer const& buffer, std::siz
 
 void machine::run_state::drop_controller_hooks(controller_page& page) noexcept
 {
-  for(auto const& hook : page.hooks)
-  {
-    uc_hook_del(engine, hook->hook);
-  }
   page.hooks.clear();
-}
-
-void machine::run_state::arm_controller_guard(
-    host_buffer const*   buffer,
-    mapped_region const* region,
-    std::size_t          first,
-    std::uint64_t        before,
-    std::uint64_t        addr,
-    int                  size) noexcept
-{
-  auto const page = controller_pages.find({buffer, first / controller_page_bytes});
-  if(page == controller_pages.end())
-  {
-    return;
-  }
-  auto const fresh = std::ranges::find_if(page->second.hooks, [&](auto const& hook) {
-    return hook->region == region and hook->serial > before;
-  });
-  if(fresh != page->second.hooks.end())
-  {
-    controller_guard = {.addr = addr, .size = size, .serial = (*fresh)->serial, .armed = true};
-  }
 }
 
 auto machine::run_state::controller_read_hit(

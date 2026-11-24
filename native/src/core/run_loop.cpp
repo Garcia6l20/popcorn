@@ -169,11 +169,9 @@ void machine::run_state::install_hooks()
   }
   for(auto& watched : guest_windows)
   {
-    check(
-        add_engine_hook<&on_guest_store>(
-            hook, UC_HOOK_MEM_WRITE, watched, watched.window.start,
-            watched.window.start + watched.window.size - 1),
-        std::format("adding the guest store hook at {:#010x}", watched.window.start));
+    watched.lease = page_hooks.acquire(
+        watched.window.start, watched.window.start + watched.window.size - 1, hook_kind::write,
+        &on_guest_store, &watched, 0);
   }
   install_memory_filter();
 }
@@ -806,12 +804,11 @@ auto machine::run_state::on_bad_access(
 }
 
 void machine::run_state::on_guest_store(
-    uc_struct*,
-    uc_mem_type,
-    std::uint64_t addr,
-    int           size,
-    std::int64_t,
-    void* user) noexcept
+    void*        user,
+    address      addr,
+    std::uint8_t size,
+    hook_kind,
+    std::int64_t) noexcept
 {
   auto& watched = *static_cast<guest_window*>(user);
   auto& run     = *watched.run;
@@ -819,7 +816,7 @@ void machine::run_state::on_guest_store(
   run.guarded([&] {
     auto const first =
         watched.window.offset + static_cast<std::size_t>(addr - watched.window.start);
-    run.code_changed(*watched.buffer, first, first + static_cast<std::size_t>(size));
+    run.code_changed(*watched.buffer, first, first + std::size_t{size});
     return true;
   });
 }
@@ -1419,8 +1416,7 @@ auto machine::run_state::engine_run() -> uc_err
       arm_budget();
     }
   }
-  counting               = count_mode::off;
-  controller_guard.armed = false;
+  counting = count_mode::off;
   if(err != UC_ERR_OK)
   {
     end_cause = engine_end::other;

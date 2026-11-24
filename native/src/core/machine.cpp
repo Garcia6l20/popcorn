@@ -125,7 +125,8 @@ machine::machine(part_description description, arch::arch_factory factory, machi
   }
   engine_.reset(open_engine(arch_->engine()).release());
   run_->engine = engine_.get();
-  memory_      = mapped_region::build(engine_.get(), description_, options_.scratch);
+  run_->page_hooks.attach(engine_.get(), run_.get(), &run_state::enter_page_hook);
+  memory_ = mapped_region::build(engine_.get(), description_, options_.scratch);
   try
   {
     arch_->attach(run_->arch_context.emplace(
@@ -152,6 +153,7 @@ machine::~machine()
   hooks_->remover = nullptr;
   peripherals_.clear();
   arch_.reset();
+  run_.reset();
   engine_.reset();
 }
 
