@@ -687,7 +687,7 @@ TEST_CASE("popcorn serves a store to a window by its state for the host, DMA and
   {
     rig   f{{request("W0")}};
     auto& services = core::machine_internals::services(*f.target);
-    CHECK(services.write(zero, 4, 0x1234, initiator::dma).error() == bus_error::denied);
+    CHECK(services.write(zero, 4, 0x1234, initiator::dma).error() == bus_error::unmapped);
     f.window().set_state({.mode = core::window_mode::open});
     CHECK(services.write(zero, 4, 0x1234, initiator::dma).has_value());
     CHECK(services.read(zero, 4, initiator::dma).value() == 0x1234);
@@ -710,7 +710,7 @@ TEST_CASE("popcorn serves a store to a window by its state for the host, DMA and
     f.window().set_state({.mode = core::window_mode::open, .write = false});
     CHECK(services.write(zero, 4, 8, initiator::dma).error() == bus_error::denied);
     f.window().set_state({});
-    CHECK(services.write(zero, 4, 9, initiator::dma).error() == bus_error::denied);
+    CHECK(services.write(zero, 4, 9, initiator::dma).error() == bus_error::unmapped);
     CHECK(f.gater->memory_writes == 1);
   }
   SUBCASE("a fault window refuses every store")
@@ -759,7 +759,7 @@ TEST_CASE("popcorn serves a DMA block write to a routed window the same with and
     f.window().set_state({.mode = core::window_mode::open, .write = false});
     CHECK(services.write_block(base, bytes, initiator::dma).error().error == bus_error::denied);
     f.window().set_state({});
-    CHECK(services.write_block(base, bytes, initiator::dma).error().error == bus_error::denied);
+    CHECK(services.write_block(base, bytes, initiator::dma).error().error == bus_error::unmapped);
     CHECK(f.gater->memory_writes == 4);
   }
   rig fault{{{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::fault}}};
@@ -1018,7 +1018,7 @@ TEST_CASE("popcorn refuses a store through a cached DMA grant once the state for
   CHECK(services.read(base + 4, 4, attrs).value() == 2);
   CHECK(services.read(base + 8, 4, attrs).value() == 0);
   f.window().set_state({});
-  CHECK(services.write(base + 8, 4, 3, attrs, grant).error() == bus_error::denied);
+  CHECK(services.write(base + 8, 4, 3, attrs, grant).error() == bus_error::unmapped);
   f.window().set_state({.mode = core::window_mode::open});
   CHECK(services.write(base + 8, 4, 3, attrs, grant).has_value());
   CHECK(services.read(base + 8, 4, attrs).value() == 3);
@@ -1170,4 +1170,143 @@ TEST_CASE("popcorn applies every pending window when one apply fails")
   CHECK_FALSE(f.gate(0).pending.has_value());
   CHECK_FALSE(f.gate(1).pending.has_value());
   CHECK(f.gate(1).applied == core::window_mode::open);
+}
+
+namespace
+{
+constexpr popcorn::bus_attrs dma_attrs{.by = popcorn::initiator::dma};
+constexpr popcorn::bus_attrs filtered_attrs{.by = popcorn::initiator::debugger, .filtered = true};
+constexpr popcorn::bus_attrs raw_attrs{.by = popcorn::initiator::debugger};
+
+auto block_of(core::machine& target, popcorn::address at, std::size_t size)
+    -> std::expected<std::vector<std::byte>, popcorn::core::block_error>
+{
+  std::vector<std::byte> out(size);
+  if(auto const done = target.mem().read_block(at, out); not done)
+  {
+    return std::unexpected(done.error());
+  }
+  return out;
+}
+}
+
+TEST_CASE("popcorn serves a host load of a window by its state, the unfiltered debugger by none")
+{
+  using popcorn::bus_error;
+  rig   f{{request("W0")}};
+  auto& services = core::machine_internals::services(*f.target);
+  CHECK(f.target->mem().write(base, 4, 0xaaaaaaaa).has_value());
+  CHECK(f.target->mem().write(base + 0x1000, 4, 0xbbbbbbbb).has_value());
+  std::vector<std::byte> dma_block(8);
+  auto const             read_dma_block = [&] {
+    return services.read_block(base, dma_block, popcorn::initiator::dma);
+  };
+  SUBCASE("open")
+  {
+    f.window().set_state({.mode = core::window_mode::open});
+    CHECK(services.read(base, 4, dma_attrs).value() == 0xaaaaaaaa);
+    CHECK(services.read(base, 4, filtered_attrs).value() == 0xaaaaaaaa);
+    CHECK(read_dma_block().has_value());
+    CHECK(dma_block[0] == std::byte{0xaa});
+    CHECK(f.target->mem(true).read(base, 4).value() == 0xaaaaaaaa);
+    auto const cpu = block_of(*f.target, base, 0x1000);
+    REQUIRE(cpu.has_value());
+    std::vector<std::byte> dma_page(0x1000);
+    CHECK(services.read_block(base, dma_page, popcorn::initiator::dma).has_value());
+    CHECK(dma_page == *cpu);
+  }
+  SUBCASE("closed")
+  {
+    CHECK(services.read(base, 4, dma_attrs).error() == bus_error::unmapped);
+    CHECK(services.read(base, 4, filtered_attrs).error() == bus_error::unmapped);
+    CHECK(read_dma_block().error().error == bus_error::unmapped);
+    CHECK(read_dma_block().error().at == base);
+    CHECK(f.target->mem(true).read(base, 4).error() == bus_error::unmapped);
+    CHECK(services.read(base, 4, raw_attrs).value() == 0xaaaaaaaa);
+    CHECK(f.target->mem().read(base, 4).value() == 0xaaaaaaaa);
+    CHECK(block_of(*f.target, base, 8).has_value());
+  }
+  SUBCASE("floating")
+  {
+    f.window().set_state({.mode = core::window_mode::floating});
+    CHECK(services.read(base, 4, dma_attrs).value() == 0);
+    CHECK(services.read(base, 4, filtered_attrs).value() == 0);
+    CHECK(read_dma_block().has_value());
+    CHECK(dma_block == std::vector<std::byte>(8));
+    CHECK(f.target->mem(true).read(base, 4).value() == 0);
+    CHECK(services.read(base, 4, raw_attrs).value() == 0xaaaaaaaa);
+    CHECK(f.target->mem().read(base, 4).value() == 0xaaaaaaaa);
+    auto const stored = block_of(*f.target, base, 4);
+    REQUIRE(stored.has_value());
+    CHECK((*stored)[0] == std::byte{0xaa});
+  }
+  SUBCASE("loads off and the extent")
+  {
+    f.window().set_state({.mode = core::window_mode::open, .read = false});
+    CHECK(services.read(base, 4, dma_attrs).error() == bus_error::unmapped);
+    CHECK(services.read(base, 4, raw_attrs).value() == 0xaaaaaaaa);
+    f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x1000});
+    CHECK(services.read(base + 0x1000, 4, dma_attrs).value() == 0xbbbbbbbb);
+    CHECK(services.read(base, 4, dma_attrs).error() == bus_error::unmapped);
+    CHECK(services.read(base + 0x2000, 4, filtered_attrs).error() == bus_error::unmapped);
+    std::vector<std::byte> across(0x800);
+    CHECK(services.read_block(base + 0x1800, across, popcorn::initiator::dma).has_value());
+    CHECK(
+        services.read_block(base + 0x1c00, across, popcorn::initiator::dma).error().at
+        == base + 0x2000);
+    CHECK(services.read(base, 4, raw_attrs).value() == 0xaaaaaaaa);
+  }
+}
+
+TEST_CASE("popcorn serves a host store to a window by its state, the unfiltered debugger by none")
+{
+  using popcorn::bus_error;
+  rig                          f{{request("W0")}};
+  auto&                        services = core::machine_internals::services(*f.target);
+  std::vector<std::byte> const bytes(8, std::byte{0x11});
+  SUBCASE("closed")
+  {
+    CHECK(services.write(base, 4, 7, dma_attrs).error() == bus_error::unmapped);
+    CHECK(services.write(base, 4, 7, filtered_attrs).error() == bus_error::unmapped);
+    CHECK(f.target->mem(true).write(base, 4, 7).error() == bus_error::unmapped);
+    CHECK(services.write_block(base, bytes, popcorn::initiator::dma).error().at == base);
+    CHECK(f.target->mem().read(base, 4).value() == 0);
+    CHECK(f.target->mem().write(base, 4, 9).has_value());
+    CHECK(f.target->mem().read(base, 4).value() == 9);
+    CHECK(f.target->mem().write_block(base + 8, bytes).has_value());
+    CHECK(f.target->mem().read(base + 8, 4).value() == 0x11111111);
+  }
+  SUBCASE("floating drops")
+  {
+    f.window().set_state({.mode = core::window_mode::floating});
+    CHECK(services.write(base, 4, 7, dma_attrs).has_value());
+    CHECK(services.write(base, 4, 7, filtered_attrs).has_value());
+    CHECK(f.target->mem(true).write(base, 4, 7).has_value());
+    CHECK(services.write_block(base, bytes, popcorn::initiator::dma).has_value());
+    CHECK(f.target->mem().read(base, 4).value() == 0);
+    CHECK(f.target->mem().read(base + 4, 4).value() == 0);
+  }
+  SUBCASE("extent")
+  {
+    f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x1000});
+    CHECK(services.write(base + 0x1000, 4, 5, dma_attrs).has_value());
+    CHECK(services.write(base, 4, 5, dma_attrs).error() == bus_error::unmapped);
+    CHECK(
+        services.write_block(base + 0x1ffc, bytes, popcorn::initiator::dma).error().at
+        == base + 0x2000);
+  }
+}
+
+TEST_CASE("popcorn retires translated code when the unfiltered debugger rewrites a closed window")
+{
+  rig f{{exec_window()}};
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 1);
+  f.window().set_state({});
+  f.put(base, {0x02, 0x20, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 2);
 }

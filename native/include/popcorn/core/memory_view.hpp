@@ -46,8 +46,11 @@ concept guest_scalar =
  * there. No illegal access event is raised. Block accesses are split into the accesses of
  * `machine_services::read_block`, each attributed on its own. On a machine without TrustZone
  * the access keeps the requested security state and the bus firewall a model installs decides
- * it as above. With no firewall installed a filtered view reads and writes as the unfiltered
- * one.
+ * it as above. A filtered view sees a window as the CPU does: a closed window, or an address
+ * outside its open extent, fails as unmapped, a floating window reads zero and drops stores, and
+ * a window with loads or stores off refuses them. The unfiltered view reads and writes the
+ * stored bytes of a window in every state. With no firewall installed and no window a filtered
+ * view reads and writes as the unfiltered one.
  *
  * Valid while its machine lives. Every function throws machine_running while a slice runs,
  * except from a handler of that slice: handlers run while the core is paused at an instruction

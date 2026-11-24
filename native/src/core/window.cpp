@@ -179,6 +179,8 @@ auto machine::run_state::declare_window(window_request const& request) -> device
       .derived = request.derived,
       .retain  = request.retain,
   };
+  region->read_gated         = true;
+  region->write_gated        = true;
   region->buffer->executable = request.executable;
   region->buffer->mappings.push_back(
       {.start    = request.start,
@@ -321,7 +323,11 @@ void machine::run_state::apply_window(window_block& block)
   }
   catch(...)
   {
-    gate.state = gate.applied_state;
+    gate.state                = gate.applied_state;
+    auto const restored       = target_of(block.request, gate.state);
+    auto const whole          = restored.size == block.request.size and restored.first == 0;
+    block.region->read_gated  = not(whole and (restored.bits & UC_PROT_READ) != 0);
+    block.region->write_gated = not(whole and (restored.bits & UC_PROT_WRITE) != 0);
     ++memory_generation;
     gate.pending.reset();
     if(changed)
@@ -354,7 +360,10 @@ void machine::run_state::request_window_state(window_block& block, window_state 
                              or after.size != before.size
                              or ((before.bits & UC_PROT_EXEC) != 0
                                  and (after.bits & UC_PROT_EXEC) == 0));
-  gate.state = next;
+  gate.state                = next;
+  auto const whole          = after.size == block.request.size and after.first == 0;
+  block.region->read_gated  = not(whole and (after.bits & UC_PROT_READ) != 0);
+  block.region->write_gated = not(whole and (after.bits & UC_PROT_WRITE) != 0);
   ++memory_generation;
   auto const inside =
       in_engine

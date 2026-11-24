@@ -27,11 +27,68 @@ enum class store_route : std::uint8_t
   store,
   route,
   refuse,
+  unmapped,
+  drop,
 };
 
-[[gnu::cold, gnu::noinline]] auto window_route(window_gate const& gate) noexcept -> store_route
+enum class load_view : std::uint8_t
 {
-  if(gate.state.mode != window_mode::open or not gate.state.write)
+  pass,
+  unmapped,
+  zero,
+};
+
+constexpr auto unfiltered_debugger(bus_attrs attrs) noexcept -> bool
+{
+  return attrs.by == initiator::debugger and not attrs.filtered;
+}
+
+template <typename Region>
+auto window_reaches(Region const& region, address addr, std::uint8_t size) noexcept -> bool
+{
+  auto const& state  = region.gate->state;
+  auto const  offset = std::uint64_t{addr} - region.desc->start;
+  auto const limit = state.size == ~std::uint32_t{} ? std::uint64_t{region.desc->size} - state.first
+                                                    : std::uint64_t{state.size};
+  return offset >= state.first and offset + size <= std::uint64_t{state.first} + limit;
+}
+
+template <typename Region>
+[[gnu::cold, gnu::noinline]] auto
+    window_load_view(Region const& region, address addr, std::uint8_t size) noexcept -> load_view
+{
+  auto const& state = region.gate->state;
+  switch(state.mode)
+  {
+    case window_mode::closed:
+      return load_view::unmapped;
+    case window_mode::floating:
+      return load_view::zero;
+    case window_mode::open:
+      break;
+  }
+  return state.read and window_reaches(region, addr, size) ? load_view::pass : load_view::unmapped;
+}
+
+template <typename Region>
+[[gnu::cold, gnu::noinline]] auto
+    window_route(Region const& region, address addr, std::uint8_t size) noexcept -> store_route
+{
+  auto const& gate = *region.gate;
+  switch(gate.state.mode)
+  {
+    case window_mode::closed:
+      return store_route::unmapped;
+    case window_mode::floating:
+      return store_route::drop;
+    case window_mode::open:
+      break;
+  }
+  if(not window_reaches(region, addr, size))
+  {
+    return store_route::unmapped;
+  }
+  if(not gate.state.write)
   {
     return store_route::refuse;
   }
@@ -48,24 +105,37 @@ enum class store_route : std::uint8_t
 }
 
 template <typename Region>
-[[gnu::cold, gnu::noinline]] auto store_elsewhere(Region const& region) noexcept -> store_route
+[[gnu::cold, gnu::noinline]] auto
+    store_elsewhere(Region const& region, address addr, std::uint8_t size) noexcept -> store_route
 {
   if(region.gate)
   {
-    return window_route(*region.gate);
+    return window_route(region, addr, size);
   }
   return store_route::route;
 }
 
 template <typename Region>
-auto store_for(Region const& region, initiator by) noexcept -> store_route
+auto store_for(Region const& region, bus_attrs attrs, address addr, std::uint8_t size) noexcept
+    -> store_route
 {
-  if(by == initiator::debugger
+  if((attrs.by == initiator::debugger and (not attrs.filtered or not region.gate))
      or (region.desc->acc.write and region.desc->kind != region_kind::rom))
   {
     return store_route::store;
   }
-  return store_elsewhere(region);
+  return store_elsewhere(region, addr, size);
+}
+
+template <typename Region>
+auto load_view_of(Region const& region, address addr, std::uint8_t size, bus_attrs attrs) noexcept
+    -> load_view
+{
+  if(not region.read_gated or unfiltered_debugger(attrs)) [[likely]]
+  {
+    return load_view::pass;
+  }
+  return window_load_view(region, addr, size);
 }
 }
 
@@ -157,6 +227,17 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
     grant = {};
     return read_outside_memory(*run_, engine_.get(), addr, size, attrs);
   }
+  switch(load_view_of(*region, addr, size, attrs))
+  {
+    case load_view::pass:
+      break;
+    case load_view::unmapped:
+      grant = {};
+      return std::unexpected(bus_error::unmapped);
+    case load_view::zero:
+      grant = {};
+      return 0u;
+  }
   if(not run_->granted(grant, addr, size))
   {
     switch(run_->check_memory(addr, size, attrs, arch::memory_op::read))
@@ -182,6 +263,15 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
   auto const by = attrs.by;
   if(auto const* const region = mapped_region::find(memory_, addr, size))
   {
+    switch(load_view_of(*region, addr, size, attrs))
+    {
+      case load_view::pass:
+        break;
+      case load_view::unmapped:
+        return std::unexpected(bus_error::unmapped);
+      case load_view::zero:
+        return 0u;
+    }
     switch(run_->check_memory(addr, size, attrs, arch::memory_op::read))
     {
       case periph::bus_verdict::allow:
@@ -204,11 +294,23 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
     std::uint32_t        value,
     bus_attrs            attrs) -> std::expected<void, bus_error>
 {
-  if(auto const route = store_for(region, attrs.by); route != store_route::store)
+  if(auto const route = store_for(region, attrs, addr, size); route != store_route::store)
   {
-    if(route == store_route::route and region.controller != nullptr)
+    switch(route)
     {
-      return run_->dispatch_controller_write(region, addr, size, value, attrs);
+      case store_route::route:
+        if(region.controller != nullptr)
+        {
+          return run_->dispatch_controller_write(region, addr, size, value, attrs);
+        }
+        break;
+      case store_route::unmapped:
+        return std::unexpected(bus_error::unmapped);
+      case store_route::drop:
+        return {};
+      case store_route::store:
+      case store_route::refuse:
+        break;
     }
     return std::unexpected(bus_error::denied);
   }
@@ -288,7 +390,7 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
           or not run_->controller_block_hit(region->buffer.get(), first, first + bytes - 1);
     };
     if(region != nullptr
-       and ((by == initiator::debugger and not attrs.filtered) or (run_->watches.empty() and not run_->filters_host(attrs) and misses())))
+       and (unfiltered_debugger(attrs) or (not region->read_gated and run_->watches.empty() and not run_->filters_host(attrs) and misses())))
     {
       auto const run = std::min(out.size() - done, region->remaining(at));
       std::memcpy(out.data() + done, region->host(at), run);
@@ -323,10 +425,12 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
     {
       return std::unexpected(block_error{.error = bus_error::denied, .at = at});
     }
+    auto const gated = region != nullptr and region->write_gated and not unfiltered_debugger(attrs);
     if(region != nullptr
-       and ((by == initiator::debugger and not attrs.filtered) or (run_->watches.empty() and not run_->filters_host(attrs))))
+       and not gated
+       and (unfiltered_debugger(attrs) or (run_->watches.empty() and not run_->filters_host(attrs))))
     {
-      auto const route = store_for(*region, by);
+      auto const route = store_for(*region, attrs, at, 1);
       if(route == store_route::store)
       {
         auto const run = std::min(in.size() - done, region->remaining(at));
@@ -340,7 +444,10 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
         return std::unexpected(block_error{.error = bus_error::denied, .at = at});
       }
     }
-    if(region != nullptr and run_->watches.empty() and store_for(*region, by) == store_route::store)
+    if(region != nullptr
+       and not gated
+       and run_->watches.empty()
+       and store_for(*region, attrs, at, 1) == store_route::store)
     {
       auto const  end   = done + std::min(in.size() - done, region->remaining(at));
       auto        first = at;

@@ -620,11 +620,13 @@ public:
    */
   auto call(arch::call_frame const& frame, icount budget) -> call_result;
 
-  /** @brief Guest memory view, valid while the machine lives. */
+  /** @brief Guest memory view, valid while the machine lives. It reads and writes the stored bytes
+   * of a window in every state. */
   [[nodiscard]] auto mem() noexcept -> memory_view;
 
   /**
-   * @brief Guest memory view filtered as DAP accesses of one security state, see memory_view.
+   * @brief Guest memory view filtered as DAP accesses of one security state, see memory_view. It
+   *        sees a window's state as the CPU does.
    * @param secure Whether the view requests Secure accesses.
    * @return The view, valid while the machine lives.
    */

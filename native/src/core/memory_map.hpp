@@ -175,6 +175,12 @@ struct machine::mapped_region
   periph::model* controller{};
   /** @brief The window state of a region a model declared, empty for a description region. */
   std::optional<window_gate> gate{};
+  /** @brief Whether CPU, DMA and filtered debugger loads must ask the window state: set for a
+   * window unless it is open for loads over its whole extent. */
+  bool read_gated{};
+  /** @brief Whether CPU, DMA and filtered debugger stores must ask the window state: set for a
+   * window unless it is open, `direct` and writable over its whole extent. */
+  bool write_gated{};
   /** @brief Index over every region of the machine, set by build() on the first region only,
    * which find() reads. */
   std::shared_ptr<region_index const> index{};
