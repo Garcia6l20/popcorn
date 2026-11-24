@@ -568,11 +568,14 @@ void machine::run_state::on_sink_access(
 {
   auto& run = *static_cast<run_state*>(user);
   run.guarded([&] {
-    auto const at    = static_cast<address>(addr);
-    auto const bytes = static_cast<std::uint8_t>(size);
-    auto const write = type == UC_MEM_WRITE;
-    auto       seen  = static_cast<std::uint32_t>(value);
-    if(auto const* const region = mapped_region::find(run.owner.memory_, at, bytes))
+    auto const        at     = static_cast<address>(addr);
+    auto const        bytes  = static_cast<std::uint8_t>(size);
+    auto const        write  = type == UC_MEM_WRITE;
+    auto              seen   = static_cast<std::uint32_t>(value);
+    auto const* const region = write and run.window_blocks.empty()
+                                 ? nullptr
+                                 : mapped_region::find(run.owner.memory_, at, bytes);
+    if(region != nullptr)
     {
       if(write)
       {

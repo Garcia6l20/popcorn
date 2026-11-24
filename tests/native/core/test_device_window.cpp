@@ -1732,3 +1732,25 @@ TEST_CASE(
     CHECK(values == std::vector<std::uint64_t>{0x11, 0x22});
   }
 }
+
+TEST_CASE("popcorn decides whether a store completes by the state the engine serves")
+{
+  rig  f{{request("W0")}};
+  auto region = [&] { return core::machine_internals::run(*f.target).window_blocks[0]->region; };
+  auto runs   = [&] { return region()->guest_store_runs(base + 0x40, 4); };
+  f.window().set_state({.mode = core::window_mode::floating});
+  CHECK(runs());
+  f.window().set_state({});
+  CHECK_FALSE(runs());
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(runs());
+  f.gate().state = {.mode = core::window_mode::open, .write = false};
+  CHECK_FALSE(runs());
+  f.gate().applied_state = {.mode = core::window_mode::open};
+  f.gate().pending       = f.gate().state;
+  CHECK(runs());
+  f.gate().applied_state = {.mode = core::window_mode::open, .write = false};
+  f.gate().state         = {.mode = core::window_mode::open};
+  CHECK_FALSE(runs());
+  f.gate().pending.reset();
+}

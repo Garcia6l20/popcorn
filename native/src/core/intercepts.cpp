@@ -591,7 +591,9 @@ void machine::run_state::on_watch_access(
     }
     auto const        write  = type == UC_MEM_WRITE;
     auto              seen   = static_cast<std::uint32_t>(value);
-    auto const* const region = mapped_region::find(run.owner.memory_, at, bytes);
+    auto const* const region = write and run.window_blocks.empty()
+                                 ? nullptr
+                                 : mapped_region::find(run.owner.memory_, at, bytes);
     if(write)
     {
       if(region != nullptr and not region->guest_store_runs(at, bytes))
