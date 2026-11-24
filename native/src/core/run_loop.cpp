@@ -252,6 +252,18 @@ void machine::run_state::reset_notified(reset_kind kind)
   {
     end_loop_run(loop_ender::rebase);
   }
+  std::exception_ptr failure;
+  if(window_pending)
+  {
+    try
+    {
+      apply_pending_windows();
+    }
+    catch(...)
+    {
+      failure = std::current_exception();
+    }
+  }
   ++memory_generation;
   retired       = {};
   reset_pending = std::nullopt;
@@ -305,7 +317,6 @@ void machine::run_state::reset_notified(reset_kind kind)
       slot->clock_gated   = false;
     }
   }
-  std::exception_ptr failure;
   for(auto const& slot : owner.peripherals_)
   {
     if(slot and slot->model)
@@ -368,6 +379,15 @@ void machine::run_state::zero_ram()
 {
   for(auto const& region : owner.memory_)
   {
+    if(region->gate)
+    {
+      if(not region->gate->derived and not region->gate->retain)
+      {
+        region->clear_to_fill();
+        region->host_wrote(*this, region->desc->start, region->desc->size);
+      }
+      continue;
+    }
     if(region->owned or region->desc->kind != region_kind::ram or region->desc->physical)
     {
       continue;

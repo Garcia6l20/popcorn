@@ -1,6 +1,7 @@
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/host.hpp>
 #include <popcorn/core/machine.hpp>
+#include <popcorn/core/snapshot.hpp>
 #include <popcorn/core/window.hpp>
 #include <popcorn/image/image.hpp>
 #include <popcorn/periph/model.hpp>
@@ -12,13 +13,20 @@
 
 #include <doctest/doctest.h>
 
+#include <unistd.h>
+
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -3007,4 +3015,425 @@ TEST_CASE("popcorn closes, reopens and defers a data-view window with a view as 
       CHECK(services.read(base, 4, dma_attrs).value() == 0);
     }
   }
+}
+
+namespace
+{
+auto resident_bytes() -> std::uint64_t
+{
+  std::ifstream statm{"/proc/self/statm"};
+  std::uint64_t size  = 0;
+  std::uint64_t pages = 0;
+  statm >> size >> pages;
+  return pages * static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
+}
+
+auto engine_page(core::machine& target) -> std::uint32_t
+{
+  return core::machine_internals::run(target).window_blocks.front()->page;
+}
+
+auto image_of(core::snapshot const& saved, std::string_view name) -> core::memory_image const*
+{
+  auto const& memory = saved.data().memory;
+  auto const  found  = std::ranges::find(memory, name, &core::memory_image::region);
+  return found == memory.end() ? nullptr : &*found;
+}
+
+auto read_back(core::snapshot const& saved) -> core::snapshot
+{
+  return core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))};
+}
+
+auto restore_key(core::machine& target, core::snapshot const& saved) -> std::string
+{
+  try
+  {
+    target.restore(saved);
+  }
+  catch(popcorn::config_error const& error)
+  {
+    return error.key();
+  }
+  return {};
+}
+
+constexpr std::uint32_t big = 0x400'0000;
+}
+
+TEST_CASE("popcorn saves a storage window as the pages that differ from its fill, coalesced")
+{
+  rig        f{{request("W0", base, big)}};
+  auto const page            = engine_page(*f.target);
+  auto       bytes           = f.window().bytes();
+  bytes[page + 3]            = std::byte{0x11};
+  bytes[5 * page]            = std::byte{0x22};
+  bytes[6 * page + page - 1] = std::byte{0x33};
+  bytes[big - 1]             = std::byte{0x44};
+  auto const        saved    = f.target->snapshot();
+  auto const* const image    = image_of(saved, "W0");
+  REQUIRE(image != nullptr);
+  CHECK(image->sparse);
+  CHECK(image->start == base);
+  CHECK(image->size == big);
+  CHECK(image->bytes.empty());
+  REQUIRE(image->pieces.size() == 3);
+  CHECK(image->pieces[0].offset == page);
+  CHECK(image->pieces[0].bytes.size() == page);
+  CHECK(image->pieces[0].bytes[3] == std::byte{0x11});
+  CHECK(image->pieces[1].offset == 5 * page);
+  CHECK(image->pieces[1].bytes.size() == 2 * page);
+  CHECK(image->pieces[1].bytes[2 * page - 1] == std::byte{0x33});
+  CHECK(image->pieces[2].offset == big - page);
+  CHECK(image->pieces[2].bytes.back() == std::byte{0x44});
+  CHECK(core::encode_snapshot(saved.data()) == core::encode_snapshot(f.target->snapshot().data()));
+  for(auto const& region : saved.data().memory)
+  {
+    if(&region != image)
+    {
+      CHECK_FALSE(region.sparse);
+      CHECK(region.size == region.bytes.size());
+    }
+  }
+}
+
+TEST_CASE("popcorn restores a storage window from its pages and leaves untouched pages lazy")
+{
+  rig        f{{request("W0", base, big)}};
+  auto const page  = engine_page(*f.target);
+  auto       bytes = f.window().bytes();
+  bytes[page]      = std::byte{0x11};
+  bytes[5 * page]  = std::byte{0x22};
+  bytes[big - 1]   = std::byte{0x44};
+  std::vector<std::byte> const expected(bytes.begin(), bytes.end());
+  auto const                   saved = f.target->snapshot();
+
+  auto const before = resident_bytes();
+  std::ranges::fill_n(bytes.begin(), std::size_t{16} << 20, std::byte{0x5a});
+  CHECK(resident_bytes() - before >= std::uint64_t{8} << 20);
+  f.target->restore(saved);
+  CHECK(std::ranges::equal(bytes, expected));
+  auto const after = resident_bytes();
+  MESSAGE("resident before ", before, ", after restore ", after);
+  CHECK(after < before + (std::uint64_t{8} << 20));
+
+  rig fresh{{request("W0", base, big)}};
+  fresh.target->restore(read_back(saved));
+  CHECK(std::ranges::equal(fresh.window().bytes(), expected));
+}
+
+TEST_CASE("popcorn saves no page of an untouched 0xFF window and restores its fill")
+{
+  rig        f{{{.name = "W0", .start = base, .size = 0x1'0000, .fill = std::uint8_t{0xff}}}};
+  auto const page  = engine_page(*f.target);
+  auto       bytes = f.window().bytes();
+  auto const clean = f.target->snapshot();
+  REQUIRE(image_of(clean, "W0") != nullptr);
+  CHECK(image_of(clean, "W0")->pieces.empty());
+  bytes[2 * page] = std::byte{0};
+  auto const one  = f.target->snapshot();
+  REQUIRE(image_of(one, "W0")->pieces.size() == 1);
+  CHECK(image_of(one, "W0")->pieces[0].offset == 2 * page);
+  std::ranges::fill(bytes, std::byte{0x12});
+  f.target->restore(one);
+  CHECK(bytes[2 * page] == std::byte{0});
+  CHECK(std::ranges::count(bytes, std::byte{0xff}) == bytes.size() - 1);
+  f.target->restore(clean);
+  CHECK(std::ranges::count(bytes, std::byte{0xff}) == bytes.size());
+}
+
+TEST_CASE("popcorn runs the restored code of an executable storage window, not the translated one")
+{
+  rig f{{exec_window()}};
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  auto const saved = f.target->snapshot();
+  f.put(base, {0x02, 0x20, 0x00, 0xbe});
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 2);
+  f.target->restore(saved);
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 1);
+}
+
+TEST_CASE("popcorn saves no derived window and accepts a snapshot with or without one")
+{
+  rig f{
+      {{.name = "D0", .start = base, .size = 0x1'0000, .derived = true},
+       request("S0", base + big)}
+  };
+  f.window(0).bytes()[0] = std::byte{0x5d};
+  auto const saved       = f.target->snapshot();
+  CHECK(image_of(saved, "D0") == nullptr);
+  CHECK(image_of(saved, "S0") != nullptr);
+  f.window(0).bytes()[0] = std::byte{0x7e};
+  f.target->restore(saved);
+  CHECK(f.window(0).bytes()[0] == std::byte{0x7e});
+
+  rig plain{{request("S0", base + big)}};
+  plain.target->restore(read_back(saved));
+  CHECK(read_back(plain.target->snapshot()).data().memory == saved.data().memory);
+  rig derived{
+      {{.name = "D0", .start = base, .size = 0x1'0000, .derived = true},
+       request("S0", base + big)}
+  };
+  derived.target->restore(read_back(plain.target->snapshot()));
+  CHECK(derived.window(0).bytes()[0] == std::byte{0});
+}
+
+TEST_CASE("popcorn refuses a window image of another size, shape or name and changes nothing")
+{
+  rig small{{request("W0", base, 0x1'0000)}};
+  small.window().bytes()[0] = std::byte{0x11};
+  auto const saved          = read_back(small.target->snapshot());
+
+  rig large{{request("W0", base, 0x2'0000)}};
+  large.window().set_state({.mode = core::window_mode::open});
+  large.window().bytes()[0] = std::byte{0x99};
+  CHECK(restore_key(*large.target, saved) == "memory.W0");
+  CHECK(large.window().bytes()[0] == std::byte{0x99});
+  CHECK(large.window().state().mode == core::window_mode::open);
+
+  rig  same{{request("W0", base, 0x1'0000)}};
+  auto page = engine_page(*same.target);
+  auto with = [&](auto&& change) {
+    auto data = saved.data();
+    auto it   = std::ranges::find(data.memory, std::string_view{"W0"}, &core::memory_image::region);
+    REQUIRE(it != data.memory.end());
+    change(*it);
+    return restore_key(*same.target, core::snapshot{std::move(data)});
+  };
+  CHECK(with([](core::memory_image&) {}).empty());
+  CHECK(with([&](core::memory_image& image) { image.pieces[0].offset = 0x1'0000; }) == "memory.W0");
+  CHECK(with([&](core::memory_image& image) { image.pieces[0].offset = 4; }) == "memory.W0");
+  CHECK(
+      with([&](core::memory_image& image) { image.pieces.push_back(image.pieces[0]); })
+      == "memory.W0");
+  CHECK(
+      with([&](core::memory_image& image) { image.pieces[0].bytes.resize(page + 1); })
+      == "memory.W0");
+  CHECK(with([](core::memory_image& image) { image.sparse = false; }) == "memory.W0");
+  CHECK(with([](core::memory_image& image) { image.bytes.resize(4); }) == "memory.W0");
+  CHECK(with([](core::memory_image& image) { image.region = "W9"; }) == "memory.W0");
+  auto extra = saved.data();
+  extra.memory.push_back(*image_of(saved, "W0"));
+  extra.memory.back().region = "W9";
+  CHECK(restore_key(*same.target, core::snapshot{std::move(extra)}) == "memory.W9");
+
+  rig none{{}};
+  CHECK(restore_key(*none.target, saved) == "memory.W0");
+  CHECK(restore_key(*same.target, read_back(none.target->snapshot())) == "memory.W0");
+}
+
+TEST_CASE("popcorn closes every window and drops every load view at a restore, for the owner")
+{
+  rig f{
+      {view_window(), request("S0", base + big)}
+  };
+  f.window(0).set_state(open_exec());
+  f.window(0).set_load_view(0, 0x10, core::load_view::zero);
+  f.window(1).set_state({.mode = core::window_mode::floating});
+  f.window(0).bytes()[0] = std::byte{0x42};
+  auto const saved       = f.target->snapshot();
+  auto&      run         = core::machine_internals::run(*f.target);
+  f.target->restore(saved);
+  CHECK(f.gater->restores == 1);
+  for(std::size_t index : {0u, 1u})
+  {
+    CAPTURE(index);
+    CHECK(f.window(index).state().mode == core::window_mode::closed);
+    CHECK(f.gate(index).applied == core::window_mode::closed);
+    CHECK(f.gate(index).applied_bits == 0);
+    CHECK_FALSE(f.gate(index).viewed);
+  }
+  CHECK(run.load_views.empty());
+  auto& services = core::machine_internals::services(*f.target);
+  CHECK(services.read(base, 4, dma_attrs).error() == popcorn::bus_error::unmapped);
+  CHECK(services.read(base + big, 4, dma_attrs).error() == popcorn::bus_error::unmapped);
+
+  f.gater->on_restore = [](window_gater& model) { model.windows[0]->set_state(open_exec()); };
+  f.target->restore(saved);
+  CHECK(f.window(0).state().mode == core::window_mode::open);
+  CHECK(services.read(base, 4, dma_attrs).value() == 0x42);
+
+  auto const reassert = [](window_gater& model) {
+    model.windows[0]->set_state(open_exec());
+    model.windows[0]->set_load_view(0, 0x10, core::load_view::zero);
+  };
+  f.gater->on_restore = reassert;
+  f.target->restore(saved);
+  CHECK(run.load_views.size() == 1);
+  CHECK(services.read(base, 4, dma_attrs).value() == 0);
+  for(bool const owner_views : {false, true})
+  {
+    CAPTURE(owner_views);
+    rig fresh{
+        {view_window(), request("S0", base + big)}
+    };
+    if(owner_views)
+    {
+      fresh.gater->on_restore = reassert;
+    }
+    else
+    {
+      fresh.gater->on_restore = [](window_gater& model) {
+        model.windows[0]->set_state(open_exec());
+      };
+    }
+    fresh.target->restore(read_back(saved));
+    auto& fresh_services = core::machine_internals::services(*fresh.target);
+    CHECK(core::machine_internals::run(*fresh.target).load_views.size() == (owner_views ? 1u : 0u));
+    CHECK(fresh_services.read(base, 4, dma_attrs).value() == (owner_views ? 0u : 0x42u));
+  }
+}
+
+TEST_CASE("popcorn drops a window change waiting for a block boundary at a restore and a reset")
+{
+  for(bool const restore : {true, false})
+  {
+    CAPTURE(restore);
+    rig f{{exec_window()}};
+    f.put(base, {0x08, 0x60, 0x01, 0x20, 0x00, 0xbe});
+    f.window().set_state(open_exec());
+    f.gater->on_data_write = [&](window_gater& model) {
+      model.windows[0]->set_state({});
+      model.context->services.request_stop(popcorn::stop_reason::user, "pending");
+    };
+    f.set("r1", data_reg);
+    f.set("r0", 0);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    auto& run = core::machine_internals::run(*f.target);
+    REQUIRE(f.gate().pending.has_value());
+    REQUIRE(run.window_pending);
+    REQUIRE(f.gate().applied == core::window_mode::open);
+    f.gater->on_data_write = {};
+    if(restore)
+    {
+      auto const saved = f.target->snapshot();
+      f.target->restore(saved);
+      CHECK_FALSE(f.gate().pending.has_value());
+      CHECK_FALSE(run.window_pending);
+      CHECK(f.gate().applied == core::window_mode::closed);
+      f.gater->on_restore = [](window_gater& model) { model.windows[0]->set_state(open_exec()); };
+      f.target->restore(saved);
+      CHECK_FALSE(run.window_pending);
+      CHECK(f.gate().applied == core::window_mode::open);
+      CHECK(f.run_from(base + 2).reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r0") == 1);
+    }
+    else
+    {
+      f.target->reset(popcorn::reset_kind::software);
+      CHECK(f.gate().applied == core::window_mode::closed);
+      CHECK(f.gate().applied_bits == 0);
+    }
+    CHECK_FALSE(f.gate().pending.has_value());
+    CHECK_FALSE(run.window_pending);
+  }
+}
+
+TEST_CASE("popcorn resumes code in a derived window its owner refills and reopens at a restore")
+{
+  constexpr auto loop   = std::array<std::uint16_t, 4>{0x3401, 0x3a01, 0xd1fc, 0xbe00};
+  auto const     refill = [loop](window_gater& model) {
+    auto& window = *model.windows[0];
+    for(auto const [index, half] : std::views::enumerate(loop))
+    {
+      window.bytes()[static_cast<std::size_t>(index) * 2]     = std::byte(half & 0xffu);
+      window.bytes()[static_cast<std::size_t>(index) * 2 + 1] = std::byte(half >> 8);
+    }
+    window.wrote(0, loop.size() * 2);
+    window.set_state(open_exec());
+  };
+  auto const derived = core::window_request{
+      .name = "D0", .start = base, .size = 0x1'0000, .executable = true, .derived = true};
+  rig f{{derived}};
+  refill(*f.gater);
+  f.gater->on_restore = refill;
+  f.set("r2", 100);
+  f.set("r4", 0);
+  f.set("pc", base);
+  auto const partial = f.target->run_slice({.exact_instructions = popcorn::icount{30}});
+  REQUIRE(partial.stopped.has_value());
+  CHECK(partial.stopped->reason == popcorn::stop_reason::budget);
+  CHECK(f.reg("r4") == 10);
+  auto const saved = f.target->snapshot();
+  CHECK(image_of(saved, "D0") == nullptr);
+
+  auto const finish = [](rig& r) {
+    auto const executed = r.target->executed();
+    auto const pc       = r.reg("pc");
+    CHECK(pc >= base);
+    CHECK(pc < base + 8);
+    auto const stop = r.run_to_stop(pc);
+    CHECK(stop.reason == popcorn::stop_reason::user);
+    CHECK(r.reg("r4") == 100);
+    CHECK(r.reg("r2") == 0);
+    auto const ran = r.target->executed().value - executed.value;
+    CHECK(ran >= 3 * 90);
+    CHECK(ran <= 3 * 90 + 1);
+  };
+  std::ranges::fill(f.window().bytes(), std::byte{0});
+  f.window().set_state({});
+  f.target->restore(saved);
+  finish(f);
+
+  rig fresh{{derived}};
+  fresh.gater->on_restore = refill;
+  fresh.target->restore(read_back(saved));
+  finish(fresh);
+
+  rig lazy{{derived}};
+  lazy.target->restore(read_back(saved));
+  CHECK(lazy.window().state().mode == core::window_mode::closed);
+  CHECK(lazy.run_to_stop(lazy.reg("pc")).reason == popcorn::stop_reason::fault);
+}
+
+TEST_CASE("popcorn clears a storage window at a power cycle and keeps retained and derived ones")
+{
+  rig f{
+      {request("S0", base, big),
+       {.name = "R0", .start = base + big, .size = 0x1'0000, .retain = true},
+       {.name = "D0", .start = base + big + 0x10'0000, .size = 0x1'0000, .derived = true},
+       {.name  = "F0",
+        .start = base + big + 0x20'0000,
+        .size  = 0x1'0000,
+        .fill  = std::uint8_t{0xff}}}
+  };
+  auto const before = resident_bytes();
+  std::ranges::fill_n(f.window(0).bytes().begin(), std::size_t{16} << 20, std::byte{0x5a});
+  for(std::size_t index : {1u, 2u, 3u})
+  {
+    f.window(index).bytes()[7] = std::byte{0x5a};
+  }
+  f.target->reset(popcorn::reset_kind::software);
+  for(std::size_t index : {0u, 1u, 2u, 3u})
+  {
+    CHECK(f.window(index).bytes()[7] == std::byte{0x5a});
+  }
+  f.target->power_cycle();
+  CHECK(std::ranges::count(f.window(0).bytes(), std::byte{0}) == big);
+  CHECK(resident_bytes() < before + (std::uint64_t{8} << 20));
+  CHECK(f.window(1).bytes()[7] == std::byte{0x5a});
+  CHECK(f.window(2).bytes()[7] == std::byte{0x5a});
+  CHECK(std::ranges::count(f.window(3).bytes(), std::byte{0xff}) == 0x1'0000);
+}
+
+TEST_CASE("popcorn retires translated code of a storage window a power cycle clears")
+{
+  rig f{{exec_window()}};
+  f.put(base, {0x01, 0x20, 0x00, 0xbe});
+  f.window().set_state(open_exec());
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 1);
+  f.target->power_cycle();
+  CHECK(f.window().state().mode == core::window_mode::open);
+  auto bytes = f.window().bytes();
+  bytes[0]   = std::byte{0x02};
+  bytes[1]   = std::byte{0x20};
+  bytes[3]   = std::byte{0xbe};
+  CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+  CHECK(f.reg("r0") == 2);
 }

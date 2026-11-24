@@ -9,10 +9,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <map>
+#include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -35,6 +39,49 @@ auto named(std::vector<Item> const& items, std::string_view name, auto key) -> I
 {
   auto const found = std::ranges::find(items, name, key);
   return found == items.end() ? nullptr : &*found;
+}
+
+auto window_pieces(std::span<std::byte const> bytes, std::byte fill, std::uint32_t page)
+    -> std::vector<memory_piece>
+{
+  std::vector<std::byte> const blank(page, fill);
+  std::vector<memory_piece>    pieces;
+  for(std::size_t at = 0; at < bytes.size(); at += page)
+  {
+    auto const length = std::min<std::size_t>(page, bytes.size() - at);
+    auto const here   = bytes.subspan(at, length);
+    if(std::memcmp(here.data(), blank.data(), length) == 0)
+    {
+      continue;
+    }
+    if(not pieces.empty() and pieces.back().offset + pieces.back().bytes.size() == at)
+    {
+      pieces.back().bytes.append_range(here);
+      continue;
+    }
+    pieces.push_back({.offset = at, .bytes = here | std::ranges::to<std::vector>()});
+  }
+  return pieces;
+}
+
+auto sparse_fits(memory_image const& image, std::uint64_t size, std::uint32_t page) -> bool
+{
+  std::uint64_t end = 0;
+  for(auto const& piece : image.pieces)
+  {
+    auto const length = std::uint64_t{piece.bytes.size()};
+    if(length == 0
+       or piece.offset < end
+       or piece.offset % page != 0
+       or piece.offset > size
+       or length > size - piece.offset
+       or (length % page != 0 and piece.offset + length != size))
+    {
+      return false;
+    }
+    end = piece.offset + length;
+  }
+  return image.bytes.empty();
 }
 
 auto digests(std::span<popcorn::image::image const> images) -> std::vector<std::string>
@@ -75,16 +122,31 @@ auto machine::snapshot() const -> core::snapshot
       .trustzone          = options_.trustzone,
       .idau               = options_.idau,
   };
+  std::uint32_t page = 0;
+  check(uc_ctl_get_page_size(engine_.get(), &page), "reading the engine page size");
   for(auto const& region : memory_)
   {
-    if(region->desc->physical)
+    if(region->desc->physical or (region->gate and region->gate->derived))
     {
       continue;
     }
     auto const* const first = region->host(region->desc->start);
+    if(region->gate)
+    {
+      data.memory.push_back(
+          {.region = region->desc->name,
+           .start  = region->desc->start,
+           .size   = region->desc->size,
+           .pieces = window_pieces(
+               std::span{first, region->desc->size}, std::byte{region->desc->fill.value_or(0)},
+               page),
+           .sparse = true});
+      continue;
+    }
     data.memory.push_back(
         {.region = region->desc->name,
          .start  = region->desc->start,
+         .size   = region->desc->size,
          .bytes  = std::vector<std::byte>(first, first + region->desc->size)});
   }
   auto const registers = arch_->registers();
@@ -219,8 +281,19 @@ void machine::restore_checked(core::snapshot const& saved, bool apply)
                          options_.trustzone));
   }
 
-  auto const holds = [](memory_image const* image, region_desc const& region) {
-    return image != nullptr and image->start == region.start and image->bytes.size() == region.size;
+  std::uint32_t page = 0;
+  check(uc_ctl_get_page_size(engine_.get(), &page), "reading the engine page size");
+  auto const holds = [&](memory_image const* image, mapped_region const& region) {
+    auto const& desc = *region.desc;
+    if(image == nullptr or image->start != desc.start or image->size != desc.size)
+    {
+      return false;
+    }
+    if(region.gate)
+    {
+      return image->sparse and sparse_fits(*image, desc.size, page);
+    }
+    return not image->sparse and image->pieces.empty() and image->bytes.size() == desc.size;
   };
   auto const lock_words = [](peripheral_slot const& slot) -> std::size_t {
     return slot.layout.has_write_once() ? (slot.layout.words() + 31) / 32 : 0;
@@ -272,12 +345,12 @@ void machine::restore_checked(core::snapshot const& saved, bool apply)
   } plan;
   for(auto const& region : memory_)
   {
-    if(region->desc->physical)
+    if(region->desc->physical or (region->gate and region->gate->derived))
     {
       continue;
     }
     auto const* const image = named(data.memory, region->desc->name, &memory_image::region);
-    if(not holds(image, *region->desc))
+    if(not holds(image, *region))
     {
       refuse(
           std::format("memory.{}", region->desc->name),
@@ -293,7 +366,8 @@ void machine::restore_checked(core::snapshot const& saved, bool apply)
     if(not mapped)
     {
       refuse(
-          std::format("memory.{}", image.region), "a RAM, flash or scratch region of this machine");
+          std::format("memory.{}", image.region),
+          "a RAM, flash or scratch region or a window of this machine");
     }
   }
   if(not own or not saved.has_engine_context())
@@ -359,6 +433,7 @@ void machine::restore_checked(core::snapshot const& saved, bool apply)
   }
   run.invalid = true;
   run.restore_memory(plan.memory);
+  run.close_windows();
   if(plan.registers.empty())
   {
     check(uc_context_restore(engine_.get(), saved.context_->get()), "restoring the CPU context");
@@ -459,6 +534,11 @@ void machine::run_state::restore_memory(
   check(uc_ctl_get_page_size(engine, &page), "reading the engine page size");
   for(auto const& [region, image] : plan)
   {
+    if(image->sparse)
+    {
+      restore_window(*region, *image);
+      continue;
+    }
     auto&       buffer = *region->buffer;
     auto* const live   = region->host(region->desc->start);
     auto const* stored = image->bytes.data();
@@ -492,6 +572,16 @@ void machine::run_state::restore_memory(
       }
     }
     flush(size);
+  }
+}
+
+void machine::run_state::restore_window(mapped_region const& region, memory_image const& image)
+{
+  auto* const live = region.host(region.desc->start);
+  region.clear_to_fill();
+  for(auto const& piece : image.pieces)
+  {
+    std::ranges::copy(piece.bytes, live + piece.offset);
   }
 }
 

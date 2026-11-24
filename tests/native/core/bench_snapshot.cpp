@@ -6,15 +6,23 @@
 
 #include "../support/test_arch.hpp"
 #include "../support/test_model.hpp"
+#include "window_model.hpp"
+
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <format>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <print>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -79,10 +87,79 @@ auto time_us(std::function_ref<void()> body) -> double
   body();
   return std::chrono::duration<double, std::micro>(clock_type::now() - start).count();
 }
+
+auto resident_mb() -> double
+{
+  std::ifstream statm{"/proc/self/statm"};
+  std::uint64_t size  = 0;
+  std::uint64_t pages = 0;
+  statm >> size >> pages;
+  return static_cast<double>(pages * static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE)))
+       / (1 << 20);
 }
 
-auto main() -> int
+constexpr std::uint32_t window_size = 0x400'0000;
+constexpr int           window_reps = 5;
+
+void window_scenario(std::optional<std::uint8_t> fill, std::string_view touch)
 {
+  popcorn::testing::window_declarer* made = nullptr;
+  std::vector<core::window_request>  requests;
+  for(std::uint32_t index = 0; index < 4; ++index)
+  {
+    requests.push_back(
+        {.name  = std::format("W{}", index),
+         .start = 0x6000'0000 + index * window_size,
+         .size  = window_size,
+         .fill  = fill});
+  }
+  core::machine_options made_options;
+  made_options.models.emplace("TESTDEV", popcorn::testing::declaring(std::move(requests), &made));
+  core::machine target{
+      popcorn::load_description(POPCORN_M33_DESC),
+      [](popcorn::core_desc const& unit) -> std::unique_ptr<arch::arch> {
+        return std::make_unique<popcorn::testing::test_arch>(unit);
+      },
+      std::move(made_options)};
+  for(auto* const window : made->windows)
+  {
+    auto const bytes = window->bytes();
+    auto const span  = touch == "full" ? bytes.size() : touch == "1mb" ? std::size_t{1} << 20 : 0;
+    std::ranges::fill_n(bytes.begin(), span, std::byte{0x5a});
+  }
+  auto const          before = resident_mb();
+  std::vector<double> saves;
+  std::vector<double> restores;
+  double              grown = 0;
+  for(int round = 0; round < window_reps; ++round)
+  {
+    std::optional<core::snapshot> taken;
+    saves.push_back(time_us([&] { taken.emplace(target.snapshot()); }));
+    grown = std::max(grown, resident_mb() - before);
+    restores.push_back(time_us([&] { target.restore(*taken); }));
+  }
+  std::ranges::sort(saves);
+  std::ranges::sort(restores);
+  std::println(
+      "windows fill {:#04x} {:<9} save median {:9.1f} us  restore median {:9.1f} us  resident "
+      "+{:.2f} MB",
+      fill.value_or(0), touch, saves[saves.size() / 2], restores[restores.size() / 2], grown);
+}
+}
+
+auto main(int argc, char** argv) -> int
+{
+  if(argc > 1 and std::string_view{argv[1]} == "--windows")
+  {
+    for(auto const fill : {std::optional<std::uint8_t>{}, std::optional<std::uint8_t>{0xff}})
+    {
+      for(auto const touch : {"untouched", "1mb", "full"})
+      {
+        window_scenario(fill, touch);
+      }
+    }
+    return 0;
+  }
   core::machine target{
       popcorn::load_description(POPCORN_M33_DESC),
       [](popcorn::core_desc const& unit) -> std::unique_ptr<arch::arch> {

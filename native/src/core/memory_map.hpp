@@ -365,6 +365,13 @@ struct machine::mapped_region
    * @throws emulation_error when the engine refuses an immediate removal.
    */
   void host_wrote(run_state& run, address addr, std::size_t size) const pre(contains(addr, size));
+
+  /**
+   * @brief Sets every byte of a window to its fill. A lazy buffer returns its pages to the
+   *        kernel, so they cost no resident memory again. Translated code is left to the caller.
+   * @throws emulation_error when the kernel refuses to take the pages back.
+   */
+  void clear_to_fill() const pre(gate.has_value());
 };
 
 /**

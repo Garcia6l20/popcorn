@@ -62,9 +62,11 @@ struct window_request
   window_store store{window_store::direct};
   /** @brief Whether the guest may execute code from the window. */
   bool executable{};
-  /** @brief Whether the owner refills the bytes, so a snapshot skips them. */
+  /** @brief Whether the owner refills the bytes, so a snapshot skips them and a restore and a
+   * power cycle leave them as they are. */
   bool derived{};
-  /** @brief Whether the bytes survive a power cycle. Not with `derived`. */
+  /** @brief Whether the bytes survive a power cycle, which sets every other window to its fill.
+   * Not with `derived`. */
   bool retain{};
   /** @brief Whether the window is in the Secure address space. */
   bool secure{};
@@ -114,7 +116,10 @@ struct window_info
 
 /**
  * @brief A guest range backed by host memory, owned by the machine and declared by one model while
- *        the machine builds its models. It lives as long as the machine.
+ *        the machine builds its models. It lives as long as the machine. A snapshot holds the
+ *        bytes of a window not declared `derived`, never its state or load views: a restore
+ *        closes every window and sets every view to `normal` before the owner's
+ *        `periph::model::load`, which reopens it and, for a `derived` window, refills it.
  */
 class POPCORN_API device_window
 {

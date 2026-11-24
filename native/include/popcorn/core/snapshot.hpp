@@ -17,7 +17,7 @@
 namespace popcorn::core
 {
 /** @brief Version of the snapshot_data layout, stamped by the machine and checked on restore. */
-inline constexpr std::uint32_t snapshot_format_version = 31;
+inline constexpr std::uint32_t snapshot_format_version = 32;
 
 /** @brief Opaque state saved by one owner: the arch module or one peripheral model. */
 struct snapshot_part
@@ -31,18 +31,40 @@ struct snapshot_part
   friend auto operator==(snapshot_part const&, snapshot_part const&) -> bool = default;
 };
 
+/** @brief A run of engine pages of a window whose bytes differ from the window's fill. */
+struct memory_piece
+{
+  /** @brief Window offset of the first byte, a multiple of the engine page size. */
+  std::uint64_t offset{};
+  /** @brief The bytes, whole engine pages up to the window's end. */
+  std::vector<std::byte> bytes{};
+
+  /** @brief Member-wise equality. */
+  friend auto operator==(memory_piece const&, memory_piece const&) -> bool = default;
+};
+
 /**
  * @brief Content of one mapped memory region, the popcorn-owned host buffer mapped in the engine.
- *        Flash is included with RAM: a flash controller model programs it.
+ *        Flash is included with RAM: a flash controller model programs it. A region of the
+ *        description or the scratch region is saved whole in @ref bytes. A window is saved
+ *        sparse: only the engine pages that differ from its fill, in @ref pieces.
  */
 struct memory_image
 {
-  /** @brief Region name, as the description spells it. */
+  /** @brief Region or window name. */
   std::string region{};
   /** @brief First guest address. */
   address start{};
-  /** @brief Region bytes, the whole region. */
+  /** @brief Bytes of the region or window. */
+  std::uint64_t size{};
+  /** @brief Region bytes, the whole region, empty for a sparse image. */
   std::vector<std::byte> bytes{};
+  /** @brief Runs of pages that differ from the fill, in offset order, no two adjacent, empty
+   * unless @ref sparse. */
+  std::vector<memory_piece> pieces{};
+  /** @brief Whether the image is a window's: every byte outside @ref pieces holds the window's
+   * fill. */
+  bool sparse{};
 
   /** @brief Member-wise equality. */
   friend auto operator==(memory_image const&, memory_image const&) -> bool = default;
@@ -175,7 +197,8 @@ struct snapshot_data
    * TrustZone. A restore into a machine with other ranges is refused. */
   std::vector<idau_region> idau{};
   /** @brief Every mapped RAM and flash region, in description order, then the scratch region of
-   * `machine_options::scratch`. MMIO is not memory. */
+   * `machine_options::scratch`, then every window not declared `derived`, in declaration order.
+   * MMIO is not memory. */
   std::vector<memory_image> memory{};
   /** @brief Every register of `arch::arch::registers()`, in its order. */
   std::vector<register_value> registers{};

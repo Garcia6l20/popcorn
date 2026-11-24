@@ -543,4 +543,14 @@ void machine::mapped_region::host_wrote(run_state& run, address addr, std::size_
   auto const first = offset + (addr - desc->start);
   run.code_changed(*buffer, first, first + size);
 }
+
+void machine::mapped_region::clear_to_fill() const
+{
+  if(buffer->bytes.get_deleter().mapped)
+  {
+    release(buffer->bytes, offset, desc->size);
+    return;
+  }
+  std::ranges::fill_n(host(desc->start), desc->size, std::byte{desc->fill.value_or(0)});
+}
 }

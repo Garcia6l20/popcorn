@@ -583,6 +583,41 @@ void machine::run_state::apply_pending_windows()
   }
 }
 
+void machine::run_state::close_windows()
+{
+  window_pending    = false;
+  auto const viewed = not load_views.empty();
+  load_views.clear();
+  std::exception_ptr first;
+  for(auto const& block : window_blocks)
+  {
+    auto& gate = *block->region->gate;
+    gate.pending.reset();
+    gate.viewed = false;
+    gate.state  = window_state{};
+    block->region->refresh_gates();
+    try
+    {
+      apply_window(*block);
+    }
+    catch(...)
+    {
+      if(not first)
+      {
+        first = std::current_exception();
+      }
+    }
+  }
+  if(viewed)
+  {
+    check(uc_ctl_flush_tlb(engine), "flushing the TLB for the dropped load views");
+  }
+  if(first)
+  {
+    std::rethrow_exception(first);
+  }
+}
+
 auto machine::do_declare_window(window_request const& request) -> device_window&
 {
   return run_->declare_window(request);

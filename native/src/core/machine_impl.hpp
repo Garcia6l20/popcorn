@@ -1916,6 +1916,14 @@ struct machine::run_state
   /** @brief Applies the window changes that waited for a block boundary. Outside the engine. */
   void apply_pending_windows();
 
+  /**
+   * @brief Closes every window and drops every load view, a change waiting for a block boundary
+   *        included, as a restore leaves them for the owners' `load()`. Outside the engine. Goes
+   *        on past a window the engine refuses.
+   * @throws emulation_error the first refusal of the engine.
+   */
+  void close_windows();
+
   /** @brief A range of a window whose data loads a view other than `normal` answers. */
   struct load_view_span
   {
@@ -2211,10 +2219,21 @@ struct machine::run_state
   /**
    * @brief Copies each saved region into its host buffer. Buffers mapped executable anywhere are
    *        compared page by page, only changed pages are copied, and the translated code over
-   *        each run of changed pages is removed at every mapping of the buffer, W5g.
+   *        each run of changed pages is removed at every mapping of the buffer, W5g. A sparse
+   *        image goes through restore_window().
    * @throws emulation_error when the engine refuses a removal.
    */
   void restore_memory(std::span<std::pair<mapped_region const*, memory_image const*> const> plan);
+
+  /**
+   * @brief Sets a window to its fill, then writes the pieces of @p image. Its translated code is
+   *        left to close_windows(), which a restore runs next: closing a window mapped
+   *        executable drops the code over its whole extent.
+   * @param region The window.
+   * @param image Sparse image of the window, checked against it.
+   * @throws emulation_error when the kernel refuses to take the pages back.
+   */
+  void restore_window(mapped_region const& region, memory_image const& image);
 
   /** @brief Restores intercept and return hook counters, matched by address in add order.
    * Hooks without a saved state start over. */
@@ -2543,8 +2562,9 @@ struct machine::run_state
   [[nodiscard]] auto power_cut_models() noexcept -> std::exception_ptr;
 
   /**
-   * @brief Zeroes every RAM region without `physical`, its aliases with it, and drops the
-   *        translated code over it. The scratch region is kept.
+   * @brief Zeroes every RAM region without `physical`, its aliases with it, sets every window
+   *        declared neither `derived` nor `retain` to its fill, and drops the translated code
+   *        over them. The scratch region is kept.
    * @throws emulation_error when the engine refuses the removal of translated code.
    */
   void zero_ram();

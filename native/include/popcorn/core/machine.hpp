@@ -473,7 +473,8 @@ public:
    *        `reset` at the reset vector, see machine_options::vector_table, then per peripheral in
    *        description order its register storage to reset values and the model's `reset`, then
    *        `trace_ring::rebase` at instruction 0. The arch resets first so that a line a model
-   *        raises in its own reset reaches it. Memory is not touched. Also what a firmware reset
+   *        raises in its own reset reaches it. Memory is not touched. A window change waiting for
+   *        a block boundary is applied before the queue is cleared. Also what a firmware reset
    *        request leads to under reset_request_policy::reset_and_continue: the request takes
    *        effect at the next block boundary, the reset runs there, the trace rebases at 0, and
    *        the slice continues.
@@ -488,15 +489,17 @@ public:
    * @brief Cuts the supply and powers the machine again: every periph::reset_listener's
    *        `before_reset(reset_kind::power_on)` first, where a throw refuses the cycle before
    *        any change, then every model's `power_cut()` in description order, at the time of
-   *        the cut, then every RAM region without `physical` zeroed with its translated code
-   *        dropped, then reset(reset_kind::power_on) without a second `before_reset`. Flash,
-   *        OTP and every other rom region keep their bytes, the scratch region of
-   *        machine_options::scratch too. Hooks, probes, watches and host bridges stay, as across
-   *        a reset. A cut cannot be refused once a `power_cut()` began: when one throws, every
-   *        later model's still runs, RAM is zeroed, the reset runs, then the first exception is
-   *        rethrown. An exception from the zeroing or from a model's reset is kept the same way:
-   *        the reset still runs after a zeroing failure, and the first exception of the whole
-   *        cycle is the one rethrown.
+   *        the cut, then every RAM region without `physical` zeroed and every window declared
+   *        neither `derived` nor `retain` set to its fill, with their translated code dropped,
+   *        then reset(reset_kind::power_on) without a second `before_reset`. Flash, OTP and
+   *        every other rom region keep their bytes, the scratch region of
+   *        machine_options::scratch, `retain` windows and `derived` windows, which their owner
+   *        refills, too. Hooks, probes, watches and host bridges stay, as across a reset. A cut
+   *        cannot be refused once a `power_cut()` began: when one throws, every later model's
+   *        still runs, RAM is zeroed, the reset runs, then the first exception is rethrown. An
+   *        exception from the zeroing or from a model's reset is kept the same way: the reset
+   *        still runs after a zeroing failure, and the first exception of the whole cycle is the
+   *        one rethrown.
    * @throws machine_running while a slice runs, handlers included.
    * @throws machine_busy while a call begun by begin_call() is in progress.
    * @throws Any exception a `before_reset` threw, with nothing cut, zeroed or reset.
@@ -636,7 +639,8 @@ public:
   [[nodiscard]] auto regs() noexcept -> register_view;
 
   /**
-   * @brief Takes a full copy of the machine state: every RAM and flash region, the engine CPU
+   * @brief Takes a full copy of the machine state: every RAM and flash region, every window not
+   *        declared `derived` as the engine pages that differ from its fill, the engine CPU
    *        context and register list, the arch bytes, register storage and line levels, model
    *        bytes, event queue, clock, intercept and return hook state. Every
    *        periph::snapshot_listener's `before_snapshot` runs first, so models that compute
@@ -680,7 +684,11 @@ public:
    * 1. memory: `memcpy` of each region into its host buffer, then `uc_ctl_remove_cache` over
    *    every page of every host buffer mapped executable whose bytes the copy changed, at every
    *    address the buffer is mapped. The translated block cache is otherwise kept, which
-   *    spares retranslating the code the next slice runs.
+   *    spares retranslating the code the next slice runs. A window is set to its fill, then
+   *    its saved pages written. A `derived` window keeps its bytes. Then every window closes,
+   *    which drops the translated code of a window open for fetch, and every load view returns
+   *    to `normal`, a change waiting for a block boundary dropped, so the owner reopens and
+   *    refills its windows from `periph::model::load`.
    * 2. CPU: `uc_context_restore` when @p saved carries this machine's engine context, otherwise
    *    the register list through `uc_reg_write_batch`. A `uc_context` never moves between
    *    engines: on Arm M-profile it carries pointers owned by the engine that saved it, Unicorn
@@ -723,8 +731,9 @@ public:
    * @throws emulation_error when @p saved was taken by another machine.
    * @throws config_error when a snapshot read back from bytes names another description, other
    *         images or another `machine_options::config_digest`, or has another format, or when its
-   * memory regions, the scratch region included, are not this machine's, and keyed
-   *         `trustzone` when its `machine_options::trustzone` or `machine_options::idau` differs.
+   *         memory regions, the scratch region and the windows not declared `derived` included,
+   *         are not this machine's, and keyed `trustzone` when its `machine_options::trustzone`
+   *         or `machine_options::idau` differs.
    */
   void restore(core::snapshot const& saved);
 

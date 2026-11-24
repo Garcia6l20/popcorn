@@ -1,15 +1,18 @@
 #pragma once
 
 #include <popcorn/core/window.hpp>
+#include <popcorn/periph/firewall.hpp>
 #include <popcorn/periph/model.hpp>
 
 #include "../support/inert_model.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -161,6 +164,33 @@ public:
       on_timer(*this);
     }
   }
+
+  void reset(periph::register_file&, reset_kind) override
+  {
+    ++resets;
+    if(on_reset)
+    {
+      on_reset(*this);
+    }
+  }
+
+  void load(std::span<std::byte const>) override
+  {
+    ++restores;
+    if(on_restore)
+    {
+      on_restore(*this);
+    }
+  }
+
+  /** @brief Called by every reset of the model. */
+  std::move_only_function<void(window_gater&)> on_reset;
+  /** @brief Resets seen. */
+  int resets{};
+  /** @brief Called by every load of the model, at a restore. */
+  std::move_only_function<void(window_gater&)> on_restore;
+  /** @brief Loads seen. */
+  int restores{};
 
   /** @brief Called by the scheduled event. */
   std::move_only_function<void(window_gater&)> on_timer;

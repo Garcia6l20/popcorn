@@ -472,13 +472,13 @@ public:
    *        and exception stacking are never reported.
    *        Unlike the other requests it is not deferred: it takes effect at once, and is safe
    *        from model events and memory hooks, an on_memory_read call included, but not from
-   *        periph::model::on_window_load. Each range
-   *        spans from 7 bytes before it to its end. Every engine page a span touches gets one
-   *        engine read hook per alias of the page, shared by every range on it, so a page costs
-   *        the same whatever the number of ranges. Every load starting on such a page takes
-   *        the slow path and calls the hook. Every slow-path load of the machine, MMIO reads
-   *        included, walks every engine read hook, about 1 ns each. A DMA block read copies at
-   *        once unless it reaches a watched range. Other loads and every fetch are unaffected.
+   *        periph::model::on_window_load. Each range spans from 7 bytes before it to its end.
+   *        Every engine page a span touches gets one engine read hook per alias of the page,
+   *        shared by every range on it, so a page costs the same whatever the number of ranges.
+   *        Every load starting on such a page takes the slow path and calls the hook. Every
+   *        slow-path load of the machine, MMIO reads included, walks every engine read hook,
+   *        about 1 ns each. A DMA block read copies at once unless it reaches a watched range.
+   *        Other loads and every fetch are unaffected.
    * @param at First address, inside a region with a controller.
    * @param size Bytes, the range inside that region.
    * @param on Start or stop.
