@@ -6,6 +6,7 @@
 
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
+#include <popcorn/core/window.hpp>
 #include <popcorn/periph/model.hpp>
 
 #include <doctest/doctest.h>
@@ -1672,6 +1673,122 @@ auto probe(stm32_fixture const& f) -> requester_probe&
   REQUIRE(found != nullptr);
   return *found;
 }
+}
+
+namespace
+{
+constexpr popcorn::address window_start = 0x6000'0000;
+
+class window_probe final : public popcorn::testing::inert_model
+{
+public:
+  explicit window_probe(popcorn::periph::model_context& ctx)
+      : window{&ctx.declare_window(
+            {.name  = "WIN",
+             .start = window_start,
+             .size  = 0x1'0000,
+             .store = core::window_store::routed})}
+  {}
+
+  auto on_memory_write(
+      popcorn::region_desc const&,
+      popcorn::address            addr,
+      std::uint8_t                size,
+      std::uint32_t               value,
+      popcorn::periph::access_ctx ctx) -> std::expected<void, popcorn::bus_error> override
+  {
+    stores.push_back({addr, size, value, ctx.by});
+    return {};
+  }
+
+  void on_memory_read(
+      popcorn::region_desc const&,
+      popcorn::address            addr,
+      std::uint8_t                size,
+      popcorn::periph::access_ctx ctx) override
+  {
+    loads.push_back({addr, size, 0, ctx.by});
+  }
+
+  struct seen
+  {
+    popcorn::address   addr{};
+    std::uint8_t       size{};
+    std::uint32_t      value{};
+    popcorn::initiator by{};
+
+    friend auto operator==(seen const&, seen const&) -> bool = default;
+  };
+
+  core::device_window* window;
+  std::vector<seen>    stores;
+  std::vector<seen>    loads;
+};
+
+auto window_machine() -> stm32_fixture
+{
+  auto options          = popcorn::testing::stm32_options();
+  options.models["CRC"] = [](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&)
+      -> std::shared_ptr<popcorn::periph::model> { return std::make_shared<window_probe>(ctx); };
+  stm32_fixture f{u575(), "rcc_ll", std::move(options)};
+  f.set("pc", sym("rcc_ll", "idle"));
+  for(std::uint32_t index = 0; index < 32; ++index)
+  {
+    REQUIRE(f.target->mem().write(copy_from + index, 1, (index * 11u + 1u) & 0xffu));
+    REQUIRE(f.target->mem().write(copy_to + index, 1, 0));
+  }
+  auto* const found = dynamic_cast<window_probe*>(f.target->model("CRC"));
+  REQUIRE(found != nullptr);
+  found->window->set_state({.mode = core::window_mode::open});
+  return f;
+}
+
+void start_copy(stm32_fixture const& f, popcorn::address from, popcorn::address to, bool from_inc)
+{
+  write(
+      f, "GPDMA_C0TR1",
+      (from_inc ? bit("GPDMA_C0TR1", "SINC") : 0u)
+          | bit("GPDMA_C0TR1", "DINC")
+          | 2 * bit("GPDMA_C0TR1", "SDW_LOG2")
+          | 2 * bit("GPDMA_C0TR1", "DDW_LOG2"));
+  write(f, "GPDMA_C0TR2", bit("GPDMA_C0TR2", "SWREQ"));
+  write(f, "GPDMA_C0BR1", 8);
+  write(f, "GPDMA_C0SAR", from);
+  write(f, "GPDMA_C0DAR", to);
+  write(f, "GPDMA_C0CR", bit("GPDMA_C0CR", "EN"));
+  idle_for(f, std::chrono::microseconds{50});
+  REQUIRE(f.field("GPDMA1", "GPDMA_C0SR", "TCF") == 1);
+}
+}
+
+TEST_CASE("a memory-to-memory transfer into a routed window gives its model one word per beat")
+{
+  auto f = window_machine();
+  start_copy(f, copy_from, window_start + 0x40, true);
+  auto const& probe = *dynamic_cast<window_probe*>(f.target->model("CRC"));
+  using seen        = window_probe::seen;
+  CHECK(
+      probe.stores
+      == std::vector<seen>{
+          {window_start + 0x40, 4, 0x22170c01, popcorn::initiator::dma},
+          {window_start + 0x44, 4, 0x4e43382d, popcorn::initiator::dma}
+  });
+  CHECK(f.target->mem().read(window_start + 0x40, 4).value() == 0);
+}
+
+TEST_CASE("a transfer from a watched window range reports each beat to its model once")
+{
+  auto  f     = window_machine();
+  auto& probe = *dynamic_cast<window_probe*>(f.target->model("CRC"));
+  probe.window->watch_loads(0x40, 0x10, true);
+  start_copy(f, window_start + 0x40, copy_to, false);
+  using seen = window_probe::seen;
+  CHECK(
+      probe.loads
+      == std::vector<seen>{
+          {window_start + 0x40, 4, 0, popcorn::initiator::dma},
+          {window_start + 0x40, 4, 0, popcorn::initiator::dma}
+  });
 }
 
 TEST_CASE("a finished hardware-requested channel tells each requester its REQSEL, once")

@@ -71,6 +71,47 @@ void machine::run_state::window_block::set_state(window_state const& next)
   run->request_window_state(*this, normal);
 }
 
+void machine::run_state::window_block::wrote(std::uint32_t offset, std::uint32_t size)
+{
+  if(std::uint64_t{offset} + size > request.size)
+  {
+    throw config_error(
+        run->owner.description_.part, 0, std::format("windows[{}].wrote", name()),
+        std::format("a range inside the window's {:#x} bytes", request.size));
+  }
+  region->host_wrote(*run, request.start + offset, size);
+}
+
+void machine::run_state::window_block::watch_loads(
+    std::uint32_t offset,
+    std::uint32_t size,
+    bool          on)
+{
+  if(size == 0 or std::uint64_t{offset} + size > request.size)
+  {
+    throw config_error(
+        run->owner.description_.part, 0, std::format("windows[{}].watch_loads", name()),
+        std::format("a non-empty range inside the window's {:#x} bytes", request.size));
+  }
+  run->owner.do_watch_reads(request.start + offset, size, on);
+}
+
+void machine::run_state::note_floating(
+    mapped_region const& region,
+    address              addr,
+    bool                 write,
+    initiator            by)
+{
+  auto const found = std::ranges::find_if(
+      window_blocks, [&](auto const& block) { return block->region == &region; });
+  if(found != window_blocks.end())
+  {
+    note_raz(
+        *window_raz[static_cast<std::size_t>(found - window_blocks.begin())],
+        addr - region.desc->start, write, by);
+  }
+}
+
 auto machine::run_state::declare_window(window_request const& request) -> device_window&
 {
   if(building == nullptr)
@@ -194,8 +235,9 @@ auto machine::run_state::declare_window(window_request const& request) -> device
   block->range_  = {.name = request.name, .start = request.start, .size = request.size};
   block->region  = region.get();
   block->page    = page;
-  auto raz       = std::make_unique<raz_window>(raz_window{.run = this, .range = &block->range_});
-  auto info      = window_info{
+  auto raz       = std::make_unique<raz_window>(
+      raz_window{.run = this, .range = &block->range_, .controller = building->name});
+  auto info = window_info{
       .name       = request.name,
       .start      = request.start,
       .size       = request.size,
@@ -279,15 +321,16 @@ auto target_of(window_request const& request, window_state const& state) -> exte
 
 void machine::run_state::apply_window(window_block& block)
 {
-  auto&      gate      = *block.region->gate;
-  auto const want      = target_of(block.request, gate.state);
-  auto const start     = std::uint64_t{block.request.start};
-  auto const same      = gate.applied_size == want.size and gate.applied_first == want.first;
-  auto       changed   = false;
-  auto const old_first = std::size_t{gate.applied_first};
-  auto const old_last  = old_first + gate.applied_size;
-  auto       retired   = (gate.applied_bits & UC_PROT_EXEC) == 0;
-  auto const retire    = [&] {
+  auto&      gate         = *block.region->gate;
+  auto const want         = target_of(block.request, gate.state);
+  auto const start        = std::uint64_t{block.request.start};
+  auto const same         = gate.applied_size == want.size and gate.applied_first == want.first;
+  auto       changed      = false;
+  auto const old_first    = std::size_t{gate.applied_first};
+  auto const old_last     = old_first + gate.applied_size;
+  auto       retired      = (gate.applied_bits & UC_PROT_EXEC) == 0;
+  auto const was_floating = gate.applied == window_mode::floating;
+  auto const retire       = [&] {
     if(not retired)
     {
       retired = true;
@@ -307,6 +350,38 @@ void machine::run_state::apply_window(window_block& block)
       gate.applied       = window_mode::closed;
       changed            = true;
       retire();
+    }
+    if(auto const floating = gate.state.mode == window_mode::floating; floating != was_floating)
+    {
+      auto const index = static_cast<std::size_t>(
+          std::ranges::find_if(
+              window_blocks, [&](auto const& held) { return held.get() == &block; })
+          - window_blocks.begin());
+      if(floating)
+      {
+        check(
+            uc_mem_unmap(engine, start, block.request.size),
+            std::format("unmapping window {} to float it", block.request.name));
+        auto const err = map_engine_mmio<&on_raz_read, &on_raz_write>(
+            start, block.request.size, *window_raz[index]);
+        if(err != UC_ERR_OK)
+        {
+          std::ignore = uc_mem_map_ptr(
+              engine, start, block.request.size, UC_PROT_NONE, block.region->buffer->bytes.get());
+          check(err, std::format("floating window {}", block.request.name));
+        }
+      }
+      else
+      {
+        check(
+            uc_mem_unmap(engine, start, block.request.size),
+            std::format("unmapping the floating window {}", block.request.name));
+        check(
+            uc_mem_map_ptr(
+                engine, start, block.request.size, UC_PROT_NONE, block.region->buffer->bytes.get()),
+            std::format("mapping window {} after it floated", block.request.name));
+      }
+      changed = true;
     }
     if(want.size != 0 and (gate.applied_size != want.size or gate.applied_bits != want.bits))
     {

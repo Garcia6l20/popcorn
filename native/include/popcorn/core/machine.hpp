@@ -426,7 +426,7 @@ public:
    *        machine's symbol table.
    * @param loaded Image to load, copied for symbols, lines and digest.
    * @throws image_error naming the segment and region when a segment falls outside every
-   *         region.
+   *         region, or inside a window its owner refills, declared `derived`.
    * @throws machine_busy while a trace sink selecting call records is attached.
    * @throws machine_running while a slice runs, handlers included.
    */
@@ -816,9 +816,10 @@ public:
   [[nodiscard]] auto controller_watches() const noexcept -> std::size_t;
 
   /**
-   * @brief Diagnostics: engine read hooks behind controller_watches(), one per alias of each
-   *        engine page a watched range or the 7 bytes before it touches, the region's own
-   *        mapping included.
+   * @brief Diagnostics: engine read hooks behind controller_watches(), one per run of
+   *        consecutive engine pages that a watched range or the 7 bytes before it touches, per
+   *        alias of the range, the region's own mapping included. Hooks over pages that other
+   *        users of the engine's memory hooks also cover are shared and counted once.
    */
   [[nodiscard]] auto controller_watch_hooks() const noexcept -> std::size_t;
 

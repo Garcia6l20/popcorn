@@ -270,6 +270,7 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
       return std::unexpected(bus_error::unmapped);
     case load_view::zero:
       grant = {};
+      run_->note_floating(*region, addr, false, attrs.by);
       return 0u;
   }
   if(not run_->granted(grant, addr, size))
@@ -304,6 +305,7 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
       case load_view::unmapped:
         return std::unexpected(bus_error::unmapped);
       case load_view::zero:
+        run_->note_floating(*region, addr, false, by);
         return 0u;
     }
     switch(run_->check_memory(addr, size, attrs, arch::memory_op::read))
@@ -341,6 +343,7 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
       case store_route::unmapped:
         return std::unexpected(bus_error::unmapped);
       case store_route::drop:
+        run_->note_floating(region, addr, true, attrs.by);
         return {};
       case store_route::store:
       case store_route::refuse:
@@ -385,6 +388,7 @@ auto machine::do_write_granted(
         return std::unexpected(bus_error::unmapped);
       case run_state::store_check::drop:
         grant = {};
+        run_->note_floating(*region, addr, true, attrs.by);
         return {};
     }
     grant = run_->grant(*region->desc, addr, size, attrs, arch::memory_op::write);
@@ -410,6 +414,7 @@ auto machine::do_write(address addr, std::uint8_t size, std::uint32_t value, bus
       case run_state::store_check::unmapped:
         return std::unexpected(bus_error::unmapped);
       case run_state::store_check::drop:
+        run_->note_floating(*region, addr, true, by);
         return {};
     }
     return write_memory(*region, addr, size, value, attrs);

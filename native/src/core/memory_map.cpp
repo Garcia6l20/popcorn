@@ -467,6 +467,19 @@ auto machine::mapped_region::guest_load(address addr, std::uint8_t size) const n
   return gather_le({host(addr), size});
 }
 
+auto machine::mapped_region::reads_stored_bytes(address addr, std::uint8_t size) const noexcept
+    -> bool
+{
+  if(not gate) [[likely]]
+  {
+    return true;
+  }
+  auto const& view = gate->engine_view();
+  return view.mode == window_mode::open
+     and view.read
+     and window_gate::reaches(view, desc->size, addr - desc->start, size);
+}
+
 auto machine::mapped_region::guest_store_runs(address addr, std::uint8_t size) const noexcept
     -> bool
 {

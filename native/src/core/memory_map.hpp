@@ -324,6 +324,15 @@ struct machine::mapped_region
       -> std::optional<std::uint32_t> pre(contains(addr, size));
 
   /**
+   * @brief Whether a guest load of the region reads the stored bytes, by the state the engine
+   *        mapping serves: a closed or floating window reads none.
+   * @param addr First guest address.
+   * @param size Bytes, 1 to 8.
+   */
+  [[nodiscard]] auto reads_stored_bytes(address addr, std::uint8_t size) const noexcept
+      -> bool pre(contains(addr, size));
+
+  /**
    * @brief Whether a guest store to the region completes, as a watch or a trace sink reports it,
    *        by the state the engine mapping serves. A store the window refuses or cannot reach
    *        faults and is not reported.

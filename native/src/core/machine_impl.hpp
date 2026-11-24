@@ -1820,6 +1820,8 @@ struct machine::run_state
     /** @brief Window id of unmodelled access counts: windows.size() plus its index in
      * raz_windows. */
     std::uint32_t id{};
+    /** @brief Peripheral whose model declared the window, empty for a raz_wi range. */
+    std::string controller{};
   };
 
   /** @brief The machine_options::raz_wi windows, in option order. */
@@ -1844,6 +1846,8 @@ struct machine::run_state
     [[nodiscard]] auto bytes() noexcept -> std::span<std::byte> override;
     void               set_state(window_state const& next) override;
     [[nodiscard]] auto state() const noexcept -> window_state const& override;
+    void               wrote(std::uint32_t offset, std::uint32_t size) override;
+    void               watch_loads(std::uint32_t offset, std::uint32_t size, bool on) override;
   };
 
   /** @brief The firewall of a machine whose only memory filter is a data-view window: it allows
@@ -1990,6 +1994,16 @@ struct machine::run_state
    * @throws model_error naming the range under strict_peripherals, on every CPU or DMA access.
    */
   void note_raz(raz_window& window, std::uint32_t offset, bool write, initiator by);
+
+  /**
+   * @brief Counts and logs a load or store of a floating window like note_raz().
+   * @param region The window's region.
+   * @param addr First guest address.
+   * @param write Whether the access is a store.
+   * @param by Initiator.
+   */
+  [[gnu::cold, gnu::noinline]] void
+      note_floating(mapped_region const& region, address addr, bool write, initiator by);
 
   /** @brief The machine_options::raz_wi window holding [@p addr, @p addr + @p size), null when
    * none. */

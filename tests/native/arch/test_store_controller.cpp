@@ -5,6 +5,7 @@
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/services.hpp>
 #include <popcorn/core/snapshot.hpp>
+#include <popcorn/core/window.hpp>
 #include <popcorn/periph/model.hpp>
 
 #include <doctest/doctest.h>
@@ -195,6 +196,7 @@ public:
     return ctx_;
   }
 
+  std::vector<core::device_window*>              windows{};
   std::vector<seen_store>                        stores{};
   std::vector<seen_read>                         reads{};
   std::move_only_function<void(store_model&)>    on_load{};
@@ -813,5 +815,155 @@ TEST_CASE("watch_reads refuses a range outside one region with a controller mode
     CHECK(m.f->target->controller_watch_hooks() == 0);
     m.model->watch(watched_at, 16);
     CHECK(loads(m, watched_at) == std::vector{cpu_read(watched_at)});
+  }
+}
+
+namespace
+{
+constexpr address window_base = 0x6000'0000;
+constexpr address unmapped_at = 0x6100'0000;
+
+auto booted_window(core::window_request request) -> machine_under
+{
+  machine_under         out;
+  core::machine_options options;
+  options.faults = fault_policy::stop;
+  options.models.emplace(
+      "TESTDEV",
+      [&out, request](periph::model_context& ctx, popcorn::peripheral_desc const&)
+          -> std::shared_ptr<periph::model> {
+        out.model = std::make_shared<store_model>(ctx);
+        out.model->windows.push_back(&ctx.declare_window(request));
+        return out.model;
+      });
+  auto desc = m33_with([](popcorn::part_description& d) { d.regions[0].controller = "TESTDEV"; });
+  out.f     = std::make_unique<arch_fixture>(std::move(desc), "rom_store", std::move(options));
+  REQUIRE(out.f->run_to_stop().reason == stop_reason::user);
+  return out;
+}
+
+auto routed_window() -> core::window_request
+{
+  return {
+      .name = "W0", .start = window_base, .size = 0x1'0000, .store = core::window_store::routed};
+}
+}
+
+TEST_CASE(
+    "popcorn faults a closed or store-refusing window in CFSR and BFAR as an unmapped address")
+{
+  constexpr std::uint32_t precise = 0x8200;
+  constexpr std::uint32_t forced  = 0x4000'0000;
+  struct leg
+  {
+    char const*        name;
+    core::window_state state;
+    bool               store;
+  };
+  auto const legs = std::to_array<leg>({
+      {"closed, load",                    {},                                                false},
+      {"closed, store",                   {},                                                true },
+      {"open, stores off",                {.mode = core::window_mode::open, .write = false}, true },
+      {"open, outside the extent, store",
+       {.mode = core::window_mode::open, .first = 0x2000, .size = 0x1000},
+       true                                                                                       },
+  });
+  for(auto const& one : legs)
+  {
+    CAPTURE(one.name);
+    auto m = booted_window(routed_window());
+    m.model->windows[0]->set_state(one.state);
+    auto const entry = one.store ? "str_entry" : "ldr_entry";
+    auto const run   = [&](address at) {
+      return one.store ? store(m, entry, at, 1) : load(m, entry, at);
+    };
+    auto const away   = run(unmapped_at + 0x40);
+    auto const inside = run(window_base + 0x40);
+    REQUIRE(away.fault.has_value());
+    REQUIRE(inside.fault.has_value());
+    CHECK(inside.fault->kind == popcorn::fault_kind::bus);
+    CHECK(inside.fault->kind == away.fault->kind);
+    CHECK(inside.fault->status == precise);
+    CHECK(inside.fault->status == away.fault->status);
+    CHECK(inside.fault->detail == forced);
+    CHECK(inside.fault->detail == away.fault->detail);
+    CHECK(inside.fault->fault_address == window_base + 0x40);
+    CHECK(away.fault->fault_address == unmapped_at + 0x40);
+    CHECK(m.model->stores.empty());
+  }
+  {
+    auto m          = booted_window(routed_window());
+    m.model->refuse = true;
+    m.model->windows[0]->set_state({.mode = core::window_mode::open});
+    auto const refused = store(m, "str_entry", window_base + 0x40, 1);
+    REQUIRE(refused.fault.has_value());
+    CHECK(refused.fault->kind == popcorn::fault_kind::bus);
+    CHECK(refused.fault->status == precise);
+    CHECK(refused.fault->fault_address == window_base + 0x40);
+    CHECK(m.model->stores.size() == 1);
+  }
+  for(auto const at : {window_base + 0x40, unmapped_at + 0x40})
+  {
+    CAPTURE(at);
+    auto m = booted_window(routed_window());
+    m.f->set("pc", at);
+    auto const fetch = m.f->run_to_stop({.max_instructions = popcorn::icount{16}});
+    REQUIRE(fetch.fault.has_value());
+    CHECK(fetch.fault->kind == popcorn::fault_kind::bus);
+    CHECK(fetch.fault->status == 0x100);
+  }
+}
+
+TEST_CASE(
+    "popcorn gives a routed window a VSTR.64 as two words and skips the second after an error")
+{
+  for(bool const refuse : {false, true})
+  {
+    CAPTURE(refuse);
+    auto m          = booted_window(routed_window());
+    m.model->refuse = refuse;
+    m.model->windows[0]->set_state({.mode = core::window_mode::open});
+    auto const stopped = store(m, "vstr_entry", window_base + 0x40, 0x1111'1111, 0x2222'2222);
+    CHECK(stopped.reason == (refuse ? stop_reason::fault : stop_reason::user));
+    auto expected = std::vector<seen_store>{
+        {"W0", window_base + 0x40, 4, 0x1111'1111, initiator::cpu}
+    };
+    if(not refuse)
+    {
+      expected.push_back({"W0", window_base + 0x44, 4, 0x2222'2222, initiator::cpu});
+    }
+    CHECK(m.model->stores == expected);
+  }
+}
+
+TEST_CASE("popcorn reports a 4 and an 8 byte load of a watched window range before the load reads")
+{
+  for(auto const entry :
+      {std::string_view{"ldr_entry"}, std::string_view{"ldrd_entry"},
+       std::string_view{"vldr_entry"}})
+  {
+    CAPTURE(entry);
+    auto m = booted_window({.name = "W0", .start = window_base, .size = 0x1'0000});
+    m.model->windows[0]->set_state({.mode = core::window_mode::open});
+    REQUIRE(m.f->target->mem().write(window_base + 0x44, 4, 0x1111).has_value());
+    m.model->windows[0]->watch_loads(0x40, 0x10, true);
+    m.model->on_load = [&](store_model& model) {
+      model.windows[0]->bytes()[0x44] = std::byte{0x99};
+    };
+    m.model->reads.clear();
+    REQUIRE(load(m, entry, window_base + 0x44).reason == stop_reason::user);
+    auto const words = entry == "ldrd_entry" ? 2u : 1u;
+    REQUIRE(m.model->reads.size() == words);
+    CHECK(m.model->reads[0].addr == window_base + 0x44);
+    CHECK(m.model->reads[0].region == "W0");
+    CHECK(m.model->reads[0].size == (entry == "vldr_entry" ? 8 : 4));
+    if(words == 2)
+    {
+      CHECK(m.model->reads[1].addr == window_base + 0x48);
+    }
+    if(entry != "vldr_entry")
+    {
+      CHECK(m.f->reg("r1") == 0x1199);
+    }
   }
 }

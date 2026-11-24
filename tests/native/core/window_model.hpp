@@ -9,6 +9,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -188,15 +189,49 @@ public:
 
   auto on_memory_write(
       region_desc const&,
-      address,
-      std::uint8_t,
-      std::uint32_t value,
-      periph::access_ctx) -> std::expected<void, bus_error> override
+      address            addr,
+      std::uint8_t       size,
+      std::uint32_t      value,
+      periph::access_ctx ctx) -> std::expected<void, bus_error> override
   {
     ++memory_writes;
     last_store = value;
+    stores.push_back({addr, size, value, ctx.by});
+    if(store_error)
+    {
+      return std::unexpected{*store_error};
+    }
     return {};
   }
+
+  void on_memory_read(region_desc const&, address addr, std::uint8_t size, periph::access_ctx ctx)
+      override
+  {
+    loads.push_back({addr, size, 0, ctx.by});
+    if(on_load)
+    {
+      on_load(*this);
+    }
+  }
+
+  struct seen_store
+  {
+    address       addr{};
+    std::uint8_t  size{};
+    std::uint32_t value{};
+    initiator     by{};
+
+    friend auto operator==(seen_store const&, seen_store const&) -> bool = default;
+  };
+
+  /** @brief Stores of a routed window the model took, in order. */
+  std::vector<seen_store> stores;
+  /** @brief Loads reported to the model, in order, value unused. */
+  std::vector<seen_store> loads;
+  /** @brief Error every routed store returns, when set. */
+  std::optional<bus_error> store_error;
+  /** @brief Called by every load reported. */
+  std::function<void(window_gater&)> on_load;
 
   /** @brief The windows, in declaration order. */
   std::vector<core::device_window*> windows;

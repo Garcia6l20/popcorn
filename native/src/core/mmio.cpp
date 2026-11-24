@@ -420,9 +420,15 @@ void machine::run_state::note_raz(
          .reg        = {},
          .offset     = offset,
          .write      = write,
-         .message    = std::format(
-             "{} of {} at offset {:#x}, no model: it reads as zero and ignores writes",
-             write ? "write" : "read", name, offset)});
+         .message    = window.controller.empty()
+                         ? std::format(
+                               "{} of {} at offset {:#x}, no model: it reads as zero and ignores "
+                               "writes",
+                               write ? "write" : "read", name, offset)
+                         : std::format(
+                               "{} of {} at offset {:#x}, floating under {}: it reads as zero and "
+                               "ignores writes",
+                               write ? "write" : "read", name, offset, window.controller)});
   }
   if(strict)
   {
@@ -907,6 +913,10 @@ void machine::run_state::on_controller_read(
     auto const  last  = first + bytes - 1;
     auto* const controller = run.controller_read_hit(hook.buffer, first, last);
     if(controller == nullptr)
+    {
+      return false;
+    }
+    if(hook.region->gate and not hook.region->reads_stored_bytes(at, bytes)) [[unlikely]]
     {
       return false;
     }
