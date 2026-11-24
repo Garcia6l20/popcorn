@@ -815,51 +815,55 @@ void machine::run_state::sync_controller_runs(host_buffer const* buffer)
       pages.insert(page);
     }
   }
-  std::vector<std::pair<std::size_t, controller_page>> fresh;
-  try
+  std::vector<std::pair<std::size_t, std::size_t>> page_runs;
+  for(auto const page : pages)
   {
-    for(auto const page : pages)
+    if(not page_runs.empty() and page_runs.back().second + 1 == page)
     {
-      if(not controller_pages.contains({buffer, page}))
-      {
-        fresh.emplace_back(page, new_controller_page(*buffer, page));
-      }
+      page_runs.back().second = page;
+    }
+    else
+    {
+      page_runs.emplace_back(page, page);
     }
   }
-  catch(...)
+  auto const held_begin = controller_pages.lower_bound({buffer, std::size_t{0}});
+  auto       held_end   = held_begin;
+  while(held_end != controller_pages.end() and held_end->first.first == buffer)
   {
-    for(auto& [page, made] : fresh)
-    {
-      drop_controller_hooks(made);
-    }
-    throw;
+    ++held_end;
   }
-  for(auto entry = controller_pages.lower_bound({buffer, std::size_t{0}});
-      entry != controller_pages.end() and entry->first.first == buffer;)
+  auto const held_runs = std::ranges::subrange(held_begin, held_end);
+  auto const same = std::ranges::equal(held_runs, page_runs, [](auto const& held, auto const& run) {
+    return held.first.second == run.first and held.second.last_page == run.second;
+  });
+  if(not same)
   {
-    if(pages.contains(entry->first.second))
+    std::vector<std::pair<std::size_t, controller_page>> fresh;
+    for(auto const& [first, last] : page_runs)
     {
-      ++entry;
-      continue;
+      fresh.emplace_back(first, new_controller_page(*buffer, first, last));
     }
-    drop_controller_hooks(entry->second);
-    entry = controller_pages.erase(entry);
-  }
-  for(auto& [page, made] : fresh)
-  {
-    controller_pages.emplace(std::pair{buffer, page}, std::move(made));
+    controller_pages.erase(held_runs.begin(), held_runs.end());
+    for(auto& [first, made] : fresh)
+    {
+      controller_pages.emplace(std::pair{buffer, first}, std::move(made));
+    }
   }
   std::erase_if(
       controller_runs, [buffer](auto const& entry) { return entry.first.first == buffer; });
   controller_runs.merge(runs);
 }
 
-auto machine::run_state::new_controller_page(host_buffer const& buffer, std::size_t page)
-    -> controller_page
+auto machine::run_state::new_controller_page(
+    host_buffer const& buffer,
+    std::size_t        first_page,
+    std::size_t        last_page) -> controller_page
 {
   controller_page made;
-  auto const      low  = page * controller_page_bytes;
-  auto const      high = std::min(low + controller_page_bytes, buffer.size) - 1;
+  made.last_page  = last_page;
+  auto const low  = first_page * controller_page_bytes;
+  auto const high = std::min((last_page + 1) * controller_page_bytes, buffer.size) - 1;
   try
   {
     for(auto const& mapping : buffer.mappings)

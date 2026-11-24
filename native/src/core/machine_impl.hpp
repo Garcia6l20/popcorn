@@ -1023,9 +1023,11 @@ struct machine::run_state
     page_lease lease{};
   };
 
-  /** @brief Hooks of one watched engine page, one per guest span mapping it. */
+  /** @brief Hooks of one run of consecutive watched engine pages, one per guest span mapping it. */
   struct controller_page
   {
+    /** @brief Last engine page of the run. */
+    std::size_t last_page{};
     /** @brief The hooks. */
     std::vector<std::unique_ptr<controller_hook>> hooks{};
   };
@@ -1272,7 +1274,8 @@ struct machine::run_state
       controller_ranges{};
   /** @brief Runs of controller_ranges, by buffer and first span offset. */
   std::map<std::pair<host_buffer const*, std::size_t>, controller_run> controller_runs{};
-  /** @brief Hooked engine pages, every page a run's span touches, by buffer and page index. */
+  /** @brief Hooked engine pages, every page a run's span touches in runs of consecutive pages, by
+   * buffer and first page index. */
   std::map<std::pair<host_buffer const*, std::size_t>, controller_page> controller_pages{};
   /** @brief Engine page size in bytes, read on the first watch_reads(). */
   std::size_t controller_page_bytes{};
@@ -2337,7 +2340,8 @@ struct machine::run_state
    * @brief Hooks engine page @p page of @p buffer, one hook per guest span mapping it.
    * @throws emulation_error when the engine refuses a hook, every hook of the page removed.
    */
-  auto new_controller_page(host_buffer const& buffer, std::size_t page) -> controller_page;
+  auto new_controller_page(host_buffer const& buffer, std::size_t first_page, std::size_t last_page)
+      -> controller_page;
 
   /** @brief Removes the engine hooks of a page. */
   void drop_controller_hooks(controller_page& page) noexcept;
