@@ -77,13 +77,76 @@ public:
    * @param ctx Context of the model, kept.
    * @param requests Windows to declare.
    */
-  window_gater(periph::model_context& ctx, std::vector<core::window_request> const& requests)
+  window_gater(
+      periph::model_context&                   ctx,
+      std::vector<core::window_request> const& requests,
+      bool                                     with_firewall = false)
   {
+    context = &ctx;
     for(auto const& request : requests)
     {
       windows.push_back(&ctx.declare_window(request));
     }
+    if(with_firewall)
+    {
+      ctx.install_firewall(firewall);
+    }
   }
+
+  /** @brief A firewall that does not filter memory and counts the memory calls it receives. */
+  struct counting_firewall final : periph::bus_firewall
+  {
+    auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> periph::bus_verdict override
+    {
+      return periph::bus_verdict::allow;
+    }
+
+    auto memory_page(address, std::uint32_t, address, bus_attrs, arch::memory_op)
+        -> periph::page_verdict override
+    {
+      ++page_calls;
+      return {};
+    }
+
+    auto check_memory(address, std::uint8_t, bus_attrs, arch::memory_op)
+        -> periph::bus_verdict override
+    {
+      ++memory_calls;
+      return periph::bus_verdict::allow;
+    }
+
+    /** @brief Calls of memory_page. */
+    int page_calls{};
+    /** @brief Calls of check_memory. */
+    int memory_calls{};
+  };
+
+  /** @brief Context the model was built with. */
+  periph::model_context* context{};
+
+  /** @brief Schedules the event that calls on_timer.
+   * @param after_ps Picoseconds from now. */
+  void arm(std::uint64_t after_ps)
+  {
+    context->events.schedule_at(vtime{context->clock.time().ps + after_ps}, 0, 0, context->clock);
+  }
+
+  void on_event(std::uint32_t, std::uint64_t) override
+  {
+    ++events;
+    if(on_timer)
+    {
+      on_timer(*this);
+    }
+  }
+
+  /** @brief Called by the scheduled event. */
+  std::function<void(window_gater&)> on_timer;
+  /** @brief Events seen. */
+  int events{};
+
+  /** @brief The firewall installed when asked for. */
+  counting_firewall firewall{};
 
   [[nodiscard]] auto claims() const -> std::vector<std::string> override
   {
@@ -134,13 +197,16 @@ public:
  * @brief Factory of a window_gater.
  * @param requests Windows the model declares.
  * @param made Receives the model.
+ * @param with_firewall Whether the model installs a firewall that does not filter memory.
  */
-inline auto gating(std::vector<core::window_request> requests, window_gater** made)
-    -> periph::model_factory
+inline auto gating(
+    std::vector<core::window_request> requests,
+    window_gater**                    made,
+    bool                              with_firewall = false) -> periph::model_factory
 {
-  return [requests = std::move(requests), made](
+  return [requests = std::move(requests), made, with_firewall](
              periph::model_context& ctx, peripheral_desc const&) -> std::shared_ptr<periph::model> {
-    auto model = std::make_shared<window_gater>(ctx, requests);
+    auto model = std::make_shared<window_gater>(ctx, requests, with_firewall);
     *made      = model.get();
     return model;
   };

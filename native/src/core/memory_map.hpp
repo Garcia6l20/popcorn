@@ -135,6 +135,8 @@ struct window_gate
   std::optional<window_state> pending{};
   /** @brief What the engine mapping shows: the mode, the extent and the permission bits. */
   window_mode applied{window_mode::closed};
+  /** @brief The state the engine mapping shows, which state returns to when an apply fails. */
+  window_state applied_state{};
   /** @brief Window offset of the applied extent. */
   std::uint32_t applied_first{};
   /** @brief Bytes of the applied extent, 0 while nothing is reachable. */

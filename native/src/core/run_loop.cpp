@@ -981,6 +981,7 @@ auto machine::run_state::dispatch_due(slice_request const& request) -> std::opti
           due->id.owner < peripherals.size()
           and peripherals[due->id.owner]
           and peripherals[due->id.owner]->model);
+      handler_scope const scope{in_handler};
       peripherals[due->id.owner]->model->on_event(due->id.kind, due->payload);
     }
     if(auto end = count_instant(*due))

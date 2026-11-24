@@ -511,7 +511,8 @@ void machine::run_state::install_firewall(periph::bus_firewall& installed)
   {
     throw model_error(building->name, "firewall", 0);
   }
-  firewall = &installed;
+  firewall            = &installed;
+  peripheral_firewall = &installed;
 }
 
 void machine::do_install_firewall(periph::bus_firewall& firewall)
@@ -661,12 +662,12 @@ auto machine::run_state::dispatch_read(
   auto const by   = attrs.by;
   auto&      slot = *window.slot;
   auto const word = offset / 4;
-  if(firewall != nullptr) [[unlikely]]
+  if(peripheral_firewall != nullptr) [[unlikely]]
   {
     auto verdict = periph::bus_verdict::allow;
     {
       handler_scope const scope{in_handler};
-      verdict = firewall->check_peripheral(window.serving, attrs, arch::memory_op::read);
+      verdict = peripheral_firewall->check_peripheral(window.serving, attrs, arch::memory_op::read);
     }
     if(verdict == periph::bus_verdict::bus_error)
     {
@@ -750,12 +751,13 @@ auto machine::run_state::dispatch_write(
   auto const by   = attrs.by;
   auto&      slot = *window.slot;
   auto const word = offset / 4;
-  if(firewall != nullptr) [[unlikely]]
+  if(peripheral_firewall != nullptr) [[unlikely]]
   {
     auto verdict = periph::bus_verdict::allow;
     {
       handler_scope const scope{in_handler};
-      verdict = firewall->check_peripheral(window.serving, attrs, arch::memory_op::write);
+      verdict =
+          peripheral_firewall->check_peripheral(window.serving, attrs, arch::memory_op::write);
     }
     if(verdict == periph::bus_verdict::bus_error)
     {

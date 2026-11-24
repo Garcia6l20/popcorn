@@ -1496,6 +1496,9 @@ struct machine::run_state
   /** @brief Bus firewall a model installed, asked before every peripheral window access, null
    * when none. Set only while attach_peripherals runs. */
   periph::bus_firewall* firewall{};
+  /** @brief The firewall a model installed, null when none, which the peripheral window paths ask.
+   * firewall also holds the pass-through of a data-view window, which they skip. */
+  periph::bus_firewall* peripheral_firewall{};
   /** @brief Peripheral whose model attach_peripherals is building, the only time a firewall may
    * be installed, null otherwise. */
   peripheral_desc const* building{};

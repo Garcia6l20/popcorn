@@ -277,41 +277,65 @@ auto target_of(window_request const& request, window_state const& state) -> exte
 
 void machine::run_state::apply_window(window_block& block)
 {
-  auto&      gate    = *block.region->gate;
-  auto const want    = target_of(block.request, gate.state);
-  auto const start   = std::uint64_t{block.request.start};
-  auto const same    = gate.applied_size == want.size and gate.applied_first == want.first;
-  auto       changed = false;
-  auto const retire =
-      (gate.applied_bits & UC_PROT_EXEC) != 0 and (not same or (want.bits & UC_PROT_EXEC) == 0);
-  auto const retire_first = std::size_t{gate.applied_first};
-  auto const retire_last  = retire_first + gate.applied_size;
-  if(gate.applied_size != 0 and (not same or want.size == 0))
+  auto&      gate      = *block.region->gate;
+  auto const want      = target_of(block.request, gate.state);
+  auto const start     = std::uint64_t{block.request.start};
+  auto const same      = gate.applied_size == want.size and gate.applied_first == want.first;
+  auto       changed   = false;
+  auto const old_first = std::size_t{gate.applied_first};
+  auto const old_last  = old_first + gate.applied_size;
+  auto       retired   = (gate.applied_bits & UC_PROT_EXEC) == 0;
+  auto const retire    = [&] {
+    if(not retired)
+    {
+      retired = true;
+      code_changed(*block.region->buffer, old_first, old_last);
+    }
+  };
+  try
   {
-    check(
-        uc_mem_protect(engine, start + gate.applied_first, gate.applied_size, UC_PROT_NONE),
-        std::format("closing window {}", block.request.name));
-    gate.applied_size = 0;
-    gate.applied_bits = 0;
-    changed           = true;
+    if(gate.applied_size != 0 and (not same or want.size == 0))
+    {
+      check(
+          uc_mem_protect(engine, start + gate.applied_first, gate.applied_size, UC_PROT_NONE),
+          std::format("closing window {}", block.request.name));
+      gate.applied_size  = 0;
+      gate.applied_bits  = 0;
+      gate.applied_state = window_state{};
+      gate.applied       = window_mode::closed;
+      changed            = true;
+      retire();
+    }
+    if(want.size != 0 and (gate.applied_size != want.size or gate.applied_bits != want.bits))
+    {
+      check(
+          uc_mem_protect(engine, start + want.first, want.size, want.bits),
+          std::format("opening window {}", block.request.name));
+      changed = true;
+      if((want.bits & UC_PROT_EXEC) == 0)
+      {
+        retire();
+      }
+    }
   }
-  if(want.size != 0 and (gate.applied_size != want.size or gate.applied_bits != want.bits))
+  catch(...)
   {
-    check(
-        uc_mem_protect(engine, start + want.first, want.size, want.bits),
-        std::format("opening window {}", block.request.name));
-    changed = true;
+    gate.state = gate.applied_state;
+    ++memory_generation;
+    gate.pending.reset();
+    if(changed)
+    {
+      std::ignore = uc_ctl_flush_tlb(engine);
+    }
+    throw;
   }
   gate.applied_first = want.first;
   gate.applied_size  = want.size;
   gate.applied_bits  = want.bits;
   gate.applied       = gate.state.mode;
+  gate.applied_state = gate.state;
   if(changed)
   {
-    if(retire)
-    {
-      remove_translated(engine, *block.region->buffer, retire_first, retire_last);
-    }
     check(
         uc_ctl_flush_tlb(engine),
         std::format("flushing the TLB for window {}", block.request.name));

@@ -326,15 +326,19 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
     if(region != nullptr
        and ((by == initiator::debugger and not attrs.filtered) or (run_->watches.empty() and not run_->filters_host(attrs))))
     {
-      if(store_for(*region, by) != store_route::store)
+      auto const route = store_for(*region, by);
+      if(route == store_route::store)
+      {
+        auto const run = std::min(in.size() - done, region->remaining(at));
+        std::memcpy(region->host(at), in.data() + done, run);
+        region->host_wrote(*run_, at, run);
+        done += run;
+        continue;
+      }
+      if(route != store_route::route or not region->gate)
       {
         return std::unexpected(block_error{.error = bus_error::denied, .at = at});
       }
-      auto const run = std::min(in.size() - done, region->remaining(at));
-      std::memcpy(region->host(at), in.data() + done, run);
-      region->host_wrote(*run_, at, run);
-      done += run;
-      continue;
     }
     if(region != nullptr and run_->watches.empty() and store_for(*region, by) == store_route::store)
     {

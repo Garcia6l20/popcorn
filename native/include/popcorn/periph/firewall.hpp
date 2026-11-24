@@ -122,8 +122,9 @@ struct POPCORN_API bus_firewall
   /**
    * @brief Decides one engine page of memory for one set of transaction attributes, when the
    *        engine maps it for a CPU access. The engine keeps the verdict until the owner calls
-   *        core::machine_services::memory_policy_changed. Called only when filters_memory() is
-   *        true, for RAM and flash pages, never for a peripheral window.
+   *        core::machine_services::memory_policy_changed. Called when filters_memory() is true or
+   *        the machine holds a window declared with `data_view`, for RAM, flash and window pages,
+   *        never for a peripheral window. The default allows every access.
    * @param page First bus address of the page.
    * @param size Page size in bytes.
    * @param at Bus address of the access that maps the page, inside it. For a fetch the address
@@ -148,7 +149,8 @@ struct POPCORN_API bus_firewall
   /**
    * @brief Decides one data access to memory: a CPU access of a page whose verdict filters
    *        data, a host access by the CPU or DMA initiator, or a filtered debugger access.
-   *        Called only when filters_memory() is true.
+   *        Called when filters_memory() is true or the machine holds a window declared with
+   *        `data_view`. The default allows every access.
    * @param at Bus address, aligned to @p size.
    * @param size Access size in bytes, 1, 2 or 4.
    * @param attrs Attributes of the transaction.
@@ -169,8 +171,8 @@ struct POPCORN_API bus_firewall
    * @brief The addresses around an access check_memory() just allowed over which every access
    *        with the same attributes and operation is allowed too, with no event, until the next
    *        core::machine_services::memory_policy_changed. A host bus master keeps it in a
-   *        core::memory_grant to skip check_memory() for later accesses. Called only when
-   *        filters_memory() is true.
+   *        core::memory_grant to skip check_memory() for later accesses. Called when
+   *        filters_memory() is true or the machine holds a window declared with `data_view`.
    * @param at Bus address of the allowed access.
    * @param size Its size in bytes.
    * @param attrs Its attributes.

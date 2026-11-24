@@ -131,7 +131,8 @@ void machine::run_state::attach_peripherals()
       }
       if(not slot->model and firewall != installed)
       {
-        firewall = installed;
+        firewall            = installed;
+        peripheral_firewall = installed;
         throw model_error(unit.name, "firewall", 0);
       }
     }
