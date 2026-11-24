@@ -41,10 +41,10 @@ struct seen_access
 
 struct sink
 {
-  std::vector<seen_access> seen{};
-  std::vector<int>         order{};
-  int                      id = 0;
-  std::function<void()>    inside{};
+  std::vector<seen_access>        seen{};
+  std::vector<int>                order{};
+  int                             id = 0;
+  std::move_only_function<void()> inside{};
 
   static void call(
       void*            user,
@@ -468,9 +468,9 @@ TEST_CASE("a dispatch over more leases than the inline candidates collects them 
   rig f;
   struct tagged
   {
-    std::vector<int>*     order;
-    int                   id;
-    std::function<void()> inside{};
+    std::vector<int>*               order;
+    int                             id;
+    std::move_only_function<void()> inside{};
   };
   std::vector<int>                     order;
   std::vector<std::unique_ptr<tagged>> tags;

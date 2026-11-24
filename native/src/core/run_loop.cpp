@@ -757,10 +757,12 @@ template <typename Region>
     window_routes_store(Region const& region, address addr, int size) noexcept -> bool
 {
   auto const& gate = *region.gate;
-  return gate.state.mode == window_mode::open
-     and gate.state.write
+  auto const& view = gate.engine_view();
+  return view.mode == window_mode::open
+     and view.write
      and gate.store == window_store::routed
-     and gate.reaches(region.desc->size, addr - region.desc->start, static_cast<unsigned>(size));
+     and window_gate::reaches(
+             view, region.desc->size, addr - region.desc->start, static_cast<unsigned>(size));
 }
 }
 

@@ -158,7 +158,7 @@ public:
   }
 
   /** @brief Called by the scheduled event. */
-  std::function<void(window_gater&)> on_timer;
+  std::move_only_function<void(window_gater&)> on_timer;
   /** @brief Events seen. */
   int events{};
 
@@ -201,7 +201,7 @@ public:
   /** @brief The windows, in declaration order. */
   std::vector<core::device_window*> windows;
   /** @brief Called on every write of `DATA`. */
-  std::function<void(window_gater&)> on_data_write;
+  std::move_only_function<void(window_gater&)> on_data_write;
   /** @brief Writes of `DATA` seen. */
   int data_writes{};
   /** @brief Stores of a routed window the model took. */

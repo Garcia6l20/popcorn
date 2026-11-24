@@ -1584,7 +1584,7 @@ struct machine::run_state
   }
 
   /** @brief check_store() for a gated window on a machine whose firewall filters host accesses. */
-  [[nodiscard]] auto check_store_window(
+  [[nodiscard, gnu::cold, gnu::noinline]] auto check_store_window(
       mapped_region const& region,
       address              addr,
       std::uint8_t         size,

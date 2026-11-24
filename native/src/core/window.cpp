@@ -348,7 +348,7 @@ void machine::run_state::apply_window(window_block& block)
 void machine::run_state::request_window_state(window_block& block, window_state const& next)
 {
   auto&      gate         = *block.region->gate;
-  auto const before       = target_of(block.request, gate.pending.value_or(gate.state));
+  auto const before       = target_of(block.request, gate.state);
   auto const after        = target_of(block.request, next);
   auto const mapping_gone = before.size != 0
                         and (after.size == 0
@@ -363,6 +363,10 @@ void machine::run_state::request_window_state(window_block& block, window_state 
       in_engine
       and std::uint64_t{access_pc()} >= block.request.start
       and std::uint64_t{access_pc()} < std::uint64_t{block.request.start} + block.request.size;
+  if(mapping_gone and in_engine)
+  {
+    request_precise_exit();
+  }
   if(inside)
   {
     gate.pending   = next;
@@ -373,10 +377,6 @@ void machine::run_state::request_window_state(window_block& block, window_state 
   {
     gate.pending.reset();
     apply_window(block);
-  }
-  if(mapping_gone and in_engine)
-  {
-    request_precise_exit();
   }
 }
 

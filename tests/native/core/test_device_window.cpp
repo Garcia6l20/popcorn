@@ -377,8 +377,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "popcorn refuses set_state from the host thread of a running machine and takes it from a "
-    "handler")
+    "popcorn refuses set_state from the host thread of a running machine and "
+    "takes it from a handler")
 {
   window_declarer* made   = nullptr;
   auto             target = build_declaring({request("W0")}, &made);
@@ -577,8 +577,8 @@ TEST_CASE("popcorn gives an open window without the executable declaration no EX
 }
 
 TEST_CASE(
-    "popcorn defers a close and reopen from the store of code in the window 200 times, in both run "
-    "modes")
+    "popcorn defers a close and reopen from the store of code in the window 200 times, "
+    "in both run modes")
 {
   for(bool const live : {false, true})
   {
@@ -1755,4 +1755,61 @@ TEST_CASE(
   f.gate().state         = {.mode = core::window_mode::open};
   CHECK_FALSE(runs());
   f.gate().pending.reset();
+}
+
+TEST_CASE(
+    "popcorn routes a store of the code's own block by the state the engine serves while a change "
+    "from inside the window waits")
+{
+  struct leg
+  {
+    char const*        name;
+    core::window_state first;
+    core::window_state then;
+    int                stores;
+    bool               faults;
+  };
+  auto const legs = std::to_array<leg>({
+      {"stores switched off",
+       {.mode = core::window_mode::open},
+       {.mode = core::window_mode::open, .write = false},
+       1, false},
+      {"stores switched on",
+       {.mode = core::window_mode::open, .write = false},
+       {.mode = core::window_mode::open},
+       0, true },
+  });
+  for(auto const& one : legs)
+  {
+    for(bool const live : {false, true})
+    {
+      CAPTURE(one.name);
+      CAPTURE(live);
+      rig f{
+          {{.name       = "W0",
+            .start      = base,
+            .size       = 0x1'0000,
+            .store      = core::window_store::routed,
+            .executable = true}},
+          live};
+      f.put16(base, {0x6008, 0x6018, 0xbe00});
+      f.window().set_state(one.first);
+      std::vector<core::watch_hit> hits;
+      auto const                   watch = f.target->add_watch(
+          base + 0x2000, 4, core::watch_kind::write, [&](core::watch_hit const& hit) {
+            hits.push_back(hit);
+            return core::watch_action::resume;
+          });
+      f.gater->on_data_write = [&](window_gater& model) { model.windows[0]->set_state(one.then); };
+      f.set("r0", 0x55);
+      f.set("r1", data_reg);
+      f.set("r3", base + 0x2000);
+      auto const stopped = f.run_from(base);
+      CHECK(
+          stopped.reason
+          == (one.faults ? popcorn::stop_reason::fault : popcorn::stop_reason::user));
+      CHECK(f.gater->memory_writes == one.stores);
+      CHECK(hits.size() == (one.faults ? 0u : 1u));
+    }
+  }
 }

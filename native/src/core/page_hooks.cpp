@@ -86,7 +86,45 @@ auto page_hook_refs::acquire(
   auto const id  = ++next_id_;
   auto const entry =
       record{.id = id, .low = low, .last = last, .kinds = kinds, .fn = fn, .user = user};
-  auto* const held = &records_.emplace(id, entry).first->second;
+  auto const drop_unheld_pages = [&] {
+    for(auto const index : {std::size_t{0}, std::size_t{1}})
+    {
+      if(not has_kind(kinds, index == 0 ? hook_kind::read : hook_kind::write))
+      {
+        continue;
+      }
+      for(auto page = low / page_bytes_; page <= last / page_bytes_; ++page)
+      {
+        if(auto const held = counts_[index].find(page);
+           held != counts_[index].end() and held->second == 0)
+        {
+          counts_[index].erase(held);
+        }
+      }
+    }
+  };
+  record* held = nullptr;
+  try
+  {
+    for(auto const index : {std::size_t{0}, std::size_t{1}})
+    {
+      if(has_kind(kinds, index == 0 ? hook_kind::read : hook_kind::write))
+      {
+        by_low_[index].reserve(by_low_[index].size() + 1);
+        for(auto page = low / page_bytes_; page <= last / page_bytes_; ++page)
+        {
+          counts_[index].try_emplace(page, 0);
+        }
+      }
+    }
+    held = &records_.emplace(id, entry).first->second;
+  }
+  catch(...)
+  {
+    drop_unheld_pages();
+    throw;
+  }
+  auto const previous_reach = reach_;
   for(auto const index : {std::size_t{0}, std::size_t{1}})
   {
     if(has_kind(kinds, index == 0 ? hook_kind::read : hook_kind::write))
@@ -124,6 +162,7 @@ auto page_hook_refs::acquire(
       std::erase_if(hooks, [id](auto const& held) { return held.held->id == id; });
     }
     records_.erase(id);
+    reach_ = previous_reach;
     throw;
   }
   for(auto const index : {std::size_t{0}, std::size_t{1}})

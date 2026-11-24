@@ -118,10 +118,14 @@ public:
 
   /**
    * @brief Sets what the guest sees at the window. A `floating` state ignores the access bits and
-   *        state() returns it with `read` and `write` set and `fetch` clear.
+   *        state() returns it with `read` and `write` set and `fetch` clear. state() returns the
+   *        request at once. The engine applies it at once, except when the call comes from the
+   *        engine's own callback while the guest pc is inside the window: the engine then applies
+   *        it at the next translated block and the slice ends there.
    * @param state New state.
    * @throws config_error keyed `windows[<name>].state` when `first` or `size` is not a multiple
    *         of the engine page size or the extent leaves the window.
+   * @throws emulation_error when the engine refuses a protection change.
    * @throws machine_running when called from the host thread of a running machine.
    */
   virtual void set_state(window_state const& state) = 0;

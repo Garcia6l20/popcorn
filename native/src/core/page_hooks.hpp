@@ -149,7 +149,8 @@ public:
    * @param lead Bytes below @p first an access may start and still be reported, 3 covers a
    *        store of 4 bytes starting below the range.
    * @throws emulation_error when the engine refuses a hook, no count or hook changed.
-   * @throws std::bad_alloc when the candidate buffer of the dispatch cannot grow, nothing changed.
+   * @throws std::bad_alloc when the tables or the candidate buffer of the dispatch cannot grow,
+   *         nothing changed.
    */
   [[nodiscard]] auto acquire(
       address       first,
