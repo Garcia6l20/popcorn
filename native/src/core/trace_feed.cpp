@@ -577,7 +577,12 @@ void machine::run_state::on_sink_access(
       seen = 0;
       if(auto const* const region = mapped_region::find(run.owner.memory_, at, bytes))
       {
-        seen = gather_le({region->host(at), bytes});
+        auto const loaded = region->guest_load(at, bytes);
+        if(not loaded)
+        {
+          return false;
+        }
+        seen = *loaded;
       }
     }
     auto const pc = run.arch->pc();

@@ -119,6 +119,17 @@ constexpr auto bit_band_target(region_desc const& band, address addr, std::uint8
       .bit  = static_cast<unsigned>((byte - unit) * 8 + ((offset >> 2) & 7))};
 }
 
+/** @brief What a guest load of a window address sees. */
+enum class load_view : std::uint8_t
+{
+  /** @brief The stored bytes. */
+  pass,
+  /** @brief Nothing: the load faults as an unmapped access. */
+  unmapped,
+  /** @brief Zero. */
+  zero,
+};
+
 /** @brief What the core keeps of a window beside its region. */
 struct window_gate
 {
@@ -267,6 +278,24 @@ struct machine::mapped_region
    *        gate->state calls it.
    */
   void refresh_gates() noexcept pre(gate.has_value());
+
+  /**
+   * @brief What a CPU, DMA or filtered debugger load of a window address sees, by the window's
+   *        requested state.
+   * @param addr First guest address.
+   * @param size Bytes, at least 1.
+   */
+  [[nodiscard, gnu::cold]] auto window_load(address addr, std::size_t size) const noexcept
+      -> load_view pre(gate.has_value() and contains(addr, size));
+
+  /**
+   * @brief The value a guest load of the region returns, as a watch or a trace sink reports it.
+   * @param addr First guest address.
+   * @param size Bytes, 1 to 4.
+   * @return The value, empty when the load faults as an unmapped access.
+   */
+  [[nodiscard]] auto guest_load(address addr, std::uint8_t size) const noexcept
+      -> std::optional<std::uint32_t> pre(contains(addr, size));
 
   /** @brief Whether the region holds every byte of [@p addr, @p addr + @p size). */
   [[nodiscard]] auto contains(address addr, std::size_t size) const noexcept -> bool;

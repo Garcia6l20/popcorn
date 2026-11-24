@@ -597,7 +597,12 @@ void machine::run_state::on_watch_access(
       seen                     = 0;
       if(region != nullptr)
       {
-        seen = gather_le({region->host(at), bytes});
+        auto const loaded = region->guest_load(at, bytes);
+        if(not loaded)
+        {
+          return false;
+        }
+        seen = *loaded;
       }
     }
     run.hit_watch(

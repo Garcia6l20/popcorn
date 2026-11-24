@@ -428,6 +428,40 @@ void machine::mapped_region::refresh_gates() noexcept
   write_gated        = not(writes and whole);
 }
 
+auto machine::mapped_region::window_load(address addr, std::size_t size) const noexcept -> load_view
+{
+  switch(gate->state.mode)
+  {
+    case window_mode::closed:
+      return load_view::unmapped;
+    case window_mode::floating:
+      return load_view::zero;
+    case window_mode::open:
+      break;
+  }
+  return gate->state.read and gate->reaches(desc->size, addr - desc->start, size)
+           ? load_view::pass
+           : load_view::unmapped;
+}
+
+auto machine::mapped_region::guest_load(address addr, std::uint8_t size) const noexcept
+    -> std::optional<std::uint32_t>
+{
+  if(gate) [[unlikely]]
+  {
+    switch(window_load(addr, size))
+    {
+      case load_view::unmapped:
+        return std::nullopt;
+      case load_view::zero:
+        return 0u;
+      case load_view::pass:
+        break;
+    }
+  }
+  return gather_le({host(addr), size});
+}
+
 auto machine::mapped_region::host(address addr) const noexcept -> std::byte*
 {
   return buffer->bytes.get() + offset + (addr - desc->start);

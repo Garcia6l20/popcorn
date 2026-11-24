@@ -269,6 +269,12 @@ void machine::load(popcorn::image::image const& loaded)
               : std::format(
                     "{} bytes crossing the end of region {}", seg.memory_size, first->desc->name));
     }
+    if(region->gate and region->gate->derived)
+    {
+      throw image_error(
+          seg.name, seg.start,
+          std::format("window {}, which its owner refills", region->desc->name));
+    }
     targets.push_back(region);
   }
 

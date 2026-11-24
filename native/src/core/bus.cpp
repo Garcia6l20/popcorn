@@ -32,13 +32,6 @@ enum class store_route : std::uint8_t
   drop,
 };
 
-enum class load_view : std::uint8_t
-{
-  pass,
-  unmapped,
-  zero,
-};
-
 constexpr auto unfiltered_debugger(bus_attrs attrs) noexcept -> bool
 {
   return attrs.by == initiator::debugger and not attrs.filtered;
@@ -54,17 +47,7 @@ template <typename Region>
 [[gnu::cold, gnu::noinline]] auto
     window_load_view(Region const& region, address addr, std::uint8_t size) noexcept -> load_view
 {
-  auto const& state = region.gate->state;
-  switch(state.mode)
-  {
-    case window_mode::closed:
-      return load_view::unmapped;
-    case window_mode::floating:
-      return load_view::zero;
-    case window_mode::open:
-      break;
-  }
-  return state.read and window_reaches(region, addr, size) ? load_view::pass : load_view::unmapped;
+  return region.window_load(addr, size);
 }
 
 template <typename Region>

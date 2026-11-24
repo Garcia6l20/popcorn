@@ -2,6 +2,7 @@
 #include <popcorn/core/host.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/window.hpp>
+#include <popcorn/image/image.hpp>
 #include <popcorn/periph/model.hpp>
 
 #include "../../../native/src/core/machine_impl.hpp"
@@ -1488,4 +1489,112 @@ TEST_CASE("popcorn faults a CPU store to a routed window outside its open extent
     CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::fault);
     CHECK(f.gater->memory_writes == 1);
   }
+}
+
+TEST_CASE("popcorn loads an image into a storage window and refuses a derived one")
+{
+  popcorn::image::image loaded;
+  loaded.segments.push_back(
+      {.name        = "xip",
+       .start       = base + 0x100,
+       .bytes       = std::vector<std::byte>(16, std::byte{0x5c}),
+       .memory_size = 16,
+       .executable  = true});
+  loaded.symbols.push_back(
+      {.name   = "xip_entry",
+       .value  = base + 0x100,
+       .size   = 16,
+       .kind   = popcorn::image::symbol_kind::function,
+       .global = true});
+  SUBCASE("storage window")
+  {
+    rig f{{request("W0")}};
+    CHECK_NOTHROW(f.target->load(loaded));
+    CHECK(f.target->mem().read(base + 0x100, 4).value() == 0x5c5c5c5c);
+    CHECK(f.target->locate(base + 0x104).symbol == "xip_entry");
+    CHECK(f.target->locate(base + 0x104).offset == 4);
+  }
+  SUBCASE("derived window")
+  {
+    rig f{{{.name = "W0", .start = base, .size = 0x1'0000, .derived = true}}};
+    try
+    {
+      f.target->load(loaded);
+      FAIL("the load must throw");
+    }
+    catch(popcorn::image_error const& error)
+    {
+      CHECK(error.region().find("W0") != std::string::npos);
+      CHECK(error.segment() == "xip");
+    }
+  }
+}
+
+TEST_CASE("popcorn reports a load of a window to a watch and a trace sink")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{request("W0")}, live};
+    CHECK(f.target->mem().write(base + 0x40, 4, 0x1234).has_value());
+    f.put(sram_code, {0x08, 0x68, 0x00, 0xbe});
+    std::vector<core::watch_hit> hits;
+    auto const                   watch = f.target->add_watch(
+        base + 0x40, 4, core::watch_kind::read, [&](core::watch_hit const& hit) {
+          hits.push_back(hit);
+          return core::watch_action::resume;
+        });
+    std::vector<popcorn::core::trace_record> records;
+    auto const                               sink = f.target->add_trace_sink(
+        {
+            popcorn::core::trace_kind::mem
+    },
+        [&](std::span<popcorn::core::trace_record const> batch) {
+          records.insert(records.end(), batch.begin(), batch.end());
+        },
+        {{.name = "code", .start = sram_code, .size = 0x20}});
+    f.window().set_state({.mode = core::window_mode::open});
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].addr == base + 0x40);
+    CHECK(hits[0].value == 0x1234);
+    auto const at_window = std::ranges::count_if(
+        records, [&](auto const& record) { return record.payload[1] == base + 0x40; });
+    REQUIRE(at_window == 1);
+    auto const found = std::ranges::find_if(
+        records, [&](auto const& record) { return record.payload[1] == base + 0x40; });
+    CHECK(found->payload[2] == 0x1234);
+  }
+}
+
+TEST_CASE(
+    "popcorn arms a watch over a closed window, reports no faulted load and reports once open")
+{
+  rig f{{request("W0")}};
+  f.put(sram_code, {0x08, 0x68, 0x00, 0xbe});
+  int        hits = 0;
+  auto const watch =
+      f.target->add_watch(base + 0x40, 4, core::watch_kind::read, [&](core::watch_hit const&) {
+        ++hits;
+        return core::watch_action::resume;
+      });
+  std::size_t windowed = 0;
+  auto const  sink     = f.target->add_trace_sink(
+      {
+          popcorn::core::trace_kind::mem
+  },
+      [&](std::span<popcorn::core::trace_record const> batch) {
+        windowed += static_cast<std::size_t>(std::ranges::count_if(
+            batch, [](auto const& record) { return record.payload[1] == base + 0x40; }));
+      },
+      {{.name = "code", .start = sram_code, .size = 0x20}});
+  f.set("r1", base + 0x40);
+  CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+  CHECK(hits == 0);
+  CHECK(windowed == 0);
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  CHECK(hits == 1);
+  CHECK(windowed == 1);
 }
