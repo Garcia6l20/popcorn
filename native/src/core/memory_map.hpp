@@ -143,9 +143,34 @@ struct window_gate
       reaches(std::uint64_t window_size, std::uint64_t offset, std::uint64_t size) const noexcept
       -> bool
   {
+    return reaches(state, window_size, offset, size);
+  }
+
+  /**
+   * @brief Whether the open extent of @p view holds every byte of an access.
+   * @param view Window state.
+   * @param window_size Bytes in the window.
+   * @param offset Window offset of the access.
+   * @param size Access size in bytes.
+   */
+  [[nodiscard]] static auto reaches(
+      window_state const& view,
+      std::uint64_t       window_size,
+      std::uint64_t       offset,
+      std::uint64_t       size) noexcept -> bool
+  {
     auto const limit =
-        state.size == ~std::uint32_t{} ? window_size - state.first : std::uint64_t{state.size};
-    return offset >= state.first and offset + size <= std::uint64_t{state.first} + limit;
+        view.size == ~std::uint32_t{} ? window_size - view.first : std::uint64_t{view.size};
+    return offset >= view.first and offset + size <= std::uint64_t{view.first} + limit;
+  }
+
+  /**
+   * @brief The state the engine mapping serves an access by: the applied one while a change
+   *        waits for the next block boundary, the requested one otherwise.
+   */
+  [[nodiscard]] auto engine_view() const noexcept -> window_state const&
+  {
+    return pending ? applied_state : state;
   }
 
   /** @brief How guest stores to the open window are served. */
@@ -289,13 +314,24 @@ struct machine::mapped_region
       -> load_view pre(gate.has_value() and contains(addr, size));
 
   /**
-   * @brief The value a guest load of the region returns, as a watch or a trace sink reports it.
+   * @brief The value a guest load of the region returns, as a watch or a trace sink reports it,
+   *        by the state the engine mapping serves.
    * @param addr First guest address.
    * @param size Bytes, 1 to 4.
    * @return The value, empty when the load faults as an unmapped access.
    */
   [[nodiscard]] auto guest_load(address addr, std::uint8_t size) const noexcept
       -> std::optional<std::uint32_t> pre(contains(addr, size));
+
+  /**
+   * @brief Whether a guest store to the region completes, as a watch or a trace sink reports it,
+   *        by the state the engine mapping serves. A store the window refuses or cannot reach
+   *        faults and is not reported.
+   * @param addr First guest address.
+   * @param size Bytes, 1 to 4.
+   */
+  [[nodiscard]] auto guest_store_runs(address addr, std::uint8_t size) const noexcept
+      -> bool pre(contains(addr, size));
 
   /** @brief Whether the region holds every byte of [@p addr, @p addr + @p size). */
   [[nodiscard]] auto contains(address addr, std::size_t size) const noexcept -> bool;

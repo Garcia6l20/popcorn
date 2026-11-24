@@ -449,17 +449,44 @@ auto machine::mapped_region::guest_load(address addr, std::uint8_t size) const n
 {
   if(gate) [[unlikely]]
   {
-    switch(window_load(addr, size))
+    auto const& view = gate->engine_view();
+    switch(view.mode)
     {
-      case load_view::unmapped:
+      case window_mode::closed:
         return std::nullopt;
-      case load_view::zero:
+      case window_mode::floating:
         return 0u;
-      case load_view::pass:
+      case window_mode::open:
+        if(not(view.read and window_gate::reaches(view, desc->size, addr - desc->start, size)))
+        {
+          return std::nullopt;
+        }
         break;
     }
   }
   return gather_le({host(addr), size});
+}
+
+auto machine::mapped_region::guest_store_runs(address addr, std::uint8_t size) const noexcept
+    -> bool
+{
+  if(not gate) [[likely]]
+  {
+    return true;
+  }
+  auto const& view = gate->engine_view();
+  switch(view.mode)
+  {
+    case window_mode::closed:
+      return false;
+    case window_mode::floating:
+      return true;
+    case window_mode::open:
+      break;
+  }
+  return view.write
+     and gate->store != window_store::fault
+     and window_gate::reaches(view, desc->size, addr - desc->start, size);
 }
 
 auto machine::mapped_region::host(address addr) const noexcept -> std::byte*

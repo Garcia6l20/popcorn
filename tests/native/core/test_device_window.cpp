@@ -1528,6 +1528,24 @@ TEST_CASE("popcorn loads an image into a storage window and refuses a derived on
       CHECK(error.segment() == "xip");
     }
   }
+  SUBCASE("a derived second segment leaves the first, in RAM, unwritten")
+  {
+    rig f{{{.name = "W0", .start = base, .size = 0x1'0000, .derived = true}}};
+    REQUIRE(f.target->mem().write(sram_code + 0x100, 4, 0xa5a5a5a5).has_value());
+    popcorn::image::image two;
+    two.segments.push_back(
+        {.name        = "ram",
+         .start       = sram_code + 0x100,
+         .bytes       = std::vector<std::byte>(16, std::byte{0x11}),
+         .memory_size = 16});
+    two.segments.push_back(
+        {.name        = "xip",
+         .start       = base + 0x100,
+         .bytes       = std::vector<std::byte>(16, std::byte{0x5c}),
+         .memory_size = 16});
+    CHECK_THROWS_AS(f.target->load(two), popcorn::image_error);
+    CHECK(f.target->mem().read(sram_code + 0x100, 4).value() == 0xa5a5a5a5);
+  }
 }
 
 TEST_CASE("popcorn reports a load of a window to a watch and a trace sink")
@@ -1590,11 +1608,127 @@ TEST_CASE(
       },
       {{.name = "code", .start = sram_code, .size = 0x20}});
   f.set("r1", base + 0x40);
-  CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::fault);
   CHECK(hits == 0);
   CHECK(windowed == 0);
   f.window().set_state({.mode = core::window_mode::open});
   CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
   CHECK(hits == 1);
   CHECK(windowed == 1);
+}
+
+TEST_CASE("popcorn reports a store of a window to a watch and a trace sink only when it completes")
+{
+  struct setup
+  {
+    char const*          name;
+    core::window_request declared;
+    core::window_state   state;
+    popcorn::address     at;
+    popcorn::stop_reason reason;
+    std::size_t          reported;
+    int                  stored;
+  };
+  using core::window_mode;
+  auto const routed = core::window_request{
+      .name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed};
+  auto const refusing = core::window_request{
+      .name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::fault};
+  auto const cases = std::to_array<setup>({
+      {"closed",                   request("W0"), {},                          base + 0x40, popcorn::stop_reason::fault, 0, 0},
+      {"open, stores off",
+       request("W0"),
+       {.mode = window_mode::open, .write = false},
+       base + 0x40,
+       popcorn::stop_reason::fault,
+       0,                                                                                                                   0},
+      {"open, outside the extent",
+       request("W0"),
+       {.mode = window_mode::open, .first = 0x1000, .size = 0x1000},
+       base + 0x40,
+       popcorn::stop_reason::fault,
+       0,                                                                                                                   0},
+      {"open, direct",
+       request("W0"),
+       {.mode = window_mode::open},
+       base + 0x40,
+       popcorn::stop_reason::user,
+       1,                                                                                                                   0},
+      {"open, routed",
+       routed,                                    {.mode = window_mode::open},
+       base + 0x40,
+       popcorn::stop_reason::user,
+       1,                                                                                                                   1},
+      {"open, fault store",
+       refusing,                                  {.mode = window_mode::open},
+       base + 0x40,
+       popcorn::stop_reason::fault,
+       0,                                                                                                                   0},
+  });
+  for(auto const& one : cases)
+  {
+    CAPTURE(one.name);
+    rig f{{one.declared}};
+    f.put(sram_code, {0x08, 0x60, 0x00, 0xbe});
+    std::vector<core::watch_hit> hits;
+    auto const                   watch = f.target->add_watch(
+        base + 0x40, 4, core::watch_kind::write, [&](core::watch_hit const& hit) {
+          hits.push_back(hit);
+          return core::watch_action::resume;
+        });
+    std::vector<popcorn::core::trace_record> records;
+    auto const                               sink = f.target->add_trace_sink(
+        {
+            popcorn::core::trace_kind::mem
+    },
+        [&](std::span<popcorn::core::trace_record const> batch) {
+          records.insert(records.end(), batch.begin(), batch.end());
+        },
+        {{.name = "code", .start = sram_code, .size = 0x20}});
+    f.window().set_state(one.state);
+    f.set("r0", 0x55);
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(sram_code).reason == one.reason);
+    auto const at_window = static_cast<std::size_t>(std::ranges::count_if(
+        records, [&](auto const& record) { return record.payload[1] == base + 0x40; }));
+    CHECK(hits.size() == one.reported);
+    CHECK(at_window == one.reported);
+    if(one.reported != 0)
+    {
+      CHECK(hits[0].value == 0x55);
+    }
+    CHECK(f.gater->memory_writes == one.stored);
+  }
+}
+
+TEST_CASE(
+    "popcorn reports a load by the state the engine serves while a change from inside the window "
+    "waits for the next block")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{exec_window()}, live};
+    f.put16(base, {0x6808, 0x6848, 0x3401, 0xe7fb});
+    REQUIRE(f.target->mem().write(base + 0x8000, 4, 0x11).has_value());
+    REQUIRE(f.target->mem().write(base + 0x8004, 4, 0x22).has_value());
+    f.window().set_state(open_exec());
+    std::vector<std::uint64_t> values;
+    auto const                 watch = f.target->add_watch(
+        base + 0x8000, 8, core::watch_kind::read, [&](core::watch_hit const& hit) {
+          values.push_back(hit.value);
+          if(values.size() == 1)
+          {
+            f.window().set_state({.mode = core::window_mode::open, .read = false});
+          }
+          return core::watch_action::resume;
+        });
+    f.set("r1", base + 0x8000);
+    f.set("r0", 0);
+    f.set("r4", 0);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::fault);
+    CHECK(f.reg("r0") == 0x22);
+    CHECK(f.reg("r4") == 1);
+    CHECK(values == std::vector<std::uint64_t>{0x11, 0x22});
+  }
 }

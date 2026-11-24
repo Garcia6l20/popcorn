@@ -589,12 +589,19 @@ void machine::run_state::on_watch_access(
     {
       return false;
     }
-    auto const write = type == UC_MEM_WRITE;
-    auto       seen  = static_cast<std::uint32_t>(value);
-    if(not write)
+    auto const        write  = type == UC_MEM_WRITE;
+    auto              seen   = static_cast<std::uint32_t>(value);
+    auto const* const region = mapped_region::find(run.owner.memory_, at, bytes);
+    if(write)
     {
-      auto const* const region = mapped_region::find(run.owner.memory_, at, bytes);
-      seen                     = 0;
+      if(region != nullptr and not region->guest_store_runs(at, bytes))
+      {
+        return false;
+      }
+    }
+    else
+    {
+      seen = 0;
       if(region != nullptr)
       {
         auto const loaded = region->guest_load(at, bytes);

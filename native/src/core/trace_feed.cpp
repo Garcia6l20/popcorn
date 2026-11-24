@@ -572,10 +572,16 @@ void machine::run_state::on_sink_access(
     auto const bytes = static_cast<std::uint8_t>(size);
     auto const write = type == UC_MEM_WRITE;
     auto       seen  = static_cast<std::uint32_t>(value);
-    if(not write)
+    if(auto const* const region = mapped_region::find(run.owner.memory_, at, bytes))
     {
-      seen = 0;
-      if(auto const* const region = mapped_region::find(run.owner.memory_, at, bytes))
+      if(write)
+      {
+        if(not region->guest_store_runs(at, bytes))
+        {
+          return false;
+        }
+      }
+      else
       {
         auto const loaded = region->guest_load(at, bytes);
         if(not loaded)
@@ -584,6 +590,10 @@ void machine::run_state::on_sink_access(
         }
         seen = *loaded;
       }
+    }
+    else if(not write)
+    {
+      seen = 0;
     }
     auto const pc = run.arch->pc();
     run.emit(
