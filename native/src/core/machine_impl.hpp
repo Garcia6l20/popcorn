@@ -2331,7 +2331,9 @@ struct machine::run_state
   /**
    * @brief Rebuilds the runs of @p buffer from controller_ranges, hooks every engine page a
    *        run touches that has no hooks yet, then removes the hooks of the pages no run
-   *        touches. Nothing changes when a hook is refused.
+   *        touches. Nothing changes when a hook is refused. A run already held is kept when its
+   *        pages equal the wanted ones, which holds because the mappings of a host buffer are
+   *        fixed once the machine is built.
    * @throws emulation_error when the engine refuses a hook.
    */
   void sync_controller_runs(host_buffer const* buffer);

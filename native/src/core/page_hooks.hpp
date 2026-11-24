@@ -149,6 +149,7 @@ public:
    * @param lead Bytes below @p first an access may start and still be reported, 3 covers a
    *        store of 4 bytes starting below the range.
    * @throws emulation_error when the engine refuses a hook, no count or hook changed.
+   * @throws std::bad_alloc when the candidate buffer of the dispatch cannot grow, nothing changed.
    */
   [[nodiscard]] auto acquire(
       address       first,
@@ -169,6 +170,13 @@ public:
   void forget_access() noexcept
   {
     skip_.armed = false;
+  }
+
+  /** @brief Candidates the dispatch of an access holding more than a few leases collects without
+   * allocating, never below the lease count once that is above 8. */
+  [[nodiscard]] auto candidate_capacity() const noexcept -> std::size_t
+  {
+    return spill_.capacity();
   }
 
   /** @brief Leases held. */
@@ -237,7 +245,8 @@ private:
     bool          armed{};
   };
 
-  static constexpr std::size_t kinds_count = 2;
+  static constexpr std::size_t kinds_count       = 2;
+  static constexpr std::size_t inline_candidates = 8;
 
   [[nodiscard]] static constexpr auto index_of(hook_kind kind) noexcept -> std::size_t
   {
@@ -284,5 +293,6 @@ private:
   std::array<std::map<std::uint64_t, std::uint32_t>, kinds_count>                counts_{};
   std::array<std::map<std::uint64_t, std::unique_ptr<engine_hook>>, kinds_count> hooks_{};
   std::vector<std::uint64_t>                                                     deferred_{};
+  std::vector<record*>                                                           spill_{};
 };
 }

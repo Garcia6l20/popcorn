@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -460,6 +461,61 @@ TEST_CASE("ten leases over one page report in acquisition order, one lease at a 
   order.clear();
   CHECK(f.load(data) == popcorn::stop_reason::user);
   CHECK(order == std::vector<int>{0});
+}
+
+TEST_CASE("a dispatch over more leases than the inline candidates collects them without allocating")
+{
+  rig f;
+  struct tagged
+  {
+    std::vector<int>*     order;
+    int                   id;
+    std::function<void()> inside{};
+  };
+  std::vector<int>                     order;
+  std::vector<std::unique_ptr<tagged>> tags;
+  for(int id = 0; id < 14; ++id)
+  {
+    tags.push_back(std::make_unique<tagged>(&order, id));
+  }
+  auto const call = [](void* user, popcorn::address, std::uint8_t, core::hook_kind,
+                       std::int64_t) noexcept {
+    auto& tag = *static_cast<tagged*>(user);
+    tag.order->push_back(tag.id);
+    if(tag.inside)
+    {
+      tag.inside();
+    }
+  };
+  std::vector<core::page_lease> leases;
+  for(std::size_t id = 0; id < 12; ++id)
+  {
+    leases.push_back(f.refs().acquire(data, data + 3, reads, call, tags[id].get(), 0));
+    if(leases.size() > 8)
+    {
+      CHECK(f.refs().candidate_capacity() >= leases.size());
+    }
+  }
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order.size() == 12);
+  CHECK(f.refs().candidate_capacity() >= 12);
+  bool added      = false;
+  tags[3]->inside = [&] {
+    if(std::exchange(added, true))
+    {
+      return;
+    }
+    leases.push_back(f.refs().acquire(data, data + 3, reads, call, tags[12].get(), 0));
+    leases.push_back(f.refs().acquire(data, data + 3, reads, call, tags[13].get(), 0));
+  };
+  order.clear();
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order == std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+  CHECK(f.refs().candidate_capacity() >= 14);
+  order.clear();
+  CHECK(f.load(data) == popcorn::stop_reason::user);
+  CHECK(order.size() == 14);
+  CHECK(f.refs().candidate_capacity() >= 14);
 }
 
 TEST_CASE("a sink does not report a load that starts in the 3 bytes below its region twice")

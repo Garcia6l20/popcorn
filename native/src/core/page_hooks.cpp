@@ -78,6 +78,10 @@ auto page_hook_refs::acquire(
     std::uint8_t  lead) -> page_lease
 {
   contract_assert(engine_ != nullptr and first <= last);
+  if(records_.size() >= inline_candidates)
+  {
+    spill_.reserve(records_.size() + 1);
+  }
   auto const low = first >= lead ? first - lead : address{0};
   auto const id  = ++next_id_;
   auto const entry =
@@ -421,44 +425,35 @@ void page_hook_refs::dispatch(
   }
   else
   {
-    std::array<record*, 8> inline_ids;
-    std::vector<record*>   spill;
-    std::size_t            count = 0;
-    auto const             from  = addr >= reach_ ? addr - reach_ : 0;
-    auto const&            held  = by_low_[index];
-    try
+    std::array<record*, inline_candidates> inline_ids;
+    auto                                   spill = std::move(spill_);
+    spill.clear();
+    std::size_t count = 0;
+    auto const  from  = addr >= reach_ ? addr - reach_ : 0;
+    auto const& held  = by_low_[index];
+    contract_assert(records_.size() <= inline_candidates or spill.capacity() >= records_.size());
+    for(auto at = std::ranges::lower_bound(held, static_cast<address>(from), {}, &span_entry::low);
+        at != held.end() and at->low <= addr; ++at)
     {
-      for(auto at =
-              std::ranges::lower_bound(held, static_cast<address>(from), {}, &span_entry::low);
-          at != held.end() and at->low <= addr; ++at)
+      if(at->last >= addr and at->held->live)
       {
-        if(at->last >= addr and at->held->live)
+        if(count < inline_ids.size())
         {
-          if(count < inline_ids.size())
-          {
-            inline_ids[count] = at->held;
-          }
-          else
-          {
-            spill.push_back(at->held);
-          }
-          ++count;
+          inline_ids[count] = at->held;
         }
+        else
+        {
+          if(count == inline_ids.size())
+          {
+            spill.assign(inline_ids.begin(), inline_ids.end());
+          }
+          spill.push_back(at->held);
+        }
+        ++count;
       }
     }
-    catch(...)
-    {}
-    std::span<record*> picked{inline_ids.data(), std::min(count, inline_ids.size())};
-    if(not spill.empty())
-    {
-      try
-      {
-        spill.insert(spill.begin(), picked.begin(), picked.end());
-        picked = spill;
-      }
-      catch(...)
-      {}
-    }
+    std::span<record*> picked =
+        count > inline_ids.size() ? std::span{spill} : std::span{inline_ids.data(), count};
     if(picked.size() > 1)
     {
       std::ranges::sort(picked, {}, &record::id);
@@ -467,6 +462,10 @@ void page_hook_refs::dispatch(
     for(auto* const entry : picked)
     {
       call(entry);
+    }
+    if(spill.capacity() >= spill_.capacity())
+    {
+      spill_ = std::move(spill);
     }
   }
   if(--dispatching_ == 0)
