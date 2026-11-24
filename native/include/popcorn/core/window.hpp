@@ -182,7 +182,9 @@ public:
    * @brief Sets what CPU, DMA and filtered debugger data loads of [@p offset, @p offset +
    *        @p size) return while the window is open for loads, until the next call over the
    *        range. A load that overlaps a `zero` or `notify` range takes that range's view, a
-   *        load over two takes the lower one's. Fetches, the unfiltered debugger and
+   *        load over two takes the lower one's. A CPU load not aligned to its size reaches the
+   *        view as the two size-aligned loads that cover it, each taking its own view, so its
+   *        bytes outside every range keep their stored value. Fetches, the unfiltered debugger and
    *        `machine::mem()` keep reading the stored bytes, so the range still executes its code.
    *        A load the view answers is not reported to `on_memory_read`. Each change flushes the
    *        engine's TLB, and every load of an engine page that holds a `zero` or `notify` range

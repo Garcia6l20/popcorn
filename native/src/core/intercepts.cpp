@@ -718,6 +718,7 @@ auto machine::add_watch(address at, std::uint32_t size, watch_kind kind, watch_h
 
 void machine::do_watch_reads(address at, std::uint32_t size, bool on)
 {
+  run_->refuse_in_window_load("watch_reads");
   auto const* const region = mapped_region::find(memory_, at, size);
   if(region == nullptr or region->controller == nullptr)
   {

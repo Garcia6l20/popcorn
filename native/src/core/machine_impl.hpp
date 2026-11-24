@@ -1940,8 +1940,7 @@ struct machine::run_state
 
   /**
    * @brief Sets @p view over [@p offset, @p offset + @p size) of @p block, then flushes the TLB
-   *        when the spans changed. Strong guarantee.
-   * @throws emulation_error when the engine refuses the flush.
+   *        when the spans changed. Strong guarantee: the engine never refuses the flush.
    */
   void set_load_view(window_block& block, std::uint32_t offset, std::uint32_t size, load_view view);
 

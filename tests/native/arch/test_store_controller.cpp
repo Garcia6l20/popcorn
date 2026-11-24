@@ -991,3 +991,19 @@ TEST_CASE("popcorn answers a 64-bit load of a notify view with one call and the 
   CHECK(m.f->reg("s0") == 0x5566'7788u);
   CHECK(m.f->reg("s1") == 0x1122'3344u);
 }
+
+TEST_CASE("popcorn answers a 64-bit load at 4 mod 8 of a notify view as two aligned 8-byte calls")
+{
+  auto m = booted_window({.name = "W0", .start = window_base, .size = 0x1'0000, .data_view = true});
+  m.model->windows[0]->set_state({.mode = core::window_mode::open});
+  m.model->windows[0]->set_load_view(0x40, 0x10, core::load_view::notify);
+  m.model->view_value = 0x1122'3344'5566'7788u;
+  REQUIRE(load(m, "vldr_entry", window_base + 0x44).reason == stop_reason::user);
+  REQUIRE(m.model->viewed.size() == 2);
+  CHECK(m.model->viewed[0].addr == window_base + 0x40);
+  CHECK(m.model->viewed[0].size == 8);
+  CHECK(m.model->viewed[1].addr == window_base + 0x48);
+  CHECK(m.model->viewed[1].size == 8);
+  CHECK(m.f->reg("s0") == 0x1122'3344u);
+  CHECK(m.f->reg("s1") == 0x5566'7788u);
+}

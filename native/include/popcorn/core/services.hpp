@@ -471,7 +471,8 @@ public:
    *        Unfiltered debugger reads, the models' own reads, instruction fetches, vector reads
    *        and exception stacking are never reported.
    *        Unlike the other requests it is not deferred: it takes effect at once, and is safe
-   *        from model events and memory hooks, an on_memory_read call included. Each range
+   *        from model events and memory hooks, an on_memory_read call included, but not from
+   *        periph::model::on_window_load. Each range
    *        spans from 7 bytes before it to its end. Every engine page a span touches gets one
    *        engine read hook per alias of the page, shared by every range on it, so a page costs
    *        the same whatever the number of ranges. Every load starting on such a page takes
@@ -483,6 +484,7 @@ public:
    * @param on Start or stop.
    * @throws config_error when the range is not inside one region with a controller model, and
    *         from an implementation without controller regions.
+   * @throws model_error when called from periph::model::on_window_load.
    */
   void watch_reads(address const at, std::uint32_t const size, bool on) pre(size > 0)
       pre(fits_address_space(at, size))

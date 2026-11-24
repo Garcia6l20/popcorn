@@ -2774,6 +2774,10 @@ TEST_CASE("popcorn lets on_window_load end the slice and refuses a window or pol
            [](core::device_window&,                                 window_gater& model) {
              model.context->services.memory_policy_changed();
            }                                                                          },
+          {"watch_reads",
+           [](core::device_window&,                                 window_gater& model) {
+             model.context->services.watch_reads(base + 0x8000, 4, true);
+           }                                                                          },
       });
       auto&      machine_run = core::machine_internals::run(*f.target);
       auto&      services    = core::machine_internals::services(*f.target);
@@ -2782,10 +2786,13 @@ TEST_CASE("popcorn lets on_window_load end the slice and refuses a window or pol
         CAPTURE(name);
         f.gater->on_view = [&](window_gater& model, core::device_window& window) {
           call(window, model);
-          return std::optional<std::uint64_t>{0x44};
+          return std::optional<std::uint64_t>{};
         };
         auto const generation = machine_run.memory_generation;
+        REQUIRE(f.target->mem().write(base + 0x40, 4, 0xcccc'cccc).has_value());
+        f.set("r2", 0x5a5a'5a5a);
         CHECK_THROWS_AS(run(), popcorn::model_error);
+        CHECK(f.reg("r2") == 0);
         CHECK_THROWS_AS(
             std::ignore = services.read(base + 0x40, 4, initiator::dma), popcorn::model_error);
         CHECK(f.window().state().mode == core::window_mode::open);
@@ -2802,6 +2809,56 @@ TEST_CASE("popcorn lets on_window_load end the slice and refuses a window or pol
       CHECK(slice.stopped->reason == popcorn::stop_reason::user);
       CHECK(f.reg("r2") == 0x45);
     }
+  }
+}
+
+TEST_CASE("popcorn reaches a view through the two aligned loads of an unaligned CPU load")
+{
+  rig f{{view_window()}};
+  f.window().set_state(open_exec());
+  REQUIRE(f.target->mem().write(base + 0x44, 4, 0xdddd'dddd).has_value());
+  f.put16(sram_code, {0x680a, 0xbe00});
+  f.gater->view_value = 0x1122'3344;
+  auto const load     = [&](popcorn::address at) {
+    f.gater->viewed.clear();
+    f.set("r1", at);
+    f.set("r2", 0x5a5a'5a5a);
+    REQUIRE(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    return f.reg("r2");
+  };
+  f.window().set_load_view(0x40, 4, core::load_view::notify);
+  CHECK(load(base + 0x42) == 0xdddd'1122);
+  REQUIRE(f.gater->viewed.size() == 1);
+  CHECK(f.gater->viewed[0].addr == base + 0x40);
+  CHECK(f.gater->viewed[0].size == 4);
+  CHECK(load(base + 0x3e) == 0x3344'0000);
+  REQUIRE(f.gater->viewed.size() == 1);
+  CHECK(f.gater->viewed[0].addr == base + 0x40);
+  f.window().set_load_view(0x44, 4, core::load_view::notify);
+  CHECK(load(base + 0x42) == 0x3344'1122);
+  REQUIRE(f.gater->viewed.size() == 2);
+  CHECK(f.gater->viewed[0].addr == base + 0x40);
+  CHECK(f.gater->viewed[1].addr == base + 0x44);
+  f.window().set_load_view(0x44, 4, core::load_view::normal);
+  f.window().set_load_view(0x40, 4, core::load_view::zero);
+  CHECK(load(base + 0x42) == 0xdddd'0000);
+  CHECK(f.gater->viewed.empty());
+}
+
+TEST_CASE("popcorn stores a CPU store to a zero or notify view range in the bytes, no call")
+{
+  for(auto const view : {core::load_view::zero, core::load_view::notify})
+  {
+    CAPTURE(view);
+    rig f{{view_window()}};
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, view);
+    f.put16(sram_code, {0x600a, 0xbe00});
+    f.set("r1", base + 0x40);
+    f.set("r2", 0x1234'5678);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.target->mem().read(base + 0x40, 4).value() == 0x1234'5678);
+    CHECK(f.gater->viewed.empty());
   }
 }
 

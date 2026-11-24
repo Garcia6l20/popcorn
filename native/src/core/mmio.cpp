@@ -710,8 +710,8 @@ auto machine::run_state::engine_view_load(
   {
     return false;
   }
-  auto answered = false;
-  guarded([&] {
+  auto       answered = false;
+  auto const threw    = guarded([&] {
     auto const viewed =
         raising_access([&] { return viewed_value(*span, at, bytes, cpu_attrs(attrs)); });
     if(viewed)
@@ -722,6 +722,11 @@ auto machine::run_state::engine_view_load(
     }
     return false;
   });
+  if(threw)
+  {
+    *value = 0;
+    return true;
+  }
   return answered;
 }
 
