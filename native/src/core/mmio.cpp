@@ -793,6 +793,39 @@ auto machine::run_state::window_unmaps_page(std::uint64_t page) const noexcept -
       view, region.desc->size, at - region.desc->start, filter_page_bytes);
 }
 
+auto machine::run_state::store_attrs(mapped_region const& region, address addr) const -> bus_attrs
+{
+  return owner.options_.trustzone ? arch->data_attrs(addr)
+                                  : bus_attrs{.by = initiator::cpu, .secure = region.desc->secure};
+}
+
+auto machine::run_state::window_store_verdict(
+    mapped_region const& region,
+    address              addr,
+    std::uint8_t         size,
+    std::uint32_t        value) noexcept -> periph::bus_verdict
+{
+  auto const& view = region.gate->engine_view();
+  if(view.mode != window_mode::open
+     or not window_gate::reaches(view, region.desc->size, addr - region.desc->start, size))
+  {
+    return periph::bus_verdict::allow;
+  }
+  auto verdict = periph::bus_verdict::allow;
+  guarded([&] {
+    verdict = raising_access([&] {
+      handler_scope const scope{in_handler};
+      return firewall->check_memory(addr, size, store_attrs(region, addr), arch::memory_op::write);
+    });
+    if(verdict == periph::bus_verdict::read_zero_write_ignore)
+    {
+      note_watched(addr, size, value, true, initiator::cpu);
+    }
+    return false;
+  });
+  return verdict;
+}
+
 template <machine::run_state::bus_filter_kind kind>
 auto machine::run_state::on_bus_access(
     uc_struct*,

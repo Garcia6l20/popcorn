@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <initializer_list>
 #include <memory>
@@ -144,11 +145,13 @@ struct rig
   rig(popcorn::part_description const&                     on,
       bool                                                 trustzone,
       std::string_view                                     host,
-      std::pair<std::string, periph::model_factory> const& extra = {})
+      std::pair<std::string, periph::model_factory> const& extra = {},
+      popcorn::arch::fault_policy faults = popcorn::arch::fault_policy::stop)
       : part{&on}
   {
     stm32::register_builtin_models();
     auto options   = popcorn::testing::stm32_options();
+    options.faults = faults;
     options.raz_wi = stm32::raz_wi_map(on);
     if(trustzone)
     {
@@ -2591,11 +2594,12 @@ namespace
 constexpr address mpcwm_base  = 0x6000'0000;
 constexpr address other_base  = 0x6001'0000;
 constexpr address viewed_base = 0x6002'0000;
+constexpr address routed_base = 0x6003'0000;
 
 class windower final : public popcorn::testing::inert_model
 {
 public:
-  windower(periph::model_context& ctx, bool viewed)
+  windower(periph::model_context& ctx, bool viewed, bool routed)
   {
     for(auto const& [name, start, view] : {
             std::tuple{"BKPSRAM_W", mpcwm_base,  false},
@@ -2610,6 +2614,25 @@ public:
       windows.push_back(&ctx.declare_window(
           {.name = name, .start = start, .size = 0x1'0000, .executable = true, .data_view = view}));
     }
+    if(routed)
+    {
+      windows.push_back(&ctx.declare_window(
+          {.name  = "BKPSRAM_R",
+           .start = routed_base,
+           .size  = 0x1'0000,
+           .store = core::window_store::routed}));
+    }
+  }
+
+  auto on_memory_write(
+      popcorn::region_desc const&,
+      address addr,
+      std::uint8_t,
+      std::uint32_t,
+      periph::access_ctx) -> std::expected<void, popcorn::bus_error> override
+  {
+    stores.push_back(addr);
+    return {};
   }
 
   auto on_window_load(core::device_window&, address addr, std::uint8_t, periph::access_ctx)
@@ -2621,25 +2644,34 @@ public:
 
   std::vector<core::device_window*> windows;
   std::vector<address>              calls;
+  std::vector<address>              stores;
   std::uint64_t                     value{0x77};
 };
 
 struct window_rig
 {
-  bool      viewed{};
-  windower* made = nullptr;
-  rig       r{
+  bool                        viewed{};
+  bool                        routed{};
+  popcorn::arch::fault_policy faults{popcorn::arch::fault_policy::stop};
+  windower*                   made = nullptr;
+  rig                         r{
       u575(),
       true,
       "LPGPIO1",
-      {"CRC", [this](periph::model_context& ctx, popcorn::peripheral_desc const&) {
-         auto model = std::make_shared<windower>(ctx, viewed);
+      {"CRC",
+        [this](periph::model_context& ctx, popcorn::peripheral_desc const&) {
+         auto model = std::make_shared<windower>(ctx, viewed, routed);
          made       = model.get();
          return model;
-       }}
+       }},
+      faults
   };
 
-  explicit window_rig(bool with_view = false) : viewed{with_view}
+  explicit window_rig(
+      bool                        with_view   = false,
+      bool                        with_routed = false,
+      popcorn::arch::fault_policy policy      = popcorn::arch::fault_policy::stop)
+      : viewed{with_view}, routed{with_routed}, faults{policy}
   {
     REQUIRE(made != nullptr);
     popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_tzic, on_u575::gtzc1_tzsc});
@@ -2772,24 +2804,80 @@ TEST_CASE(
       CHECK(result.stopped->where.pc == mpcwm_base);
     }
   }
-  SUBCASE("a Secure fetch of a Non-secure sub-region, open then closed")
+  SUBCASE("a Secure fetch of a Non-secure sub-region, open, closed and outside the extent")
   {
     f.sub_region(0, 1);
     clear_events(r);
-    for(bool const open : {true, false})
+    auto const states = std::to_array<std::pair<core::window_state, bool>>({
+        {{.mode = core::window_mode::open},                                  true },
+        {{},                                                                 false},
+        {{.mode = core::window_mode::open, .first = 0x1000, .size = 0x1000}, false},
+    });
+    for(auto const& [state, flagged] : states)
     {
-      CAPTURE(open);
-      f.made->windows[0]->set_state(
-          open ? core::window_state{.mode = core::window_mode::open} : core::window_state{});
+      CAPTURE(state.size);
+      f.made->windows[0]->set_state(state);
       set(r, "r2", 0);
       set(r, "pc", mpcwm_base | 1u);
       auto const result = r.target->run_slice({.max_instructions = icount{2}});
       REQUIRE(result.stopped.has_value());
       CHECK(result.stopped->reason == popcorn::stop_reason::fault);
-      CHECK(f.flag() == open);
+      CHECK(f.flag() == flagged);
       clear_events(r);
     }
   }
+}
+
+TEST_CASE(
+    "silicon (RM0456 5.4.2) takes a fetch tzsc refuses on a window as a BusFault escalated to "
+    "HardFault, under enter_handler on a TrustZone U575")
+{
+  window_rig f{false, false, popcorn::arch::fault_policy::enter_handler};
+  auto&      r = f.r;
+  f.sub_region(0, 1);
+  clear_events(r);
+  REQUIRE(r.target->mem().write(mpcwm_base, 2, 0x2205));
+  REQUIRE(r.target->mem().write(mpcwm_base + 2, 2, bkpt));
+  put_code(r, handler_at, {bkpt});
+  REQUIRE(r.target->mem().write(vectors_at, 4, stack_top));
+  REQUIRE(r.target->mem().write(vectors_at + 4 * 3, 4, handler_at | 1u));
+  REQUIRE(r.target->mem().write(vtor, 4, vectors_at));
+  set(r, "msp", stack_top);
+  set(r, "r2", 0);
+  auto const run = run_from(r, mpcwm_base, icount{8}, icount{8});
+  CHECK(run.stopped.reason == popcorn::stop_reason::user);
+  CHECK(get(r, "pc") == handler_at + 2);
+  CHECK((get(r, "xpsr") & 0x1ff) == 3);
+  CHECK((word(r, hfsr) & hfsr_forced) != 0);
+  CHECK((word(r, cfsr) & cfsr_ibuserr) != 0);
+  CHECK(get(r, "r2") == 0);
+  CHECK(f.flag());
+}
+
+TEST_CASE(
+    "popcorn asks tzsc about a Non-secure CPU store to a Secure routed MPCWM4 window before the "
+    "route, as about a DMA store, on a TrustZone U575")
+{
+  window_rig f{false, true};
+  auto&      r      = f.r;
+  auto&      bus    = r.bus->services();
+  auto const dma_ns = bus_attrs{.by = initiator::dma, .secure = false};
+  auto const dma_s  = bus_attrs{.by = initiator::dma, .secure = true};
+  CHECK(
+      f.cpu(str_r1_r0, true, routed_base + 0x40, 0x5555'5555).reason == popcorn::stop_reason::user);
+  CHECK(f.made->stores.empty());
+  CHECK(f.flag());
+  clear_events(r);
+  CHECK(bus.write(routed_base + 0x44, 4, 0x6666, dma_ns).has_value());
+  CHECK(f.made->stores.empty());
+  CHECK(f.flag());
+  clear_events(r);
+  CHECK(
+      f.cpu(str_r1_r0, false, routed_base + 0x40, 0x5555'5555).reason
+      == popcorn::stop_reason::user);
+  CHECK(bus.write(routed_base + 0x44, 4, 0x6666, dma_s).has_value());
+  CHECK(f.made->stores == std::vector<address>{routed_base + 0x40, routed_base + 0x44});
+  CHECK_FALSE(f.flag());
 }
 
 TEST_CASE(

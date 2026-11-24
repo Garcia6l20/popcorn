@@ -1994,6 +1994,22 @@ struct machine::run_state
   [[nodiscard, gnu::cold, gnu::noinline]] auto window_unmaps_page(std::uint64_t page) const noexcept
       -> bool;
 
+  /** @brief Attributes of a CPU store to @p region that reached on_bad_access. */
+  [[nodiscard]] auto store_attrs(mapped_region const& region, address addr) const -> bus_attrs;
+
+  /**
+   * @brief The firewall's verdict on a CPU store to a window the engine maps without write, which
+   *        reaches on_bad_access before the bus filter: asked only when the window is open at the
+   *        state the engine serves and reaches the store, as the host store paths ask it after
+   *        the window gate. A read-zero verdict reports the store to the watches.
+   * @return The verdict, `allow` for a closed or out-of-extent window, which stays unmapped.
+   */
+  [[nodiscard, gnu::cold, gnu::noinline]] auto window_store_verdict(
+      mapped_region const& region,
+      address              addr,
+      std::uint8_t         size,
+      std::uint32_t        value) noexcept -> periph::bus_verdict;
+
   /**
    * @brief A CPU load the engine bus filter sees: stores the view's value in @p value and reports
    *        it to the watches when a view answers.

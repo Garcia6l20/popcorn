@@ -802,7 +802,20 @@ auto machine::run_state::on_bad_access(
   {
     auto const* const region = mapped_region::find(
         run.owner.memory_, static_cast<address>(addr), static_cast<std::size_t>(size));
-    if(region != nullptr
+    auto verdict = periph::bus_verdict::allow;
+    if(region != nullptr and region->gate and run.memory_filter) [[unlikely]]
+    {
+      verdict = run.window_store_verdict(
+          *region, static_cast<address>(addr), static_cast<std::uint8_t>(size),
+          static_cast<std::uint32_t>(value));
+      if(verdict == periph::bus_verdict::read_zero_write_ignore)
+      {
+        uc_ctl_drop_store(run.engine);
+        return true;
+      }
+    }
+    if(verdict == periph::bus_verdict::allow
+       and region != nullptr
        and region->controller != nullptr
        and (not region->gate or window_routes_store(*region, static_cast<address>(addr), size)))
     {
@@ -810,9 +823,7 @@ auto machine::run_state::on_bad_access(
         auto const done = run.dispatch_controller_write(
             *region, static_cast<address>(addr), static_cast<std::uint8_t>(size),
             static_cast<std::uint64_t>(value),
-            run.owner.options_.trustzone
-                ? run.arch->data_attrs(static_cast<address>(addr))
-                : bus_attrs{.by = initiator::cpu, .secure = region->desc->secure});
+            run.store_attrs(*region, static_cast<address>(addr)));
         if(not done)
         {
           run.record_bus_fault(static_cast<address>(addr), arch::memory_op::write);

@@ -3024,8 +3024,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "popcorn faults a CPU load or store of a closed, out-of-extent or unreadable window page under "
-    "a firewall read-zero verdict, as a host access does")
+    "popcorn faults a CPU load or store of a closed or out-of-extent window page and a load of an "
+    "unreadable one under a firewall read-zero verdict, as a host access does")
 {
   for(bool const live : {false, true})
   {
@@ -3079,6 +3079,8 @@ TEST_CASE(
       CHECK(store(base + 0x1040) == popcorn::stop_reason::fault);
       CHECK(stored(base + 0x1040) == 0xaaaa'aaaa);
       CHECK(firewall.memory_calls == 0);
+      CHECK(services.read(base + 0x1040, 4, dma_attrs).error() == popcorn::bus_error::unmapped);
+      CHECK(firewall.memory_calls == 0);
       CHECK(load(base + 0x40) == popcorn::stop_reason::user);
       CHECK(f.reg("r2") == 0);
       CHECK(firewall.memory_calls == 1);
@@ -3088,9 +3090,77 @@ TEST_CASE(
       f.window().set_state({.mode = core::window_mode::open, .read = false});
       CHECK(load(base + 0x40) == popcorn::stop_reason::fault);
       CHECK(firewall.memory_calls == 0);
+      CHECK(services.read(base + 0x40, 4, dma_attrs).error() == popcorn::bus_error::unmapped);
+      CHECK(firewall.memory_calls == 0);
       CHECK(store(base + 0x40) == popcorn::stop_reason::user);
       CHECK(stored(base + 0x40) == 0xaaaa'aaaa);
       CHECK(firewall.memory_calls == 1);
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn asks the firewall about a CPU store to a routed or unwritable window as about a DMA "
+    "store, before the route or the refusal")
+{
+  using popcorn::periph::bus_verdict;
+  struct leg
+  {
+    char const*        name;
+    core::window_store store;
+    bool               write;
+    bus_verdict        verdict;
+    bool               cpu_done;
+    bool               dma_done;
+    int                calls;
+  };
+  auto const legs = std::to_array<leg>({
+      {"routed, read-zero",     core::window_store::routed, true,  bus_verdict::read_zero_write_ignore,
+       true,                                                                                                   true,  0},
+      {"routed, bus error",     core::window_store::routed, true,  bus_verdict::bus_error,              false, false,
+       0                                                                                                               },
+      {"routed, allowed",       core::window_store::routed, true,  bus_verdict::allow,                  true,  true,  1},
+      {"unwritable, read-zero", core::window_store::direct, false,
+       bus_verdict::read_zero_write_ignore,                                                             true,  true,  0},
+      {"unwritable, bus error", core::window_store::direct, false, bus_verdict::bus_error,              false,
+       false,                                                                                                         0},
+      {"unwritable, allowed",   core::window_store::direct, false, bus_verdict::allow,                  false, false,
+       0                                                                                                               },
+  });
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    for(auto const& one : legs)
+    {
+      CAPTURE(one.name);
+      auto declared  = view_window();
+      declared.store = one.store;
+      rig   f{{declared}, live, {}, true};
+      auto& firewall       = f.gater->firewall;
+      auto& services       = core::machine_internals::services(*f.target);
+      firewall.page_from   = base;
+      firewall.page        = {.filter_data = true};
+      firewall.deny_first  = base;
+      firewall.deny_end    = base + 0x1000;
+      firewall.deny_writes = one.verdict != bus_verdict::allow;
+      firewall.verdict     = one.verdict;
+      REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+      f.window().set_state({.mode = core::window_mode::open, .write = one.write});
+      f.put16(sram_code, {0x600a, 0xbe00});
+      f.set("r1", base + 0x40);
+      f.set("r2", 0x1234'5678);
+      auto const cpu = f.run_from(sram_code).reason;
+      CHECK((cpu == popcorn::stop_reason::user) == one.cpu_done);
+      CHECK(firewall.memory_calls == 1);
+      CHECK(f.gater->memory_writes == one.calls);
+      CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
+      firewall.memory_calls  = 0;
+      f.gater->memory_writes = 0;
+      auto const dma         = services.write(base + 0x40, 4, 0x1234'5678, dma_attrs);
+      CHECK(dma.has_value() == one.dma_done);
+      CHECK(firewall.memory_calls == 1);
+      CHECK(f.gater->memory_writes == one.calls);
+      CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
     }
   }
 }

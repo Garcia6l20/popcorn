@@ -38,6 +38,7 @@ it at run time, routes its stores and watches its loads. The API is `popcorn/cor
   call sees the old state.
 - `store`: `direct` writes the bytes, `routed` calls the model's `on_memory_write`, `fault` and an
   open window without `write` refuse the store, a BusFault for the CPU and a transfer error for DMA.
+  The bus firewall judges the store first, see "Order of the checks".
 
 ## Loads
 
@@ -57,11 +58,19 @@ For a CPU, DMA or filtered debugger data access the machine asks, in order:
 1. The window gate: a closed window, an access outside the extent or a load of a window open
    without `read` fails as unmapped, and a floating window reads 0 and drops the store. The bus
    firewall never sees these accesses.
-2. The bus firewall, `periph::bus_firewall::check_memory`.
-3. The data view, for a load the firewall allows.
+2. The bus firewall, `periph::bus_firewall::check_memory`. A store it refuses or drops never
+   reaches the owner.
+3. For a load the firewall allows, the data view. For a store it allows, the store mode and
+   `write`: `direct` writes the bytes, `routed` calls the owner's `on_memory_write`, `fault` and
+   `write` clear refuse the store.
 
-The engine bus filter and the host paths follow the same order. The firewall comes before the view
-as MPCWM1 comes before OTFDEC in RM0481 Figure 1.
+The engine and the host paths follow the same order, also for a CPU store to a window the engine
+maps without write, which reaches the core through the engine's protection fault. The firewall
+comes before the view as MPCWM1 comes before OTFDEC in RM0481 Figure 1.
+
+For an instruction fetch, a closed or out-of-extent page faults with no firewall call. An open page
+is judged by the firewall's `memory_page` when the engine maps it, so a fetch the firewall refuses
+is a BusFault, with the firewall's event, before the window's `fetch` bit is tested.
 
 ## TrustZone
 
