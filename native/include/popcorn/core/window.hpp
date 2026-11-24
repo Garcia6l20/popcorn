@@ -26,11 +26,14 @@ enum class window_store : std::uint8_t
 /** @brief What the guest sees at a window's range. */
 enum class window_mode : std::uint8_t
 {
-  /** @brief No access reaches the host bytes. */
+  /** @brief No CPU, DMA or filtered debugger access reaches the host bytes. The unfiltered
+   * debugger and `machine::mem()` still do. */
   closed,
-  /** @brief Accesses reach the host bytes as the state's access bits allow. */
+  /** @brief CPU, DMA and filtered debugger accesses reach the host bytes as the state's access
+   * bits and extent allow. */
   open,
-  /** @brief The range reads as zero and ignores writes, as a `raz_wi` range does. */
+  /** @brief The range reads as zero and ignores writes, as a `raz_wi` range does, for the CPU,
+   * DMA and the filtered debugger. */
   floating,
 };
 

@@ -1,4 +1,5 @@
 #include <popcorn/core/errors.hpp>
+#include <popcorn/core/host.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/window.hpp>
 #include <popcorn/periph/model.hpp>
@@ -1309,4 +1310,182 @@ TEST_CASE("popcorn retires translated code when the unfiltered debugger rewrites
   f.window().set_state(open_exec());
   CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
   CHECK(f.reg("r0") == 2);
+}
+
+TEST_CASE("popcorn retires translated code when the host rewrites an open executable window")
+{
+  using popcorn::initiator;
+  for(int const leg : {0, 1, 2, 3})
+  {
+    CAPTURE(leg);
+    rig f{{exec_window()}};
+    f.put(base, {0x01, 0x20, 0x00, 0xbe});
+    f.window().set_state(open_exec());
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r0") == 1);
+    auto& services = core::machine_internals::services(*f.target);
+    switch(leg)
+    {
+      case 0:
+        f.put(base, {0x02, 0x20, 0x00, 0xbe});
+        break;
+      case 1:
+        CHECK(services.write(base, 4, 0xbe00'2002, initiator::dma).has_value());
+        break;
+      case 2:
+        CHECK(f.target->mem(true).write(base, 4, 0xbe00'2002).has_value());
+        break;
+      case 3:
+      {
+        std::vector<std::byte> const bytes{
+            std::byte{0x02}, std::byte{0x20}, std::byte{0x00}, std::byte{0xbe}};
+        CHECK(services.write_block(base, bytes, initiator::dma).has_value());
+        break;
+      }
+    }
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r0") == 2);
+  }
+}
+
+TEST_CASE(
+    "popcorn serves a granted DMA load by the window state and refills the flags on a failed apply")
+{
+  using popcorn::bus_error;
+  rig                f{{request("W0", base, 0x1'0000)}};
+  auto&              services = core::machine_internals::services(*f.target);
+  core::memory_grant grant{};
+  CHECK(f.target->mem().write(base, 4, 0xcafe).has_value());
+  CHECK(services.read(base, 4, dma_attrs, grant).error() == bus_error::unmapped);
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(services.read(base, 4, dma_attrs, grant).value() == 0xcafe);
+  CHECK(services.read(base, 4, dma_attrs, grant).value() == 0xcafe);
+  f.window().set_state({.mode = core::window_mode::floating});
+  CHECK(services.read(base, 4, dma_attrs, grant).value() == 0);
+  f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x1000});
+  CHECK(services.read(base, 4, dma_attrs, grant).error() == bus_error::unmapped);
+  CHECK(services.read(base + 0x1000, 4, dma_attrs, grant).has_value());
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(services.read(base, 4, dma_attrs, grant).value() == 0xcafe);
+  auto&      block   = *core::machine_internals::run(*f.target).window_blocks[0];
+  auto const size    = block.request.size;
+  block.request.size = 0x2000'0000;
+  CHECK_THROWS_AS(
+      f.window().set_state({.mode = core::window_mode::open}), popcorn::emulation_error);
+  block.request.size = size;
+  CHECK(f.window().state().mode == core::window_mode::closed);
+  CHECK(services.read(base, 4, dma_attrs).error() == bus_error::unmapped);
+  CHECK(services.read(base, 4, dma_attrs, grant).error() == bus_error::unmapped);
+  CHECK(services.write(base, 4, 1, dma_attrs).error() == bus_error::unmapped);
+  CHECK(services.read(base, 4, filtered_attrs).error() == bus_error::unmapped);
+}
+
+TEST_CASE("popcorn evaluates a condition over a window in every state from the stored bytes")
+{
+  rig f{{request("W0")}};
+  CHECK(f.target->mem().write(base + 0x40, 4, 0x1234).has_value());
+  core::condition const tested{
+      .where    = base + 0x40,
+      .size     = 4,
+      .bits     = 32,
+      .encoding = core::condition::kind::unsigned_int,
+      .compare  = core::condition::op::eq,
+      .value    = 0x1234,
+  };
+  CHECK(core::condition_holds(tested, *f.target));
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(core::condition_holds(tested, *f.target));
+  f.window().set_state({.mode = core::window_mode::floating});
+  CHECK(core::condition_holds(tested, *f.target));
+  CHECK(f.target->mem().is_plain_memory(base + 0x40, 4));
+}
+
+TEST_CASE("popcorn asks the firewall about a window access and the window state first for a store")
+{
+  using popcorn::bus_error;
+  rig   f{{{.name = "W0", .start = base, .size = 0x1'0000, .data_view = true}}, false, {}, true};
+  auto& services       = core::machine_internals::services(*f.target);
+  auto& firewall       = f.gater->firewall;
+  firewall.deny_first  = base;
+  firewall.deny_end    = base + 0x100;
+  firewall.deny_reads  = true;
+  firewall.deny_writes = true;
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(services.read(base, 4, dma_attrs).error() == bus_error::denied);
+  CHECK(services.write(base, 4, 1, dma_attrs).error() == bus_error::denied);
+  CHECK(services.read(base, 4, filtered_attrs).error() == bus_error::denied);
+  CHECK(services.read(base + 0x200, 4, dma_attrs).has_value());
+  CHECK(services.write(base + 0x200, 4, 1, dma_attrs).has_value());
+  CHECK(f.target->mem().read(base, 4).has_value());
+  f.window().set_state({});
+  CHECK(services.write(base, 4, 1, dma_attrs).error() == bus_error::unmapped);
+  firewall.verdict = popcorn::periph::bus_verdict::read_zero_write_ignore;
+  CHECK(services.write(base, 4, 1, dma_attrs).error() == bus_error::unmapped);
+  core::memory_grant grant{};
+  auto const         granted_store = services.write(base, 4, 1, dma_attrs, grant);
+  REQUIRE_FALSE(granted_store.has_value());
+  CHECK(granted_store.error() == bus_error::unmapped);
+  f.window().set_state({.mode = core::window_mode::floating});
+  CHECK(services.write(base, 4, 1, dma_attrs).has_value());
+  CHECK(f.target->mem().read(base, 4).value() == 0);
+}
+
+TEST_CASE("popcorn serves a host access across an open partial extent without the cold path")
+{
+  using popcorn::bus_error;
+  rig   f{{request("W0", base, 0x10'0000)}};
+  auto& services = core::machine_internals::services(*f.target);
+  f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x2000});
+  std::vector<std::byte> const bytes(0x1000, std::byte{0x33});
+  CHECK(services.write_block(base + 0x1000, bytes, popcorn::initiator::dma).has_value());
+  CHECK(f.target->mem().read(base + 0x1ffc, 4).value() == 0x33333333);
+  auto const crossing = services.write_block(base + 0x2800, bytes, popcorn::initiator::dma);
+  REQUIRE_FALSE(crossing.has_value());
+  CHECK(crossing.error().at == base + 0x3000);
+  CHECK(f.target->mem().read(base + 0x2ffc, 4).value() == 0x33333333);
+  CHECK(f.target->mem().read(base + 0x3000, 4).value() == 0);
+  std::vector<std::byte> out(0x1000);
+  CHECK(services.read_block(base + 0x1000, out, popcorn::initiator::dma).has_value());
+  CHECK(out == bytes);
+  auto const read_edge = services.read_block(base + 0x2800, out, popcorn::initiator::dma);
+  REQUIRE_FALSE(read_edge.has_value());
+  CHECK(read_edge.error().at == base + 0x3000);
+}
+
+TEST_CASE("popcorn splits a filtered block read at the edge of a window")
+{
+  constexpr popcorn::address edge = 0x200c'0000;
+  rig                        f{{{.name = "W0", .start = edge, .size = 0x1000}}};
+  CHECK(f.target->mem().write(edge, 4, 0xaabbccdd).has_value());
+  std::vector<std::byte> out(8);
+  auto const             closed = f.target->mem(true).read_block(edge - 4, out);
+  REQUIRE_FALSE(closed.has_value());
+  CHECK(closed.error().at == edge);
+  CHECK(f.target->mem().read_block(edge - 4, out).has_value());
+  f.window().set_state({.mode = core::window_mode::floating});
+  CHECK(f.target->mem(true).read_block(edge - 4, out).has_value());
+  CHECK(out[4] == std::byte{0});
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(f.target->mem(true).read_block(edge - 4, out).has_value());
+  CHECK(out[4] == std::byte{0xdd});
+}
+
+TEST_CASE("popcorn faults a CPU store to a routed window outside its open extent")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{
+        {{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed}},
+        live};
+    f.put(sram_code, {0x08, 0x60, 0x00, 0xbe});
+    f.window().set_state({.mode = core::window_mode::open, .first = 0x1000, .size = 0x1000});
+    f.set("r0", 0x55);
+    f.set("r1", base + 0x1010);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.gater->memory_writes == 1);
+    f.set("r1", base + 0x10);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::fault);
+    CHECK(f.gater->memory_writes == 1);
+  }
 }

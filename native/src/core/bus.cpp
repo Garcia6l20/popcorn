@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 namespace popcorn::core
@@ -46,11 +47,7 @@ constexpr auto unfiltered_debugger(bus_attrs attrs) noexcept -> bool
 template <typename Region>
 auto window_reaches(Region const& region, address addr, std::uint8_t size) noexcept -> bool
 {
-  auto const& state  = region.gate->state;
-  auto const  offset = std::uint64_t{addr} - region.desc->start;
-  auto const limit = state.size == ~std::uint32_t{} ? std::uint64_t{region.desc->size} - state.first
-                                                    : std::uint64_t{state.size};
-  return offset >= state.first and offset + size <= std::uint64_t{state.first} + limit;
+  return region.gate->reaches(region.desc->size, addr - region.desc->start, size);
 }
 
 template <typename Region>
@@ -116,7 +113,8 @@ template <typename Region>
 }
 
 template <typename Region>
-auto store_for(Region const& region, bus_attrs attrs, address addr, std::uint8_t size) noexcept
+[[gnu::always_inline]] inline auto
+    store_for(Region const& region, bus_attrs attrs, address addr, std::uint8_t size) noexcept
     -> store_route
 {
   if((attrs.by == initiator::debugger and (not attrs.filtered or not region.gate))
@@ -124,14 +122,40 @@ auto store_for(Region const& region, bus_attrs attrs, address addr, std::uint8_t
   {
     return store_route::store;
   }
+  if(addr >= region.write_lo and std::uint64_t{addr} + size <= region.write_hi)
+  {
+    return store_route::store;
+  }
   return store_elsewhere(region, addr, size);
+}
+
+template <typename Region>
+auto read_run(Region const& region, address at, bus_attrs attrs) noexcept -> std::size_t
+{
+  if(unfiltered_debugger(attrs) or not region.read_gated)
+  {
+    return region.remaining(at);
+  }
+  return at >= region.read_lo and at < region.read_hi ? region.read_hi - at : 0;
+}
+
+template <typename Region>
+auto write_run(Region const& region, address at, bus_attrs attrs) noexcept -> std::size_t
+{
+  if(unfiltered_debugger(attrs) or not region.write_gated)
+  {
+    return region.remaining(at);
+  }
+  return at >= region.write_lo and at < region.write_hi ? region.write_hi - at : 0;
 }
 
 template <typename Region>
 auto load_view_of(Region const& region, address addr, std::uint8_t size, bus_attrs attrs) noexcept
     -> load_view
 {
-  if(not region.read_gated or unfiltered_debugger(attrs)) [[likely]]
+  if(not region.read_gated
+     or unfiltered_debugger(attrs)
+     or (addr >= region.read_lo and std::uint64_t{addr} + size <= region.read_hi)) [[likely]]
   {
     return load_view::pass;
   }
@@ -201,6 +225,33 @@ auto write_outside_memory(
   return {};
 }
 
+}
+
+auto machine::run_state::check_store_window(
+    mapped_region const& region,
+    address              addr,
+    std::uint8_t         size,
+    bus_attrs            attrs) -> store_check
+{
+  switch(window_route(region, addr, size))
+  {
+    case store_route::unmapped:
+      return store_check::unmapped;
+    case store_route::drop:
+      return store_check::drop;
+    default:
+      break;
+  }
+  switch(check_memory(addr, size, attrs, arch::memory_op::write))
+  {
+    case periph::bus_verdict::allow:
+      break;
+    case periph::bus_verdict::read_zero_write_ignore:
+      return store_check::read_zero_write_ignore;
+    case periph::bus_verdict::bus_error:
+      return store_check::bus_error;
+  }
+  return store_check::allow;
 }
 
 [[gnu::always_inline]] inline auto machine::read_memory(
@@ -335,17 +386,23 @@ auto machine::do_write_granted(
   }
   if(not run_->granted(grant, addr, size))
   {
-    switch(run_->check_memory(addr, size, attrs, arch::memory_op::write))
+    switch(run_->check_store(*region, addr, size, attrs))
     {
-      case periph::bus_verdict::allow:
+      case run_state::store_check::allow:
         break;
-      case periph::bus_verdict::read_zero_write_ignore:
+      case run_state::store_check::read_zero_write_ignore:
         grant = {};
         run_->note_watched(addr, size, value, true, attrs.by);
         return {};
-      case periph::bus_verdict::bus_error:
+      case run_state::store_check::bus_error:
         grant = {};
         return std::unexpected(bus_error::denied);
+      case run_state::store_check::unmapped:
+        grant = {};
+        return std::unexpected(bus_error::unmapped);
+      case run_state::store_check::drop:
+        grant = {};
+        return {};
     }
     grant = run_->grant(*region->desc, addr, size, attrs, arch::memory_op::write);
   }
@@ -358,15 +415,19 @@ auto machine::do_write(address addr, std::uint8_t size, std::uint32_t value, bus
   auto const by = attrs.by;
   if(auto const* const region = mapped_region::find(memory_, addr, size))
   {
-    switch(run_->check_memory(addr, size, attrs, arch::memory_op::write))
+    switch(run_->check_store(*region, addr, size, attrs))
     {
-      case periph::bus_verdict::allow:
+      case run_state::store_check::allow:
         break;
-      case periph::bus_verdict::read_zero_write_ignore:
+      case run_state::store_check::read_zero_write_ignore:
         run_->note_watched(addr, size, value, true, by);
         return {};
-      case periph::bus_verdict::bus_error:
+      case run_state::store_check::bus_error:
         return std::unexpected(bus_error::denied);
+      case run_state::store_check::unmapped:
+        return std::unexpected(bus_error::unmapped);
+      case run_state::store_check::drop:
+        return {};
     }
     return write_memory(*region, addr, size, value, attrs);
   }
@@ -382,17 +443,18 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
   {
     auto const        at     = static_cast<address>(addr + done);
     auto const* const region = mapped_region::find(memory_, at, 1);
+    auto const        limit  = region == nullptr ? 0 : read_run(*region, at, attrs);
     auto const        misses = [&] {
       auto const first = region->offset + (at - region->desc->start);
-      auto const bytes = std::min(out.size() - done, region->remaining(at));
+      auto const bytes = std::min(out.size() - done, limit);
       return by != initiator::dma
           or run_->controller_runs.empty()
           or not run_->controller_block_hit(region->buffer.get(), first, first + bytes - 1);
     };
-    if(region != nullptr
-       and (unfiltered_debugger(attrs) or (not region->read_gated and run_->watches.empty() and not run_->filters_host(attrs) and misses())))
+    if(limit != 0
+       and (unfiltered_debugger(attrs) or (run_->watches.empty() and not run_->filters_host(attrs) and misses())))
     {
-      auto const run = std::min(out.size() - done, region->remaining(at));
+      auto const run = std::min(out.size() - done, limit);
       std::memcpy(out.data() + done, region->host(at), run);
       done += run;
       continue;
@@ -425,7 +487,8 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
     {
       return std::unexpected(block_error{.error = bus_error::denied, .at = at});
     }
-    auto const gated = region != nullptr and region->write_gated and not unfiltered_debugger(attrs);
+    auto const limit = region == nullptr ? 0 : write_run(*region, at, attrs);
+    auto const gated = region != nullptr and limit == 0;
     if(region != nullptr
        and not gated
        and (unfiltered_debugger(attrs) or (run_->watches.empty() and not run_->filters_host(attrs))))
@@ -433,23 +496,20 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
       auto const route = store_for(*region, attrs, at, 1);
       if(route == store_route::store)
       {
-        auto const run = std::min(in.size() - done, region->remaining(at));
+        auto const run = std::min(in.size() - done, limit);
         std::memcpy(region->host(at), in.data() + done, run);
         region->host_wrote(*run_, at, run);
         done += run;
         continue;
       }
-      if(route != store_route::route or not region->gate)
-      {
-        return std::unexpected(block_error{.error = bus_error::denied, .at = at});
-      }
+      return std::unexpected(block_error{.error = bus_error::denied, .at = at});
     }
     if(region != nullptr
        and not gated
        and run_->watches.empty()
        and store_for(*region, attrs, at, 1) == store_route::store)
     {
-      auto const  end   = done + std::min(in.size() - done, region->remaining(at));
+      auto const  end   = done + std::min(in.size() - done, limit);
       auto        first = at;
       std::size_t dirty = 0;
       auto const  flush = [&] { region->host_wrote(*run_, first, std::exchange(dirty, 0)); };

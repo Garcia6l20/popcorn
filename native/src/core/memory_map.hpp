@@ -122,6 +122,21 @@ constexpr auto bit_band_target(region_desc const& band, address addr, std::uint8
 /** @brief What the core keeps of a window beside its region. */
 struct window_gate
 {
+  /**
+   * @brief Whether the open extent holds every byte of an access.
+   * @param window_size Bytes in the window.
+   * @param offset Window offset of the access.
+   * @param size Access size in bytes.
+   */
+  [[nodiscard]] auto
+      reaches(std::uint64_t window_size, std::uint64_t offset, std::uint64_t size) const noexcept
+      -> bool
+  {
+    auto const limit =
+        state.size == ~std::uint32_t{} ? window_size - state.first : std::uint64_t{state.size};
+    return offset >= state.first and offset + size <= std::uint64_t{state.first} + limit;
+  }
+
   /** @brief How guest stores to the open window are served. */
   window_store store{window_store::direct};
   /** @brief Whether the owner refills the bytes. */
@@ -181,6 +196,16 @@ struct machine::mapped_region
   /** @brief Whether CPU, DMA and filtered debugger stores must ask the window state: set for a
    * window unless it is open, `direct` and writable over its whole extent. */
   bool write_gated{};
+  /** @brief Guest range [read_lo, read_hi) a CPU, DMA or filtered debugger load reaches while the
+   * window is open for loads, empty otherwise. */
+  std::uint64_t read_lo{};
+  /** @brief End of the range read_lo starts. */
+  std::uint64_t read_hi{};
+  /** @brief Guest range [write_lo, write_hi) a CPU, DMA or filtered debugger store writes
+   * directly, empty unless the window is open, `direct` and writable. */
+  std::uint64_t write_lo{};
+  /** @brief End of the range write_lo starts. */
+  std::uint64_t write_hi{};
   /** @brief Index over every region of the machine, set by build() on the first region only,
    * which find() reads. */
   std::shared_ptr<region_index const> index{};
@@ -236,6 +261,12 @@ struct machine::mapped_region
   static auto
       find(std::span<std::unique_ptr<mapped_region> const> memory, address addr, std::size_t size)
           -> mapped_region*;
+
+  /**
+   * @brief Recomputes the gate flags and the direct ranges from the window state. Every write of
+   *        gate->state calls it.
+   */
+  void refresh_gates() noexcept pre(gate.has_value());
 
   /** @brief Whether the region holds every byte of [@p addr, @p addr + @p size). */
   [[nodiscard]] auto contains(address addr, std::size_t size) const noexcept -> bool;

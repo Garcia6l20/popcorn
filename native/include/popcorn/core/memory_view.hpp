@@ -129,8 +129,10 @@ public:
       -> std::expected<void, block_error> pre(fits_address_space(addr, in.size()));
 
   /**
-   * @brief Whether [@p addr, @p addr + @p size) lies inside one mapped memory region, RAM, flash
-   *        or backup SRAM, and not in a peripheral window. Regions are fixed at construction, so
+   * @brief Whether [@p addr, @p addr + @p size) lies inside one mapped memory region, RAM, flash,
+   *        backup SRAM or a host-backed window, and not in a peripheral window. A window counts
+   *        in every state, closed and floating included: a condition reads it through the
+   *        unfiltered view, which sees the stored bytes. Regions are fixed at construction, so
    *        it holds for the machine's life and is safe while a slice runs.
    * @param addr First byte.
    * @param size Access size in bytes, 1 to 8.

@@ -1550,6 +1550,58 @@ struct machine::run_state
       check_memory(address addr, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
           -> periph::bus_verdict;
 
+  /** @brief What check_store() decides about a host store before it reaches memory. */
+  enum class store_check : std::uint8_t
+  {
+    /** @brief The store goes on. */
+    allow,
+    /** @brief The firewall ignores the store. */
+    read_zero_write_ignore,
+    /** @brief The firewall refuses the store. */
+    bus_error,
+    /** @brief The window the store targets is closed or the store is outside its extent. */
+    unmapped,
+    /** @brief The window the store targets is floating, the store is dropped. */
+    drop,
+  };
+
+  /**
+   * @brief Decides a host store for the window state and the firewall, the state first as for a
+   *        CPU store. Nothing is asked when no firewall filters host accesses.
+   * @param region Region of the store.
+   * @param addr First guest address.
+   * @param size Bytes.
+   * @param attrs Attributes of the store.
+   */
+  [[nodiscard]] auto
+      check_store(mapped_region const& region, address addr, std::uint8_t size, bus_attrs attrs)
+          -> store_check
+  {
+    static_assert(
+        static_cast<std::uint8_t>(periph::bus_verdict::allow)
+            == static_cast<std::uint8_t>(store_check::allow)
+        and static_cast<std::uint8_t>(periph::bus_verdict::read_zero_write_ignore)
+                == static_cast<std::uint8_t>(store_check::read_zero_write_ignore)
+        and static_cast<std::uint8_t>(periph::bus_verdict::bus_error)
+                == static_cast<std::uint8_t>(store_check::bus_error));
+    if(not filters_host(attrs)) [[likely]]
+    {
+      return store_check::allow;
+    }
+    if(region.write_gated) [[unlikely]]
+    {
+      return check_store_window(region, addr, size, attrs);
+    }
+    return static_cast<store_check>(check_memory(addr, size, attrs, arch::memory_op::write));
+  }
+
+  /** @brief check_store() for a gated window on a machine whose firewall filters host accesses. */
+  [[nodiscard]] auto check_store_window(
+      mapped_region const& region,
+      address              addr,
+      std::uint8_t         size,
+      bus_attrs            attrs) -> store_check;
+
   /** @brief Whether host accesses with @p attrs go through check_memory one at a time: CPU
    * and DMA accesses, and filtered debugger accesses. */
   [[nodiscard]] auto filters_host(bus_attrs attrs) const noexcept -> bool

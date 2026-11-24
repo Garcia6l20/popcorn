@@ -612,7 +612,8 @@ class MemoryRef[T: (int, float, bool)](Ref[T]):
         if not handle.is_plain_memory(layout.address, layout.size):
             raise ValueError(
                 f"{self.label} at {layout.address:#010x} is not plain memory: a condition reads"
-                " RAM, flash or backup SRAM, not a peripheral window or an unmapped address"
+                " RAM, flash, backup SRAM or a host-backed window, not a peripheral window or an"
+                " unmapped address"
             )
         native = _core.MemoryCondition()
         native.where = layout.address

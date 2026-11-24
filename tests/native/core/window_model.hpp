@@ -108,12 +108,29 @@ public:
       return {};
     }
 
-    auto check_memory(address, std::uint8_t, bus_attrs, arch::memory_op)
+    auto check_memory(address at, std::uint8_t, bus_attrs, arch::memory_op op)
         -> periph::bus_verdict override
     {
       ++memory_calls;
+      if(at >= deny_first
+         and at < deny_end
+         and (op == arch::memory_op::write ? deny_writes : deny_reads))
+      {
+        return verdict;
+      }
       return periph::bus_verdict::allow;
     }
+
+    /** @brief First address check_memory refuses. */
+    address deny_first{};
+    /** @brief End of the refused range. */
+    address deny_end{};
+    /** @brief Whether loads of the range are refused. */
+    bool deny_reads{};
+    /** @brief Whether stores of the range are refused. */
+    bool deny_writes{};
+    /** @brief What a refusal returns. */
+    periph::bus_verdict verdict{periph::bus_verdict::bus_error};
 
     /** @brief Calls of memory_page. */
     int page_calls{};

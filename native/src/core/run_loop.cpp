@@ -754,11 +754,15 @@ auto machine::run_state::stop_on_pending() -> bool
 
 namespace
 {
-[[gnu::cold, gnu::noinline]] auto window_routes_store(window_gate const& gate) noexcept -> bool
+template <typename Region>
+[[gnu::cold, gnu::noinline]] auto
+    window_routes_store(Region const& region, address addr, int size) noexcept -> bool
 {
+  auto const& gate = *region.gate;
   return gate.state.mode == window_mode::open
      and gate.state.write
-     and gate.store == window_store::routed;
+     and gate.store == window_store::routed
+     and gate.reaches(region.desc->size, addr - region.desc->start, static_cast<unsigned>(size));
 }
 }
 
@@ -777,7 +781,7 @@ auto machine::run_state::on_bad_access(
         run.owner.memory_, static_cast<address>(addr), static_cast<std::size_t>(size));
     if(region != nullptr
        and region->controller != nullptr
-       and (not region->gate or window_routes_store(*region->gate)))
+       and (not region->gate or window_routes_store(*region, static_cast<address>(addr), size)))
     {
       run.guarded([&] {
         auto const done = run.dispatch_controller_write(

@@ -410,6 +410,24 @@ auto machine::mapped_region::remaining(address addr) const noexcept -> std::size
   return static_cast<std::size_t>(region_end(*desc) - addr);
 }
 
+void machine::mapped_region::refresh_gates() noexcept
+{
+  auto const& state  = gate->state;
+  auto const  first  = std::uint64_t{desc->start} + state.first;
+  auto const  size   = state.size == ~std::uint32_t{} ? std::uint64_t{desc->size} - state.first
+                                                      : std::uint64_t{state.size};
+  auto const  open   = state.mode == window_mode::open and size != 0;
+  auto const  whole  = first == desc->start and size == desc->size;
+  auto const  reads  = open and state.read;
+  auto const  writes = open and state.write and gate->store == window_store::direct;
+  read_lo            = reads ? first : 0;
+  read_hi            = reads ? first + size : 0;
+  write_lo           = writes ? first : 0;
+  write_hi           = writes ? first + size : 0;
+  read_gated         = not(reads and whole);
+  write_gated        = not(writes and whole);
+}
+
 auto machine::mapped_region::host(address addr) const noexcept -> std::byte*
 {
   return buffer->bytes.get() + offset + (addr - desc->start);
