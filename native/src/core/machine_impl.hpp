@@ -1526,7 +1526,8 @@ struct machine::run_state
       bus_attrs          attrs,
       arch::memory_op    op) -> memory_grant;
 
-  /** @brief Installs the engine's bus filter when the firewall filters memory. */
+  /** @brief Installs the engine's bus filter when the firewall filters memory or a window
+   * declared `data_view`, with callbacks that ask the load views only in the second case. */
   void install_memory_filter();
 
   /**
@@ -1848,6 +1849,7 @@ struct machine::run_state
     [[nodiscard]] auto state() const noexcept -> window_state const& override;
     void               wrote(std::uint32_t offset, std::uint32_t size) override;
     void               watch_loads(std::uint32_t offset, std::uint32_t size, bool on) override;
+    void set_load_view(std::uint32_t offset, std::uint32_t size, load_view view) override;
   };
 
   /** @brief The firewall of a machine whose only memory filter is a data-view window: it allows
@@ -1913,6 +1915,75 @@ struct machine::run_state
 
   /** @brief Applies the window changes that waited for a block boundary. Outside the engine. */
   void apply_pending_windows();
+
+  /** @brief A range of a window whose data loads a view other than `normal` answers. */
+  struct load_view_span
+  {
+    /** @brief First guest address. */
+    std::uint64_t first{};
+    /** @brief End of the range. */
+    std::uint64_t end{};
+    /** @brief The view, `zero` or `notify`. */
+    load_view view{load_view::zero};
+    /** @brief The window holding the range. */
+    window_block* block{};
+
+    friend auto operator==(load_view_span const&, load_view_span const&) -> bool = default;
+  };
+
+  /** @brief Every load_view_span of the machine, sorted by first, disjoint, adjacent spans of one
+   * window and view merged. */
+  std::vector<load_view_span> load_views{};
+
+  /** @brief The window whose owner's on_window_load runs, null otherwise. */
+  window_block const* window_loading{};
+
+  /**
+   * @brief Sets @p view over [@p offset, @p offset + @p size) of @p block, then flushes the TLB
+   *        when the spans changed. Strong guarantee.
+   * @throws emulation_error when the engine refuses the flush.
+   */
+  void set_load_view(window_block& block, std::uint32_t offset, std::uint32_t size, load_view view);
+
+  /** @brief The lowest load_view_span overlapping [@p addr, @p addr + @p size), null when none. */
+  [[nodiscard]] auto view_at(std::uint64_t addr, std::uint64_t size) const noexcept
+      -> load_view_span const*;
+
+  /** @brief UC_BUS_FILTER_DATA when a load_view_span overlaps the engine page at @p page. */
+  [[nodiscard, gnu::cold, gnu::noinline]] auto view_page_bits(std::uint64_t page) const noexcept
+      -> unsigned;
+
+  /**
+   * @brief The value a view gives a load of @p span: 0 for `zero`, the owner's on_window_load
+   *        for `notify`, empty when the load reads the stored bytes.
+   * @param attrs Attributes of the load, before seen().
+   */
+  auto viewed_value(load_view_span const& span, address addr, std::uint8_t size, bus_attrs attrs)
+      -> std::optional<std::uint64_t>;
+
+  /**
+   * @brief A host load of an open window with a data view: the view's value, reported to the
+   *        watches, or empty when the load reads the stored bytes.
+   */
+  [[gnu::cold, gnu::noinline]] auto view_load(address addr, std::uint8_t size, bus_attrs attrs)
+      -> std::optional<std::uint32_t>;
+
+  /**
+   * @brief A CPU load the engine bus filter sees: stores the view's value in @p value and reports
+   *        it to the watches when a view answers.
+   * @return Whether a view answered.
+   */
+  [[gnu::cold, gnu::noinline]] auto engine_view_load(
+      std::uint64_t  addr,
+      unsigned       size,
+      uc_mem_attrs   attrs,
+      std::uint64_t* value) noexcept -> bool;
+
+  /**
+   * @brief Throws model_error naming @p what while an on_window_load call runs, whose engine
+   *        caller reads the TLB entry the call would flush.
+   */
+  void refuse_in_window_load(std::string_view what) const;
 
   /** @brief A `bit_band` region of the description, its alias window mapped as engine MMIO. */
   struct bit_band_window
@@ -2809,6 +2880,7 @@ struct machine::run_state
       std::uint8_t size,
       hook_kind    kind,
       std::int64_t value) noexcept;
+  template <bool viewed>
   static auto on_bus_page(
       uc_struct*    engine,
       std::uint64_t page,
@@ -2816,6 +2888,7 @@ struct machine::run_state
       uc_mem_attrs  attrs,
       uc_mem_type   type,
       void*         user) noexcept -> unsigned;
+  template <bool viewed>
   static auto on_bus_access(
       uc_struct*     engine,
       std::uint64_t  addr,

@@ -37,6 +37,18 @@ enum class window_mode : std::uint8_t
   floating,
 };
 
+/** @brief What a data load of a range of a window declared with `data_view` returns. */
+enum class load_view : std::uint8_t
+{
+  /** @brief The stored bytes. */
+  normal,
+  /** @brief Zero, with no bus error and no model call. */
+  zero,
+  /** @brief The value the declaring model's `on_window_load` returns, or the stored bytes when it
+   * returns none. */
+  notify,
+};
+
 /** @brief Declaration of a window, the guest range a model backs with host memory. */
 struct window_request
 {
@@ -126,6 +138,7 @@ public:
    * @throws config_error keyed `windows[<name>].state` when `first` or `size` is not a multiple
    *         of the engine page size or the extent leaves the window.
    * @throws emulation_error when the engine refuses a protection change.
+   * @throws model_error when called from `on_window_load`.
    * @throws machine_running when called from the host thread of a running machine.
    */
   virtual void set_state(window_state const& state) = 0;
@@ -149,11 +162,11 @@ public:
    *        @p offset + @p size) to the declaring model's `on_memory_read`, once per load and
    *        before the load reads its bytes, so the model may change them in the call. Fetches,
    *        vector reads, exception stacking and unfiltered debugger reads are not reported, nor
-   *        is a load while the window is closed or floating, nor one that crosses the end of the
-   *        window. Callable once the machine attached its models. The hooks cover whole engine
-   *        pages: each load starting on a watched page takes the engine's slow path, and each slow
-   *        path load of the machine walks the hooks at about 1 ns each. A gate change keeps the
-   *        watch.
+   *        is a load while the window is closed or floating, nor one that crosses an edge of the
+   *        window, nor one a data view answers, see set_load_view(). Callable once the machine
+   *        attached its models. The hooks cover whole engine pages: each load starting on a
+   *        watched page takes the engine's slow path, and each slow path load of the machine
+   *        walks the hooks at about 1 ns each. A gate change keeps the watch.
    * @param offset First watched byte, a window offset.
    * @param size Watched bytes, at least 1.
    * @param on Whether the range is watched. Watching a range twice and unwatching a range never
@@ -161,8 +174,29 @@ public:
    * @throws config_error keyed `windows[<name>].watch_loads` when the range leaves the window or
    *         the machine has not attached its models yet.
    * @throws emulation_error when the engine refuses a hook.
+   * @throws model_error when called from `on_window_load`.
    */
   virtual void watch_loads(std::uint32_t offset, std::uint32_t size, bool on) = 0;
+
+  /**
+   * @brief Sets what CPU, DMA and filtered debugger data loads of [@p offset, @p offset +
+   *        @p size) return while the window is open for loads, until the next call over the
+   *        range. A load that overlaps a `zero` or `notify` range takes that range's view, a
+   *        load over two takes the lower one's. Fetches, the unfiltered debugger and
+   *        `machine::mem()` keep reading the stored bytes, so the range still executes its code.
+   *        A load the view answers is not reported to `on_memory_read`. Each change flushes the
+   *        engine's TLB, and every load of an engine page that holds a `zero` or `notify` range
+   *        takes the engine's slow path through the bus filter. The view applies at once, also to
+   *        the rest of the translated block of the call.
+   * @param offset First byte, a window offset.
+   * @param size Bytes, at least 1.
+   * @param view The view.
+   * @throws config_error keyed `windows[<name>].load_view` when the window was declared without
+   *         `data_view` or the range is empty or leaves the window.
+   * @throws model_error when called from `on_window_load`.
+   * @throws machine_running when called from the host thread of a running machine.
+   */
+  virtual void set_load_view(std::uint32_t offset, std::uint32_t size, load_view view) = 0;
 
 protected:
   /** @brief Destroys the window, only through the machine. */

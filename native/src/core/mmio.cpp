@@ -528,6 +528,7 @@ void machine::do_install_firewall(periph::bus_firewall& firewall)
 
 void machine::do_memory_policy_changed()
 {
+  run_->refuse_in_window_load("memory_policy_changed");
   ++run_->memory_generation;
   if(run_->memory_filter)
   {
@@ -550,7 +551,10 @@ void machine::run_state::install_memory_filter()
   std::uint32_t page = 0;
   check(uc_ctl_get_page_size(engine, &page), "reading the engine page size");
   filter_page_bytes = page;
-  check(install_bus_filter<&on_bus_page, &on_bus_access>(), "installing the bus filter");
+  check(
+      data_view ? install_bus_filter<&on_bus_page<true>, &on_bus_access<true>>()
+                : install_bus_filter<&on_bus_page<false>, &on_bus_access<false>>(),
+      "installing the bus filter");
   memory_filter = true;
 }
 
@@ -587,6 +591,7 @@ auto machine::run_state::grant(
   return {.generation = memory_generation, .first = first, .last = last};
 }
 
+template <bool viewed>
 [[gnu::hot]] auto machine::run_state::on_bus_page(
     uc_struct*,
     std::uint64_t page,
@@ -614,9 +619,125 @@ auto machine::run_state::grant(
          | (verdict.fetch_each ? unsigned{UC_BUS_FETCH_EACH} | UC_BUS_FETCH_WINDOW(window) : 0u);
     return false;
   });
+  if constexpr(viewed)
+  {
+    if(not run.load_views.empty())
+    {
+      bits |= run.view_page_bits(page);
+    }
+  }
   return bits;
 }
 
+auto machine::run_state::view_at(std::uint64_t addr, std::uint64_t size) const noexcept
+    -> load_view_span const*
+{
+  auto const after = std::ranges::upper_bound(
+      load_views, addr + size - 1, std::ranges::less{}, &load_view_span::first);
+  auto const found = std::ranges::upper_bound(
+      load_views.begin(), after, addr, std::ranges::less{}, &load_view_span::end);
+  return found == after ? nullptr : &*found;
+}
+
+auto machine::run_state::view_page_bits(std::uint64_t page) const noexcept -> unsigned
+{
+  return view_at(page, filter_page_bytes) != nullptr ? unsigned{UC_BUS_FILTER_DATA} : 0u;
+}
+
+auto machine::run_state::viewed_value(
+    load_view_span const& span,
+    address               addr,
+    std::uint8_t          size,
+    bus_attrs             attrs) -> std::optional<std::uint64_t>
+{
+  if(span.view == load_view::zero)
+  {
+    return 0u;
+  }
+  auto&                        block = *span.block;
+  auto const                   hz    = owner.clock_.instruction_hz();
+  auto const*                  outer = std::exchange(window_loading, &block);
+  std::optional<std::uint64_t> value;
+  try
+  {
+    handler_scope const scope{in_handler};
+    value = block.region->controller->on_window_load(
+        block, addr, size, context_of(seen(attrs), block.region->desc->secure));
+  }
+  catch(...)
+  {
+    window_loading = outer;
+    throw;
+  }
+  window_loading = outer;
+  after_model(hz);
+  return value;
+}
+
+auto machine::run_state::view_load(address addr, std::uint8_t size, bus_attrs attrs)
+    -> std::optional<std::uint32_t>
+{
+  auto const* const span = view_at(addr, size);
+  if(span == nullptr)
+  {
+    return std::nullopt;
+  }
+  auto const value = viewed_value(*span, addr, size, attrs);
+  if(not value)
+  {
+    return std::nullopt;
+  }
+  auto const word = static_cast<std::uint32_t>(*value) & size_mask(size);
+  note_watched(addr, size, word, false, attrs.by);
+  return word;
+}
+
+auto machine::run_state::engine_view_load(
+    std::uint64_t  addr,
+    unsigned       size,
+    uc_mem_attrs   attrs,
+    std::uint64_t* value) noexcept -> bool
+{
+  auto const* const span = view_at(addr, size);
+  if(span == nullptr)
+  {
+    return false;
+  }
+  auto const& region = *span->block->region;
+  auto const  at     = static_cast<address>(addr);
+  auto const  bytes  = static_cast<std::uint8_t>(size);
+  if(not region.contains(at, bytes) or not region.reads_stored_bytes(at, bytes))
+  {
+    return false;
+  }
+  auto answered = false;
+  guarded([&] {
+    auto const viewed =
+        raising_access([&] { return viewed_value(*span, at, bytes, cpu_attrs(attrs)); });
+    if(viewed)
+    {
+      *value   = size >= 8 ? *viewed : *viewed & ((std::uint64_t{1} << (8 * size)) - 1);
+      answered = true;
+      note_watched(at, bytes, static_cast<std::uint32_t>(*value), false, initiator::cpu);
+    }
+    return false;
+  });
+  return answered;
+}
+
+void machine::run_state::refuse_in_window_load(std::string_view what) const
+{
+  if(window_loading != nullptr) [[unlikely]]
+  {
+    auto const found = std::ranges::find_if(
+        window_blocks, [&](auto const& block) { return block.get() == window_loading; });
+    throw model_error(
+        window_infos[static_cast<std::size_t>(found - window_blocks.begin())].controller,
+        std::format("on_window_load: {}", what), 0);
+  }
+}
+
+template <bool viewed>
 auto machine::run_state::on_bus_access(
     uc_struct*,
     std::uint64_t  addr,
@@ -626,8 +747,17 @@ auto machine::run_state::on_bus_access(
     std::uint64_t* value,
     void*          user) noexcept -> int
 {
-  auto& run     = *static_cast<run_state*>(user);
-  auto  verdict = periph::bus_verdict::allow;
+  auto& run = *static_cast<run_state*>(user);
+  if constexpr(viewed)
+  {
+    if(type != UC_MEM_WRITE
+       and not run.load_views.empty()
+       and run.engine_view_load(addr, size, attrs, value))
+    {
+      return UC_BUS_RAZ_WI;
+    }
+  }
+  auto verdict = periph::bus_verdict::allow;
   run.guarded([&] {
     auto const op = type == UC_MEM_WRITE ? arch::memory_op::write : arch::memory_op::read;
     verdict       = run.raising_access([&] {

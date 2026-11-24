@@ -229,6 +229,31 @@ public:
   {}
 
   /**
+   * @brief A CPU, DMA or filtered debugger data load overlapped a `notify` range of a window the
+   *        model declared, see core::device_window::set_load_view. Called once per load, before
+   *        the load reads anything, with the GIL released: from the engine's bus filter for a CPU
+   *        load, on the machine thread for a DMA load, from the filtered core::memory_view call
+   *        for a debugger load. The call may end the run after the instruction or the slice, and
+   *        may not change a window's state, view or load watch, nor call
+   *        core::machine_services::memory_policy_changed: those throw model_error, which stops
+   *        the run. The default returns nothing.
+   * @param window The window.
+   * @param addr Address loaded.
+   * @param size Load size in bytes, 8 for a 64-bit CPU load.
+   * @param ctx Where, when and by whom the load happened.
+   * @return The value the load returns, right-aligned to @p size, with no bus error. Nothing lets
+   *         the load read the stored bytes as for a `normal` range.
+   */
+  virtual auto on_window_load(
+      [[maybe_unused]] core::device_window& window,
+      [[maybe_unused]] address              addr,
+      [[maybe_unused]] std::uint8_t         size,
+      [[maybe_unused]] access_ctx           ctx) -> std::optional<std::uint64_t>
+  {
+    return std::nullopt;
+  }
+
+  /**
    * @brief Handles an event the model scheduled, when virtual time reaches it.
    * @param kind Event kind the model chose when scheduling, the `kind` of the event id.
    * @param payload Payload the model passed when scheduling.

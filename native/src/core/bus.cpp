@@ -45,7 +45,8 @@ auto window_reaches(Region const& region, address addr, std::uint8_t size) noexc
 
 template <typename Region>
 [[gnu::cold, gnu::noinline]] auto
-    window_load_view(Region const& region, address addr, std::uint8_t size) noexcept -> load_view
+    window_load_outcome(Region const& region, address addr, std::uint8_t size) noexcept
+    -> load_outcome
 {
   return region.window_load(addr, size);
 }
@@ -133,16 +134,19 @@ auto write_run(Region const& region, address at, bus_attrs attrs) noexcept -> st
 }
 
 template <typename Region>
-auto load_view_of(Region const& region, address addr, std::uint8_t size, bus_attrs attrs) noexcept
-    -> load_view
+auto load_outcome_of(
+    Region const& region,
+    address       addr,
+    std::uint8_t  size,
+    bus_attrs     attrs) noexcept -> load_outcome
 {
   if(not region.read_gated
      or unfiltered_debugger(attrs)
      or (addr >= region.read_lo and std::uint64_t{addr} + size <= region.read_hi)) [[likely]]
   {
-    return load_view::pass;
+    return load_outcome::pass;
   }
-  return window_load_view(region, addr, size);
+  return window_load_outcome(region, addr, size);
 }
 }
 
@@ -261,17 +265,24 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
     grant = {};
     return read_outside_memory(*run_, engine_.get(), addr, size, attrs);
   }
-  switch(load_view_of(*region, addr, size, attrs))
+  switch(load_outcome_of(*region, addr, size, attrs))
   {
-    case load_view::pass:
+    case load_outcome::pass:
       break;
-    case load_view::unmapped:
+    case load_outcome::unmapped:
       grant = {};
       return std::unexpected(bus_error::unmapped);
-    case load_view::zero:
+    case load_outcome::zero:
       grant = {};
       run_->note_floating(*region, addr, false, attrs.by);
       return 0u;
+    case load_outcome::view:
+      if(auto const viewed = run_->view_load(addr, size, attrs))
+      {
+        grant = {};
+        return *viewed;
+      }
+      break;
   }
   if(not run_->granted(grant, addr, size))
   {
@@ -298,15 +309,21 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
   auto const by = attrs.by;
   if(auto const* const region = mapped_region::find(memory_, addr, size))
   {
-    switch(load_view_of(*region, addr, size, attrs))
+    switch(load_outcome_of(*region, addr, size, attrs))
     {
-      case load_view::pass:
+      case load_outcome::pass:
         break;
-      case load_view::unmapped:
+      case load_outcome::unmapped:
         return std::unexpected(bus_error::unmapped);
-      case load_view::zero:
+      case load_outcome::zero:
         run_->note_floating(*region, addr, false, by);
         return 0u;
+      case load_outcome::view:
+        if(auto const viewed = run_->view_load(addr, size, attrs))
+        {
+          return *viewed;
+        }
+        break;
     }
     switch(run_->check_memory(addr, size, attrs, arch::memory_op::read))
     {

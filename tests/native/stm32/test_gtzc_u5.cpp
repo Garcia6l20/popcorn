@@ -141,7 +141,11 @@ struct rig
   probe*                           bus{};
   popcorn::part_description const* part = &u575();
 
-  rig(popcorn::part_description const& on, bool trustzone, std::string_view host) : part{&on}
+  rig(popcorn::part_description const&                     on,
+      bool                                                 trustzone,
+      std::string_view                                     host,
+      std::pair<std::string, periph::model_factory> const& extra = {})
+      : part{&on}
   {
     stm32::register_builtin_models();
     auto options   = popcorn::testing::stm32_options();
@@ -156,6 +160,10 @@ struct rig
           bus       = made.get();
           return made;
         });
+    if(extra.second)
+    {
+      options.models.insert_or_assign(extra.first, extra.second);
+    }
     target = std::make_unique<core::machine>(on, popcorn::arch::armv8m::factory(), options);
     target->reset();
   }
@@ -2478,4 +2486,102 @@ TEST_CASE("gap_extent spans from the nearest window below to the byte before the
   CHECK(below.first == 0);
   CHECK(below.last == 0xfffe'ffff);
 }
+}
+
+namespace
+{
+constexpr address view_base = 0x6000'0000;
+
+class viewer final : public popcorn::testing::inert_model
+{
+public:
+  explicit viewer(periph::model_context& ctx)
+      : window{&ctx.declare_window(
+            {.name       = "VIEW",
+             .start      = view_base,
+             .size       = 0x1'0000,
+             .executable = true,
+             .data_view  = true})}
+  {}
+
+  core::device_window* window;
+};
+}
+
+TEST_CASE("popcorn composes a data view with the tzsc verdict on a TrustZone U575, the view first")
+{
+  viewer*   made = nullptr;
+  rig const r{
+      u575(),
+      true,
+      "LPGPIO1",
+      {"CRC", [&made](periph::model_context& ctx, popcorn::peripheral_desc const&) {
+         auto model = std::make_shared<viewer>(ctx);
+         made       = model.get();
+         return model;
+       }}
+  };
+  REQUIRE(made != nullptr);
+  auto& run = core::machine_internals::run(*r.target);
+  CHECK(run.firewall == dynamic_cast<periph::bus_firewall*>(r.target->model("GTZC1_TZSC")));
+  CHECK(run.memory_filter);
+  popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_mpcbb1});
+  REQUIRE(r.target->mem().write(view_base + 0x40, 4, 0xaaaa'aaaa));
+  REQUIRE(r.target->mem().write(view_base + 0x80, 4, 0xbbbb'bbbb));
+  REQUIRE(r.target->mem().write(sram1 + 0x800, 4, 0x1234'5678));
+  made->window->set_state({.mode = core::window_mode::open});
+  core::memory_grant grant{};
+  auto&              services = r.bus->services();
+  CHECK(services.read(view_base + 0x40, 4, {.by = initiator::dma}, grant).value() == 0xaaaa'aaaa);
+  made->window->set_load_view(0x40, 4, core::load_view::zero);
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    run_cpu(r, {.insn = ldr_r2_r0, .nonsecure = nonsecure}, view_base + 0x40, 0);
+    CHECK(get(r, "r2") == 0);
+    run_cpu(r, {.insn = ldr_r2_r0, .nonsecure = nonsecure}, view_base + 0x80, 0);
+    CHECK(get(r, "r2") == 0xbbbb'bbbb);
+    CHECK(
+        services.read(view_base + 0x40, 4, {.by = initiator::dma, .secure = not nonsecure}).value()
+        == 0);
+  }
+  run_cpu(r, {.insn = ldr_r2_r0, .nonsecure = true}, sram1 + 0x800, 0);
+  CHECK(get(r, "r2") == 0);
+  run_cpu(r, {.insn = ldr_r2_r0}, sram1 + 0x800, 0);
+  CHECK(get(r, "r2") == 0x1234'5678);
+  CHECK(services.read(view_base + 0x40, 4, {.by = initiator::dma}, grant).value() == 0);
+  made->window->set_load_view(0x40, 4, core::load_view::normal);
+  CHECK(services.read(view_base + 0x40, 4, {.by = initiator::dma}, grant).value() == 0xaaaa'aaaa);
+  made->window->set_load_view(0, 0x10, core::load_view::zero);
+  REQUIRE(r.target->mem().write(view_base, 2, 0x2205));
+  REQUIRE(r.target->mem().write(view_base + 2, 2, bkpt));
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    enter_state(r, nonsecure);
+    set(r, "r2", 0);
+    set(r, "pc", view_base | 1u);
+    auto const result = r.target->run_slice({.max_instructions = icount{2}});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == popcorn::stop_reason::user);
+    CHECK(get(r, "r2") == 5);
+    enter_state(r, false);
+  }
+  REQUIRE(r.target->mem().write(view_base + 8, 4, 0xdddd'dddd));
+  for(int cycle = 0; cycle < 3; ++cycle)
+  {
+    CAPTURE(cycle);
+    made->window->set_state({});
+    block_bits(r, code_at, true, true);
+    REQUIRE(r.target->mem().write(code_at, 2, ldr_r2_r0));
+    REQUIRE(r.target->mem().write(code_at + 2, 2, bkpt));
+    set(r, "r0", view_base + 8);
+    set(r, "pc", code_at | 1u);
+    auto const closed = r.target->run_slice({.max_instructions = icount{2}});
+    REQUIRE(closed.stopped.has_value());
+    CHECK(closed.stopped->reason == popcorn::stop_reason::fault);
+    made->window->set_state({.mode = core::window_mode::open});
+    run_cpu(r, {.insn = ldr_r2_r0}, view_base + 8, 0);
+    CHECK(get(r, "r2") == 0);
+  }
 }

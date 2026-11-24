@@ -102,11 +102,11 @@ public:
       return periph::bus_verdict::allow;
     }
 
-    auto memory_page(address, std::uint32_t, address, bus_attrs, arch::memory_op)
+    auto memory_page(address at, std::uint32_t, address, bus_attrs, arch::memory_op)
         -> periph::page_verdict override
     {
       ++page_calls;
-      return {};
+      return at >= page_from ? page : periph::page_verdict{};
     }
 
     auto check_memory(address at, std::uint8_t, bus_attrs, arch::memory_op op)
@@ -132,6 +132,10 @@ public:
     bool deny_writes{};
     /** @brief What a refusal returns. */
     periph::bus_verdict verdict{periph::bus_verdict::bus_error};
+    /** @brief What memory_page returns for a page at or above page_from. */
+    periph::page_verdict page{};
+    /** @brief First page address memory_page returns page for. */
+    address page_from{};
 
     /** @brief Calls of memory_page. */
     int page_calls{};
@@ -214,6 +218,20 @@ public:
     }
   }
 
+  auto on_window_load(
+      core::device_window& window,
+      address              addr,
+      std::uint8_t         size,
+      periph::access_ctx   ctx) -> std::optional<std::uint64_t> override
+  {
+    viewed.push_back({addr, size, 0, ctx.by});
+    if(on_view)
+    {
+      return on_view(*this, window);
+    }
+    return view_value;
+  }
+
   struct seen_store
   {
     address       addr{};
@@ -232,6 +250,14 @@ public:
   std::optional<bus_error> store_error;
   /** @brief Called by every load reported. */
   std::move_only_function<void(window_gater&)> on_load;
+
+  /** @brief Loads of a `notify` view reported to the model, in order, value unused. */
+  std::vector<seen_store> viewed;
+  /** @brief What on_window_load returns when on_view is empty. */
+  std::optional<std::uint64_t> view_value;
+  /** @brief Called by every on_window_load, its result returned. */
+  std::move_only_function<std::optional<std::uint64_t>(window_gater&, core::device_window&)>
+      on_view;
 
   /** @brief The windows, in declaration order. */
   std::vector<core::device_window*> windows;

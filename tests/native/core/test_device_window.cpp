@@ -2482,3 +2482,472 @@ TEST_CASE("popcorn stops a CPU load of a floating window with model_error under 
   f.set("r1", base + 0x40);
   CHECK_THROWS_AS(f.run_from(sram_code), popcorn::model_error);
 }
+
+namespace
+{
+auto view_window(std::string name = "V0") -> core::window_request
+{
+  return {
+      .name       = std::move(name),
+      .start      = base,
+      .size       = 0x1'0000,
+      .executable = true,
+      .data_view  = true};
+}
+}
+
+TEST_CASE("popcorn refuses a load view without data_view, outside the window or while it runs")
+{
+  rig f{
+      {request("W0"),
+       {.name = "V0", .start = base + 0x10'0000, .size = 0x1000, .data_view = true}}
+  };
+  auto&      run    = core::machine_internals::run(*f.target);
+  auto const key_of = [](auto&& call) -> std::string {
+    try
+    {
+      call();
+    }
+    catch(popcorn::config_error const& error)
+    {
+      return error.key();
+    }
+    return {};
+  };
+  CHECK(
+      key_of([&] { f.window(0).set_load_view(0, 4, core::load_view::zero); })
+      == "windows[W0].load_view");
+  CHECK(
+      key_of([&] { f.window(1).set_load_view(0, 0, core::load_view::zero); })
+      == "windows[V0].load_view");
+  CHECK(
+      key_of([&] { f.window(1).set_load_view(0xffc, 8, core::load_view::zero); })
+      == "windows[V0].load_view");
+  CHECK(run.load_views.empty());
+  f.window(1).set_state({.mode = core::window_mode::open});
+  CHECK_FALSE(run.window_blocks[1]->region->read_gated);
+  run.running = true;
+  CHECK_THROWS_AS(f.window(1).set_load_view(0, 4, core::load_view::zero), popcorn::machine_running);
+  CHECK(run.load_views.empty());
+  run.in_handler = true;
+  CHECK_NOTHROW(f.window(1).set_load_view(0, 4, core::load_view::zero));
+  run.in_handler = false;
+  run.running    = false;
+  CHECK(run.load_views.size() == 1);
+  CHECK(run.window_blocks[1]->region->read_gated);
+  CHECK_FALSE(run.window_blocks[0]->region->gate->viewed);
+}
+
+TEST_CASE(
+    "popcorn answers CPU, DMA and filtered debugger loads of a zero view with 0 and runs its code")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{view_window()}, live};
+    f.put16(base, {0x2001, 0x680a, 0xbe00});
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+    REQUIRE(f.target->mem().write(base + 0x1040, 4, 0xbbbb'bbbb).has_value());
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0, 0x1000, core::load_view::zero);
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r0") == 1);
+    CHECK(f.reg("r2") == 0);
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+    CHECK(services.read(base + 0x40, 4, filtered_attrs).value() == 0);
+    CHECK(f.target->mem(true).read(base + 0x40, 4).value() == 0);
+    CHECK(services.read(base + 0x40, 4, raw_attrs).value() == 0xaaaa'aaaa);
+    CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
+    std::vector<std::byte> dma_block(8);
+    CHECK(services.read_block(base + 0x40, dma_block, popcorn::initiator::dma).has_value());
+    CHECK(dma_block == std::vector<std::byte>(8));
+    CHECK(services.read(base + 0x1040, 4, dma_attrs).value() == 0xbbbb'bbbb);
+    f.set("r1", base + 0x1040);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r2") == 0xbbbb'bbbb);
+    CHECK(f.gater->viewed.empty());
+    f.window().set_load_view(0, 0x1000, core::load_view::normal);
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r2") == 0xaaaa'aaaa);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0xaaaa'aaaa);
+    CHECK_FALSE(f.gate().viewed);
+  }
+}
+
+TEST_CASE("popcorn applies a load view smaller than a page to its own bytes only")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{view_window()}, live};
+    for(std::uint32_t word = 0; word < 4; ++word)
+    {
+      REQUIRE(
+          f.target->mem().write(base + 0x3c + 4 * word, 4, 0x0a0a'0a0au * (word + 1)).has_value());
+    }
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 8, core::load_view::zero);
+    f.put16(sram_code, {0x680a, 0x684b, 0x688c, 0x68cd, 0xbe00});
+    f.set("r1", base + 0x3c);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r2") == 0x0a0a'0a0a);
+    CHECK(f.reg("r3") == 0);
+    CHECK(f.reg("r4") == 0);
+    CHECK(f.reg("r5") == 0x2828'2828);
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.read(base + 0x3c, 4, dma_attrs).value() == 0x0a0a'0a0a);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+    CHECK(services.read(base + 0x47, 1, dma_attrs).value() == 0);
+    CHECK(services.read(base + 0x48, 4, dma_attrs).value() == 0x2828'2828);
+  }
+}
+
+TEST_CASE("popcorn calls on_window_load once per load of a notify view and returns its value")
+{
+  using popcorn::initiator;
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{view_window()}, live};
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xcccc'cccc).has_value());
+    f.window().set_state(open_exec());
+    f.window().watch_loads(0x40, 4, true);
+    f.window().set_load_view(0x40, 4, core::load_view::notify);
+    f.gater->view_value = 0x1122'3344'5566'7788u;
+    f.put16(sram_code, {0x780a, 0x880b, 0x680c, 0xbe00});
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r2") == 0x88);
+    CHECK(f.reg("r3") == 0x7788);
+    CHECK(f.reg("r4") == 0x5566'7788);
+    using seen = window_gater::seen_store;
+    CHECK(
+        f.gater->viewed
+        == std::vector<seen>{
+            {base + 0x40, 1, 0, initiator::cpu},
+            {base + 0x40, 2, 0, initiator::cpu},
+            {base + 0x40, 4, 0, initiator::cpu}
+    });
+    CHECK(f.gater->loads.empty());
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0x5566'7788);
+    CHECK(f.target->mem(true).read(base + 0x40, 2).value() == 0x7788);
+    CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xcccc'cccc);
+    REQUIRE(f.gater->viewed.size() == 5);
+    CHECK(f.gater->viewed[3].by == initiator::dma);
+    CHECK(f.gater->viewed[4].by == initiator::debugger);
+    CHECK(f.gater->loads.empty());
+    f.gater->view_value.reset();
+    f.gater->viewed.clear();
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r4") == 0xcccc'cccc);
+    CHECK(f.gater->viewed.size() == 3);
+    CHECK(f.gater->loads.size() == 3);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0xcccc'cccc);
+    CHECK(f.gater->viewed.size() == 4);
+    CHECK(f.gater->loads.size() == 4);
+  }
+}
+
+TEST_CASE("popcorn reports a load a view answers to a watch with the value the guest reads")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{view_window()}, live};
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xcccc'cccc).has_value());
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, core::load_view::notify);
+    f.gater->view_value = 0x77;
+    std::vector<core::watch_hit> hits;
+    auto const                   watch = f.target->add_watch(
+        base + 0x40, 4, core::watch_kind::read, [&](core::watch_hit const& hit) {
+          hits.push_back(hit);
+          return core::watch_action::resume;
+        });
+    f.put16(sram_code, {0x680a, 0xbe00});
+    f.set("r1", base + 0x40);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.reg("r2") == 0x77);
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0x77);
+    REQUIRE(hits.size() == 2);
+    CHECK(hits[0].value == 0x77);
+    CHECK(hits[1].value == 0x77);
+  }
+}
+
+TEST_CASE("popcorn takes a load view change from inside a self-chained loop at the next load")
+{
+  struct leg
+  {
+    char const*     name;
+    core::load_view first;
+    std::uint64_t   sum;
+  };
+  for(auto const& one : {
+          leg{"normal first", core::load_view::normal, 10},
+          leg{"zero first",   core::load_view::zero,   5 }
+  })
+  {
+    for(bool const live : {false, true})
+    {
+      CAPTURE(one.name);
+      CAPTURE(live);
+      rig f{{view_window()}, live};
+      REQUIRE(f.target->mem().write(base + 0x40, 4, 5).has_value());
+      f.window().set_state(open_exec());
+      f.window().set_load_view(0x40, 4, one.first);
+      auto view              = one.first;
+      f.gater->on_data_write = [&](window_gater& model) {
+        view = view == core::load_view::zero ? core::load_view::normal : core::load_view::zero;
+        model.windows[0]->set_load_view(0x40, 4, view);
+      };
+      f.put16(sram_code, {0x6822, 0x6008, 0x189b, 0x3d01, 0xd1fa, 0xbe00});
+      f.set("r1", data_reg);
+      f.set("r3", 0);
+      f.set("r4", base + 0x40);
+      f.set("r5", 3);
+      CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+      CHECK(f.gater->data_writes == 3);
+      CHECK(f.reg("r3") == one.sum);
+    }
+  }
+}
+
+TEST_CASE("popcorn lets on_window_load end the slice and refuses a window or policy change in it")
+{
+  using popcorn::initiator;
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{view_window()}, live};
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, core::load_view::notify);
+    f.put16(sram_code, {0x680a, 0x2307, 0xe000, 0xbf00, 0x2401, 0xbe00});
+    auto const run = [&] {
+      f.set("r1", base + 0x40);
+      f.set("r3", 0);
+      f.set("r4", 0);
+      f.set("pc", sram_code);
+      return f.target->run_slice({.wall_budget = std::chrono::seconds{5}});
+    };
+    SUBCASE("end_slice")
+    {
+      f.gater->on_view = [](window_gater& model, core::device_window&) {
+        model.context->services.end_slice();
+        return std::optional<std::uint64_t>{0x42};
+      };
+      auto const slice = run();
+      CHECK_FALSE(slice.stopped.has_value());
+      CHECK(f.reg("r2") == 0x42);
+      CHECK(f.reg("r3") == 7);
+      CHECK(f.reg("r4") == 0);
+    }
+    SUBCASE("end_after_instruction")
+    {
+      f.gater->on_view = [](window_gater& model, core::device_window&) {
+        model.context->services.end_after_instruction();
+        return std::optional<std::uint64_t>{0x43};
+      };
+      auto const slice = run();
+      REQUIRE(slice.stopped.has_value());
+      CHECK(slice.stopped->reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0x43);
+      CHECK(f.reg("r4") == 1);
+    }
+    SUBCASE("changes")
+    {
+      using change           = void (*)(core::device_window&, window_gater&);
+      auto const changes     = std::to_array<std::pair<char const*, change>>({
+          {"set_state",             [](core::device_window& window, window_gater&) { window.set_state({}); }             },
+          {"set_load_view",
+           [](core::device_window& window,                          window_gater&) {
+             window.set_load_view(0x40, 4, core::load_view::zero);
+           }                                                                   },
+          {"watch_loads",
+           [](core::device_window& window,                          window_gater&) { window.watch_loads(0x40, 4, true); }},
+          {"memory_policy_changed",
+           [](core::device_window&,                                 window_gater& model) {
+             model.context->services.memory_policy_changed();
+           }                                                                          },
+      });
+      auto&      machine_run = core::machine_internals::run(*f.target);
+      auto&      services    = core::machine_internals::services(*f.target);
+      for(auto const& [name, call] : changes)
+      {
+        CAPTURE(name);
+        f.gater->on_view = [&](window_gater& model, core::device_window& window) {
+          call(window, model);
+          return std::optional<std::uint64_t>{0x44};
+        };
+        auto const generation = machine_run.memory_generation;
+        CHECK_THROWS_AS(run(), popcorn::model_error);
+        CHECK_THROWS_AS(
+            std::ignore = services.read(base + 0x40, 4, initiator::dma), popcorn::model_error);
+        CHECK(f.window().state().mode == core::window_mode::open);
+        CHECK(machine_run.load_views.size() == 1);
+        CHECK(machine_run.load_views[0].view == core::load_view::notify);
+        CHECK(machine_run.page_hooks.leases() == 0);
+        CHECK(machine_run.memory_generation == generation);
+        CHECK(machine_run.window_loading == nullptr);
+      }
+      f.gater->on_view    = {};
+      f.gater->view_value = 0x45;
+      auto const slice    = run();
+      REQUIRE(slice.stopped.has_value());
+      CHECK(slice.stopped->reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0x45);
+    }
+  }
+}
+
+TEST_CASE("popcorn keeps one span per run of a view over 1000 changes")
+{
+  rig   f{{view_window()}};
+  auto& run = core::machine_internals::run(*f.target);
+  f.window().set_load_view(0, 4, core::load_view::zero);
+  f.window().set_load_view(4, 4, core::load_view::zero);
+  CHECK(run.load_views.size() == 1);
+  CHECK(run.load_views[0].end - run.load_views[0].first == 8);
+  f.window().set_load_view(2, 2, core::load_view::notify);
+  CHECK(run.load_views.size() == 3);
+  std::size_t most = 0;
+  for(std::uint32_t step = 0; step < 1000; ++step)
+  {
+    f.window().set_load_view(0x100 + (step * 52) % 0xfe00, 0x40, core::load_view::zero);
+    most = std::max(most, run.load_views.size());
+    f.window().set_load_view(0x100 + (step * 52) % 0xfe00, 0x40, core::load_view::normal);
+    most = std::max(most, run.load_views.size());
+  }
+  CHECK(most == 4);
+  CHECK(run.load_views.size() == 3);
+  f.window().set_load_view(0, 0x1'0000, core::load_view::normal);
+  CHECK(run.load_views.empty());
+  CHECK_FALSE(f.gate().viewed);
+}
+
+TEST_CASE("popcorn asks a load view before the firewall and keeps the firewall's page verdict")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig   f{{view_window()}, live, {}, true};
+    auto& firewall     = f.gater->firewall;
+    firewall.page_from = base;
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+    REQUIRE(f.target->mem().write(base + 0x80, 4, 0xbbbb'bbbb).has_value());
+    REQUIRE(f.target->mem().write(base + 0x1040, 4, 0xcccc'cccc).has_value());
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, core::load_view::zero);
+    f.put16(sram_code, {0x680a, 0xbe00});
+    auto const load = [&](popcorn::address at) {
+      f.set("r1", at);
+      f.set("r2", 0xdead);
+      return f.run_from(sram_code).reason;
+    };
+    SUBCASE("no data filter from the firewall")
+    {
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      CHECK(load(base + 0x80) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0xbbbb'bbbb);
+      CHECK(firewall.memory_calls == 1);
+    }
+    SUBCASE("a firewall refusal over the view")
+    {
+      firewall.page       = {.filter_data = true};
+      firewall.deny_first = base;
+      firewall.deny_end   = base + 0x100;
+      firewall.deny_reads = true;
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      CHECK(load(base + 0x80) == popcorn::stop_reason::fault);
+      CHECK(load(base + 0x1040) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0xcccc'cccc);
+      auto& services = core::machine_internals::services(*f.target);
+      CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+      CHECK(services.read(base + 0x80, 4, dma_attrs).error() == popcorn::bus_error::denied);
+    }
+    SUBCASE("a firewall fetch refusal on the view's page")
+    {
+      firewall.page = {.deny_fetch = true};
+      f.put16(base, {0x2001, 0xbe00});
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      f.set("r0", 0);
+      CHECK(f.run_from(base).reason == popcorn::stop_reason::fault);
+      CHECK(f.reg("r0") == 0);
+    }
+  }
+}
+
+TEST_CASE("popcorn serves a view to a DMA read through a cached grant")
+{
+  rig   f{{view_window()}};
+  auto& services = core::machine_internals::services(*f.target);
+  REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+  f.window().set_state(open_exec());
+  core::memory_grant grant{};
+  CHECK(services.read(base + 0x40, 4, dma_attrs, grant).value() == 0xaaaa'aaaa);
+  REQUIRE(grant.generation != 0);
+  f.window().set_load_view(0x40, 4, core::load_view::zero);
+  CHECK(services.read(base + 0x40, 4, dma_attrs, grant).value() == 0);
+  f.window().set_load_view(0x40, 4, core::load_view::normal);
+  CHECK(services.read(base + 0x40, 4, dma_attrs, grant).value() == 0xaaaa'aaaa);
+}
+
+TEST_CASE("popcorn closes, reopens and defers a data-view window with a view as a plain one")
+{
+  SUBCASE("open and closed cycles with a warm TLB")
+  {
+    rig f{{view_window()}};
+    f.put(sram_code, {0x08, 0x68, 0x00, 0xbe});
+    f.put(base, {0x01, 0x20, 0x00, 0xbe});
+    auto const data = base + 0x8000;
+    REQUIRE(f.target->mem().write(data, 4, 0xaaaa'aaaa).has_value());
+    f.window().set_load_view(0x8000, 4, core::load_view::zero);
+    for(int cycle = 0; cycle < 6; ++cycle)
+    {
+      CAPTURE(cycle);
+      f.window().set_state(open_exec());
+      f.set("r1", data);
+      f.set("r0", 0x77);
+      CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r0") == 0);
+      CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r0") == 1);
+      f.window().set_state({});
+      f.set("r1", data);
+      CHECK(f.run_from(sram_code).reason != popcorn::stop_reason::user);
+      CHECK(f.run_from(base).reason != popcorn::stop_reason::user);
+    }
+  }
+  SUBCASE("a close and reopen from the store of code in the window")
+  {
+    for(bool const live : {false, true})
+    {
+      CAPTURE(live);
+      rig f{{view_window()}, live};
+      f.put(base, {0x08, 0x60, 0x01, 0x3a, 0xfc, 0xd1, 0x02, 0x20, 0x00, 0xbe});
+      f.window().set_state(open_exec());
+      f.window().set_load_view(0, 0x10, core::load_view::zero);
+      f.gater->on_data_write = [&](window_gater& model) {
+        model.windows[0]->set_state({});
+        model.windows[0]->set_state(open_exec());
+      };
+      f.set("r1", data_reg);
+      f.set("r2", 200);
+      CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r0") == 2);
+      CHECK(f.gater->data_writes == 200);
+      CHECK_FALSE(f.gate().pending.has_value());
+      CHECK(f.gate().applied == core::window_mode::open);
+      auto& services = core::machine_internals::services(*f.target);
+      CHECK(services.read(base, 4, dma_attrs).value() == 0);
+    }
+  }
+}

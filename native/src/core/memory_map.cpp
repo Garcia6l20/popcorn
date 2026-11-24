@@ -418,7 +418,7 @@ void machine::mapped_region::refresh_gates() noexcept
                                                       : std::uint64_t{state.size};
   auto const  open   = state.mode == window_mode::open and size != 0;
   auto const  whole  = first == desc->start and size == desc->size;
-  auto const  reads  = open and state.read;
+  auto const  reads  = open and state.read and not gate->viewed;
   auto const  writes = open and state.write and gate->store == window_store::direct;
   read_lo            = reads ? first : 0;
   read_hi            = reads ? first + size : 0;
@@ -428,20 +428,23 @@ void machine::mapped_region::refresh_gates() noexcept
   write_gated        = not(writes and whole);
 }
 
-auto machine::mapped_region::window_load(address addr, std::size_t size) const noexcept -> load_view
+auto machine::mapped_region::window_load(address addr, std::size_t size) const noexcept
+    -> load_outcome
 {
   switch(gate->state.mode)
   {
     case window_mode::closed:
-      return load_view::unmapped;
+      return load_outcome::unmapped;
     case window_mode::floating:
-      return load_view::zero;
+      return load_outcome::zero;
     case window_mode::open:
       break;
   }
-  return gate->state.read and gate->reaches(desc->size, addr - desc->start, size)
-           ? load_view::pass
-           : load_view::unmapped;
+  if(not gate->state.read or not gate->reaches(desc->size, addr - desc->start, size))
+  {
+    return load_outcome::unmapped;
+  }
+  return gate->viewed ? load_outcome::view : load_outcome::pass;
 }
 
 auto machine::mapped_region::guest_load(address addr, std::uint8_t size) const noexcept

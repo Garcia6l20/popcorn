@@ -120,7 +120,7 @@ constexpr auto bit_band_target(region_desc const& band, address addr, std::uint8
 }
 
 /** @brief What a guest load of a window address sees. */
-enum class load_view : std::uint8_t
+enum class load_outcome : std::uint8_t
 {
   /** @brief The stored bytes. */
   pass,
@@ -128,6 +128,8 @@ enum class load_view : std::uint8_t
   unmapped,
   /** @brief Zero. */
   zero,
+  /** @brief What a data view of the window gives, the stored bytes when none covers the load. */
+  view,
 };
 
 /** @brief What the core keeps of a window beside its region. */
@@ -179,6 +181,8 @@ struct window_gate
   bool derived{};
   /** @brief Whether the bytes survive a power cycle. */
   bool retain{};
+  /** @brief Whether a data view other than `normal` covers part of the window. */
+  bool viewed{};
   /** @brief The state the model last requested. */
   window_state state{};
   /** @brief The state waiting for the next block boundary, when a request came from the engine
@@ -227,13 +231,13 @@ struct machine::mapped_region
   /** @brief The window state of a region a model declared, empty for a description region. */
   std::optional<window_gate> gate{};
   /** @brief Whether CPU, DMA and filtered debugger loads must ask the window state: set for a
-   * window unless it is open for loads over its whole extent. */
+   * window unless it is open for loads over its whole extent with no data view. */
   bool read_gated{};
   /** @brief Whether CPU, DMA and filtered debugger stores must ask the window state: set for a
    * window unless it is open, `direct` and writable over its whole extent. */
   bool write_gated{};
   /** @brief Guest range [read_lo, read_hi) a CPU, DMA or filtered debugger load reaches while the
-   * window is open for loads, empty otherwise. */
+   * window is open for loads with no data view, empty otherwise. */
   std::uint64_t read_lo{};
   /** @brief End of the range read_lo starts. */
   std::uint64_t read_hi{};
@@ -299,8 +303,8 @@ struct machine::mapped_region
           -> mapped_region*;
 
   /**
-   * @brief Recomputes the gate flags and the direct ranges from the window state. Every write of
-   *        gate->state calls it.
+   * @brief Recomputes the gate flags and the direct ranges from the window state and
+   *        gate->viewed. Every write of either calls it.
    */
   void refresh_gates() noexcept pre(gate.has_value());
 
@@ -311,7 +315,7 @@ struct machine::mapped_region
    * @param size Bytes, at least 1.
    */
   [[nodiscard, gnu::cold]] auto window_load(address addr, std::size_t size) const noexcept
-      -> load_view pre(gate.has_value() and contains(addr, size));
+      -> load_outcome pre(gate.has_value() and contains(addr, size));
 
   /**
    * @brief The value a guest load of the region returns, as a watch or a trace sink reports it,

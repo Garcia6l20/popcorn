@@ -133,6 +133,13 @@ public:
     }
   }
 
+  auto on_window_load(core::device_window&, address addr, std::uint8_t size, periph::access_ctx ctx)
+      -> std::optional<std::uint64_t> override
+  {
+    viewed.push_back({.region = {}, .addr = addr, .size = size, .by = ctx.by});
+    return view_value;
+  }
+
   void on_event(std::uint32_t, std::uint64_t) override
   {}
 
@@ -199,6 +206,8 @@ public:
   std::vector<core::device_window*>              windows{};
   std::vector<seen_store>                        stores{};
   std::vector<seen_read>                         reads{};
+  std::vector<seen_read>                         viewed{};
+  std::optional<std::uint64_t>                   view_value{};
   std::move_only_function<void(store_model&)>    on_load{};
   std::move_only_function<void(store_model&)>    on_store{};
   std::vector<std::pair<address, std::uint32_t>> watched{};
@@ -966,4 +975,19 @@ TEST_CASE("popcorn reports a 4 and an 8 byte load of a watched window range befo
       CHECK(m.f->reg("r1") == 0x1199);
     }
   }
+}
+
+TEST_CASE("popcorn answers a 64-bit load of a notify view with one call and the model's 8 bytes")
+{
+  auto m = booted_window({.name = "W0", .start = window_base, .size = 0x1'0000, .data_view = true});
+  m.model->windows[0]->set_state({.mode = core::window_mode::open});
+  REQUIRE(m.f->target->mem().write(window_base + 0x40, 4, 0xcccc'cccc).has_value());
+  m.model->windows[0]->set_load_view(0x40, 8, core::load_view::notify);
+  m.model->view_value = 0x1122'3344'5566'7788u;
+  REQUIRE(load(m, "vldr_entry", window_base + 0x40).reason == stop_reason::user);
+  REQUIRE(m.model->viewed.size() == 1);
+  CHECK(m.model->viewed[0].addr == window_base + 0x40);
+  CHECK(m.model->viewed[0].size == 8);
+  CHECK(m.f->reg("s0") == 0x5566'7788u);
+  CHECK(m.f->reg("s1") == 0x1122'3344u);
 }

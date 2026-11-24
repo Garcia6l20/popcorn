@@ -10,6 +10,7 @@
 #include <ranges>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace popcorn::core
 {
@@ -47,6 +48,7 @@ void machine::run_state::window_block::set_state(window_state const& next)
   {
     throw machine_running(std::format("window {} is set while the machine runs a slice", name()));
   }
+  run->refuse_in_window_load("set_state");
   auto const refuse = [&](std::string expected) {
     throw config_error(
         run->owner.description_.part, 0, std::format("windows[{}].state", name()),
@@ -87,6 +89,7 @@ void machine::run_state::window_block::watch_loads(
     std::uint32_t size,
     bool          on)
 {
+  run->refuse_in_window_load("watch_loads");
   auto const refuse = [&](std::string expected) {
     throw config_error(
         run->owner.description_.part, 0, std::format("windows[{}].watch_loads", name()),
@@ -101,6 +104,91 @@ void machine::run_state::window_block::watch_loads(
     refuse(std::format("a non-empty range inside the window's {:#x} bytes", request.size));
   }
   run->owner.do_watch_reads(request.start + offset, size, on);
+}
+
+void machine::run_state::window_block::set_load_view(
+    std::uint32_t offset,
+    std::uint32_t size,
+    load_view     view)
+{
+  if(run->running and not run->in_handler)
+  {
+    throw machine_running(
+        std::format("the load view of window {} is set while the machine runs a slice", name()));
+  }
+  run->refuse_in_window_load("set_load_view");
+  auto const refuse = [&](std::string expected) {
+    throw config_error(
+        run->owner.description_.part, 0, std::format("windows[{}].load_view", name()),
+        std::move(expected));
+  };
+  if(not request.data_view)
+  {
+    refuse("a window declared with data_view");
+  }
+  if(size == 0 or std::uint64_t{offset} + size > request.size)
+  {
+    refuse(std::format("a non-empty range inside the window's {:#x} bytes", request.size));
+  }
+  run->set_load_view(*this, offset, size, view);
+}
+
+void machine::run_state::set_load_view(
+    window_block& block,
+    std::uint32_t offset,
+    std::uint32_t size,
+    load_view     view)
+{
+  auto const                  first = std::uint64_t{block.request.start} + offset;
+  auto const                  end   = first + size;
+  std::vector<load_view_span> next;
+  next.reserve(load_views.size() + 2);
+  for(auto const& span : load_views)
+  {
+    if(span.end <= first or span.first >= end)
+    {
+      next.push_back(span);
+      continue;
+    }
+    if(span.first < first)
+    {
+      next.push_back({.first = span.first, .end = first, .view = span.view, .block = span.block});
+    }
+    if(span.end > end)
+    {
+      next.push_back({.first = end, .end = span.end, .view = span.view, .block = span.block});
+    }
+  }
+  if(view != load_view::normal)
+  {
+    next.push_back({.first = first, .end = end, .view = view, .block = &block});
+  }
+  std::ranges::sort(next, {}, &load_view_span::first);
+  std::vector<load_view_span> merged;
+  merged.reserve(next.size());
+  for(auto const& span : next)
+  {
+    if(not merged.empty()
+       and merged.back().end == span.first
+       and merged.back().block == span.block
+       and merged.back().view == span.view)
+    {
+      merged.back().end = span.end;
+      continue;
+    }
+    merged.push_back(span);
+  }
+  if(merged == load_views)
+  {
+    return;
+  }
+  load_views                 = std::move(merged);
+  block.region->gate->viewed = std::ranges::any_of(
+      load_views, [&](load_view_span const& span) { return span.block == &block; });
+  block.region->refresh_gates();
+  check(
+      uc_ctl_flush_tlb(engine),
+      std::format("flushing the TLB for the load view of window {}", block.request.name));
 }
 
 void machine::run_state::note_floating(

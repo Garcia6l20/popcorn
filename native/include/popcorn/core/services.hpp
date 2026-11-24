@@ -456,6 +456,7 @@ public:
    *        such code keeps running under the old verdicts. Every page refills after it, so call
    *        it only when a verdict changes. Safe from a register access during a run and between
    *        slices.
+   * @throws model_error when called from periph::model::on_window_load.
    */
   void memory_policy_changed()
   {
