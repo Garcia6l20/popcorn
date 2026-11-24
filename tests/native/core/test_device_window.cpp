@@ -1123,3 +1123,51 @@ TEST_CASE("popcorn retires translated code when fetch is switched off over an un
     CHECK(f.reg("r0") == 0);
   }
 }
+
+TEST_CASE("popcorn lets a model event read memory and registers through the views")
+{
+  rig f{{exec_window()}};
+  f.put(sram_code, {0x00, 0xbe});
+  std::uint32_t seen = 0;
+  std::uint64_t reg  = 0;
+  bool          ok   = false;
+  f.gater->on_timer  = [&](window_gater&) {
+    auto const word = f.target->mem().read(sram_code, 2);
+    auto const regs = f.target->regs();
+    seen            = word.value_or(0);
+    reg             = regs.read(*regs.find("r0"));
+    ok              = word.has_value();
+  };
+  f.gater->arm(1'000'000);
+  f.put16(sram_code, {0x3a01, 0xd1fd, 0xbe00});
+  f.set("r0", 0x77);
+  f.set("r2", 100'000);
+  CHECK(f.run_to_stop(sram_code).reason == popcorn::stop_reason::user);
+  CHECK(f.gater->events == 1);
+  CHECK(ok);
+  CHECK(seen == 0x3a01);
+  CHECK(reg == 0x77);
+}
+
+TEST_CASE("popcorn applies every pending window when one apply fails")
+{
+  rig f{
+      {exec_window("W0"), {.name = "W1", .start = base + 0x2'0000, .size = 0x1'0000}}
+  };
+  auto& run = core::machine_internals::run(*f.target);
+  f.window(0).set_state(open_exec());
+  f.window(1).set_state({});
+  auto&      first   = *run.window_blocks[0];
+  auto const size    = first.request.size;
+  first.request.size = 0x2000'0000;
+  f.gate(0).pending  = open_exec();
+  f.gate(1).state    = open_exec();
+  f.gate(1).pending  = open_exec();
+  run.window_pending = true;
+  CHECK_THROWS_AS(run.apply_pending_windows(), popcorn::emulation_error);
+  first.request.size = size;
+  CHECK_FALSE(run.window_pending);
+  CHECK_FALSE(f.gate(0).pending.has_value());
+  CHECK_FALSE(f.gate(1).pending.has_value());
+  CHECK(f.gate(1).applied == core::window_mode::open);
+}

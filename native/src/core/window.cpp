@@ -5,6 +5,7 @@
 #include <popcorn/core/errors.hpp>
 
 #include <algorithm>
+#include <exception>
 #include <format>
 #include <ranges>
 #include <string>
@@ -379,14 +380,29 @@ void machine::run_state::request_window_state(window_block& block, window_state 
 void machine::run_state::apply_pending_windows()
 {
   window_pending = false;
+  std::exception_ptr first;
   for(auto const& block : window_blocks)
   {
     auto& gate = *block->region->gate;
     if(gate.pending)
     {
       gate.pending.reset();
-      apply_window(*block);
+      try
+      {
+        apply_window(*block);
+      }
+      catch(...)
+      {
+        if(not first)
+        {
+          first = std::current_exception();
+        }
+      }
     }
+  }
+  if(first)
+  {
+    std::rethrow_exception(first);
   }
 }
 
