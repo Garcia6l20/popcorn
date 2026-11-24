@@ -1417,6 +1417,7 @@ auto machine::run_state::engine_run() -> uc_err
     }
   }
   counting = count_mode::off;
+  page_hooks.forget_access();
   if(err != UC_ERR_OK)
   {
     end_cause = engine_end::other;

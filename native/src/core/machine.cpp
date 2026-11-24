@@ -138,8 +138,13 @@ machine::machine(part_description description, arch::arch_factory factory, machi
   }
   catch(...)
   {
+    clock_driver_.on_rate_change({});
+    clock_driver_.on_charged_ahead({});
+    clock_driver_.on_domain_rate_change({});
+    hooks_->remover = nullptr;
     peripherals_.clear();
     arch_.reset();
+    run_.reset();
     engine_.reset();
     throw;
   }

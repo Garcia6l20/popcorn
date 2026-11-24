@@ -4,6 +4,7 @@
 #include "../../../native/src/core/page_hooks.hpp"
 #include "../support/machine_fixture.hpp"
 #include "../support/test_arch.hpp"
+#include "window_model.hpp"
 
 #include <doctest/doctest.h>
 
@@ -409,7 +410,9 @@ TEST_CASE("no engine memory hook over a host buffer is added outside the page ho
       for(std::size_t at = 0; (at = text.find(call, at)) != std::string::npos; ++at)
       {
         auto const statement = text.substr(at, text.find(';', at) - at);
-        if(statement.contains("UC_HOOK_MEM_READ") or statement.contains("UC_HOOK_MEM_WRITE"))
+        if(statement.contains("UC_HOOK_MEM_READ")
+           or statement.contains("UC_HOOK_MEM_WRITE")
+           or statement.contains("UC_HOOK_MEM_VALID"))
         {
           found.push_back(name);
         }

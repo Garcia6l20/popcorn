@@ -203,6 +203,13 @@ private:
     bool          live{true};
   };
 
+  struct span_entry
+  {
+    address low{};
+    address last{};
+    record* held{};
+  };
+
   struct engine_hook
   {
     page_hook_refs* refs{};
@@ -269,7 +276,7 @@ private:
   std::uint64_t                                                                  reach_{};
   skipped                                                                        skip_{};
   std::map<std::uint64_t, record>                                                records_{};
-  std::array<std::multimap<address, std::uint64_t>, kinds_count>                 by_low_{};
+  std::array<std::vector<span_entry>, kinds_count>                               by_low_{};
   std::array<std::map<std::uint64_t, std::uint32_t>, kinds_count>                counts_{};
   std::array<std::map<std::uint64_t, std::unique_ptr<engine_hook>>, kinds_count> hooks_{};
   std::vector<std::uint64_t>                                                     deferred_{};

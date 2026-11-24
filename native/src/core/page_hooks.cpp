@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <span>
 
 namespace popcorn::core
 {
@@ -80,12 +81,15 @@ auto page_hook_refs::acquire(
   auto const id  = ++next_id_;
   auto const entry =
       record{.id = id, .low = low, .last = last, .kinds = kinds, .fn = fn, .user = user};
-  records_.emplace(id, entry);
+  auto* const held = &records_.emplace(id, entry).first->second;
   for(auto const index : {std::size_t{0}, std::size_t{1}})
   {
     if(has_kind(kinds, index == 0 ? hook_kind::read : hook_kind::write))
     {
-      by_low_[index].emplace(low, id);
+      auto& spans = by_low_[index];
+      spans.insert(
+          std::ranges::upper_bound(spans, low, {}, &span_entry::low),
+          span_entry{.low = low, .last = last, .held = held});
     }
   }
   reach_ = std::max<std::uint64_t>(reach_, last - low);
@@ -112,7 +116,7 @@ auto page_hook_refs::acquire(
     count_pages(entry, -1, undone);
     for(auto& hooks : by_low_)
     {
-      std::erase_if(hooks, [id](auto const& held) { return held.second == id; });
+      std::erase_if(hooks, [id](auto const& held) { return held.held->id == id; });
     }
     records_.erase(id);
     throw;
@@ -287,17 +291,14 @@ void page_hook_refs::unrecord(std::uint64_t id) noexcept
   auto const gone = held->second;
   for(auto& hooks : by_low_)
   {
-    auto const [from, to] = hooks.equal_range(gone.low);
-    for(auto at = from; at != to; ++at)
-    {
-      if(at->second == id)
-      {
-        hooks.erase(at);
-        break;
-      }
-    }
+    std::erase_if(hooks, [id](auto const& at) { return at.held->id == id; });
   }
   records_.erase(held);
+  reach_ = 0;
+  for(auto const& [key, other] : records_)
+  {
+    reach_ = std::max<std::uint64_t>(reach_, other.last - other.low);
+  }
   std::array<bool, kinds_count> crossed{};
   count_pages(gone, -1, crossed);
   for(auto const index : {std::size_t{0}, std::size_t{1}})
@@ -361,32 +362,50 @@ void page_hook_refs::dispatch(
       return;
     }
   }
-  std::vector<std::uint64_t> ids;
-  auto const                 from = addr >= reach_ ? addr - reach_ : 0;
-  auto const&                held = by_low_[index];
-  for(auto at = held.lower_bound(static_cast<address>(from));
-      at != held.end() and at->first <= addr; ++at)
+  std::array<record*, 8> inline_ids;
+  std::vector<record*>   spill;
+  std::size_t            count = 0;
+  auto const             from  = addr >= reach_ ? addr - reach_ : 0;
+  auto const&            held  = by_low_[index];
+  for(auto at = std::ranges::lower_bound(held, static_cast<address>(from), {}, &span_entry::low);
+      at != held.end() and at->low <= addr; ++at)
   {
-    auto const& entry = records_.find(at->second)->second;
-    if(entry.live and entry.last >= addr)
+    auto* const entry = at->held;
+    if(at->last >= addr and entry->live)
     {
-      ids.push_back(entry.id);
+      if(count < inline_ids.size())
+      {
+        inline_ids[count] = entry;
+      }
+      else
+      {
+        spill.push_back(entry);
+      }
+      ++count;
     }
   }
-  std::ranges::sort(ids);
+  std::span<record*> picked{inline_ids.data(), std::min(count, inline_ids.size())};
+  if(not spill.empty())
+  {
+    spill.insert(spill.begin(), picked.begin(), picked.end());
+    picked = spill;
+  }
+  if(picked.size() > 1)
+  {
+    std::ranges::sort(picked, {}, &record::id);
+  }
   auto const entered = hook_serial_;
   ++dispatching_;
-  for(auto const id : ids)
+  for(auto* const entry : picked)
   {
-    auto const found = records_.find(id);
-    if(found == records_.end() or not found->second.live)
+    if(not entry->live)
     {
       continue;
     }
-    auto const entry = found->second;
-    entry.fn(
-        entry.user, static_cast<address>(addr), static_cast<std::uint8_t>(size), kind,
-        kind == hook_kind::write ? value : 0);
+    auto const  fn   = entry->fn;
+    auto* const user = entry->user;
+    fn(user, static_cast<address>(addr), static_cast<std::uint8_t>(size), kind,
+       kind == hook_kind::write ? value : 0);
   }
   if(--dispatching_ == 0)
   {

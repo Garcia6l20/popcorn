@@ -1733,7 +1733,9 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("popcorn decides whether a store completes by the state the engine serves")
+TEST_CASE(
+    "popcorn decides whether a store completes by the state the engine serves, a floating "
+    "window by its design")
 {
   rig  f{{request("W0")}};
   auto region = [&] { return core::machine_internals::run(*f.target).window_blocks[0]->region; };
