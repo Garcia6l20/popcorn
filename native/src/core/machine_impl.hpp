@@ -1890,8 +1890,10 @@ struct machine::run_state
 
   /**
    * @brief Makes @p controller the controller of the windows declared from index @p first on.
+   * @throws config_error keyed `windows[<name>]` when @p controller declared a window and is
+   *         stateless, since only its load() reopens the window after a restore.
    */
-  void adopt_windows(std::size_t first, periph::model* controller) noexcept;
+  void adopt_windows(std::size_t first, periph::model* controller);
 
   /** @brief Unmaps and forgets the windows declared from index @p first on. */
   void drop_windows(std::size_t first);
@@ -2221,7 +2223,8 @@ struct machine::run_state
    *        compared page by page, only changed pages are copied, and the translated code over
    *        each run of changed pages is removed at every mapping of the buffer, W5g. A sparse
    *        image goes through restore_window().
-   * @throws emulation_error when the engine refuses a removal.
+   * @throws emulation_error when the engine refuses a removal or the kernel refuses to take a
+   *         window's pages back.
    */
   void restore_memory(std::span<std::pair<mapped_region const*, memory_image const*> const> plan);
 

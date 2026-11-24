@@ -317,19 +317,22 @@ void machine::run_state::reset_notified(reset_kind kind)
       slot->clock_gated   = false;
     }
   }
-  for(auto const& slot : owner.peripherals_)
   {
-    if(slot and slot->model)
+    handler_scope const resetting_models{in_handler};
+    for(auto const& slot : owner.peripherals_)
     {
-      try
+      if(slot and slot->model)
       {
-        slot->model->reset(slot->regs, kind);
-      }
-      catch(...)
-      {
-        if(not failure)
+        try
         {
-          failure = std::current_exception();
+          slot->model->reset(slot->regs, kind);
+        }
+        catch(...)
+        {
+          if(not failure)
+          {
+            failure = std::current_exception();
+          }
         }
       }
     }

@@ -368,9 +368,16 @@ auto machine::run_state::declare_window(window_request const& request) -> device
   return *window_blocks.back();
 }
 
-void machine::run_state::adopt_windows(std::size_t first, periph::model* controller) noexcept
+void machine::run_state::adopt_windows(std::size_t first, periph::model* controller)
 {
-  for(auto const& block : window_blocks | std::views::drop(first))
+  auto const adopted = window_blocks | std::views::drop(first);
+  if(not adopted.empty() and controller->stateless())
+  {
+    throw config_error(
+        owner.description_.part, 0, std::format("windows[{}]", adopted.front()->name()),
+        "a declaring model that is not stateless");
+  }
+  for(auto const& block : adopted)
   {
     block->region->controller = controller;
   }

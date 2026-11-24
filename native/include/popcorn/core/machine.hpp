@@ -473,11 +473,12 @@ public:
    *        `reset` at the reset vector, see machine_options::vector_table, then per peripheral in
    *        description order its register storage to reset values and the model's `reset`, then
    *        `trace_ring::rebase` at instruction 0. The arch resets first so that a line a model
-   *        raises in its own reset reaches it. Memory is not touched. A window change waiting for
-   *        a block boundary is applied before the queue is cleared. Also what a firmware reset
-   *        request leads to under reset_request_policy::reset_and_continue: the request takes
-   *        effect at the next block boundary, the reset runs there, the trace rebases at 0, and
-   *        the slice continues.
+   *        raises in its own reset reaches it. Memory, window states, load views and watched
+   *        window ranges keep their values, and a window owner's `reset` sets its own. A window
+   *        change waiting for a block boundary is applied before the queue is cleared. Also what
+   *        a firmware reset request leads to under reset_request_policy::reset_and_continue: the
+   *        request takes effect at the next block boundary, the reset runs there, the trace
+   *        rebases at 0, and the slice continues.
    * @param kind Cause of the reset, passed to every model.
    * @throws config_error for reset_kind::peripheral, which resets one peripheral only.
    * @throws machine_running while a slice runs, handlers included.

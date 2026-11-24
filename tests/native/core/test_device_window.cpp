@@ -263,6 +263,55 @@ TEST_CASE("popcorn drops the windows of a factory that returns no model")
   CHECK(second->mem().read(base, 4).has_value());
 }
 
+namespace
+{
+class stateless_declarer final : public popcorn::testing::inert_model
+{
+public:
+  stateless_declarer(popcorn::periph::model_context& ctx, bool declares, bool stateless)
+      : stateless_{stateless}
+  {
+    if(declares)
+    {
+      ctx.declare_window(request("W0"));
+    }
+  }
+
+  [[nodiscard]] auto stateless() const -> bool override
+  {
+    return stateless_;
+  }
+
+private:
+  bool stateless_{};
+};
+
+auto stateless_key(bool declares, bool stateless) -> std::string
+{
+  core::machine_options options;
+  options.models.emplace(
+      "TESTDEV", [=](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&) {
+        return std::make_shared<stateless_declarer>(ctx, declares, stateless);
+      });
+  try
+  {
+    [[maybe_unused]] auto const target = build(std::move(options));
+  }
+  catch(popcorn::config_error const& error)
+  {
+    return error.key();
+  }
+  return {};
+}
+}
+
+TEST_CASE("popcorn refuses a window declared by a stateless model, which a restore never reloads")
+{
+  CHECK(stateless_key(true, true) == "windows[W0]");
+  CHECK(stateless_key(true, false).empty());
+  CHECK(stateless_key(false, true).empty());
+}
+
 TEST_CASE("popcorn lets a hidden model declare a window after those of the description models")
 {
   core::machine_options options;
@@ -3436,4 +3485,110 @@ TEST_CASE("popcorn retires translated code of a storage window a power cycle cle
   bytes[3]   = std::byte{0xbe};
   CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
   CHECK(f.reg("r0") == 2);
+}
+
+TEST_CASE(
+    "popcorn lets a window owner set its gate and clear its view from reset() during an in-run "
+    "reset under reset_and_continue")
+{
+  struct leg
+  {
+    std::string_view                             name;
+    std::move_only_function<void(window_gater&)> on_reset;
+    core::window_mode                            applied;
+    std::size_t                                  views;
+  };
+  std::array<leg, 4> legs{
+      {
+       {"nothing", {}, core::window_mode::open, 1},
+       {"open", [](window_gater& model) { model.windows[0]->set_state(open_exec()); },
+           core::window_mode::open, 1},
+       {"close", [](window_gater& model) { model.windows[0]->set_state({}); },
+           core::window_mode::closed, 1},
+       {"clear the view",
+           [](window_gater& model) {
+             model.windows[0]->set_load_view(0, 0x1'0000, core::load_view::normal);
+           },
+           core::window_mode::open, 0},
+       }
+  };
+  for(auto& [name, on_reset, applied, views] : legs)
+  {
+    CAPTURE(name);
+    rig f{
+        {view_window()},
+        false,
+        core::machine_options{
+         .on_reset_request = core::reset_request_policy::reset_and_continue,
+         .vector_table     = sram_code + 0x100}
+    };
+    REQUIRE(f.target->mem().write(sram_code + 0x100, 4, 0x2000'8000).has_value());
+    REQUIRE(f.target->mem().write(sram_code + 0x104, 4, (sram_code + 0x20) | 1u).has_value());
+    f.put16(sram_code + 0x20, {0xbe00});
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, core::load_view::zero);
+    f.gater->on_data_write = [](window_gater& model) {
+      model.context->services.request_reset(popcorn::reset_kind::software);
+    };
+    auto const resets = f.gater->resets;
+    f.gater->on_reset = std::move(on_reset);
+    f.put16(sram_code, {0x600a, 0xbe00});
+    f.set("r1", data_reg);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    CHECK(f.gater->resets == resets + 1);
+    CHECK(f.gate().applied == applied);
+    CHECK(core::machine_internals::run(*f.target).load_views.size() == views);
+  }
+}
+
+TEST_CASE(
+    "popcorn keeps watched ranges across a restore in the same machine and not in a fresh one, "
+    "and keeps a load view across a reset until the owner's reset clears it")
+{
+  SUBCASE("watched ranges")
+  {
+    rig f{{request("W0")}};
+    f.window().set_state(open_exec());
+    f.gater->on_restore = [](window_gater& model) {
+      model.windows[0]->set_state(open_exec());
+      model.windows[0]->watch_loads(0x40, 4, true);
+    };
+    f.window().watch_loads(0x40, 4, true);
+    auto const saved = f.target->snapshot();
+    f.window().watch_loads(0x80, 4, true);
+    f.target->restore(saved);
+    auto& services = core::machine_internals::services(*f.target);
+    f.gater->loads.clear();
+    REQUIRE(services.read(base + 0x40, 4, dma_attrs).has_value());
+    REQUIRE(services.read(base + 0x80, 4, dma_attrs).has_value());
+    CHECK(f.gater->loads.size() == 2);
+
+    rig fresh{{request("W0")}};
+    fresh.gater->on_restore = [](window_gater& model) {
+      model.windows[0]->set_state(open_exec());
+      model.windows[0]->watch_loads(0x40, 4, true);
+    };
+    fresh.target->restore(read_back(saved));
+    auto& fresh_services = core::machine_internals::services(*fresh.target);
+    REQUIRE(fresh_services.read(base + 0x40, 4, dma_attrs).has_value());
+    REQUIRE(fresh_services.read(base + 0x80, 4, dma_attrs).has_value());
+    REQUIRE(fresh.gater->loads.size() == 1);
+    CHECK(fresh.gater->loads[0].addr == base + 0x40);
+  }
+  SUBCASE("a load view")
+  {
+    rig   f{{view_window()}};
+    auto& services = core::machine_internals::services(*f.target);
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+    f.window().set_state(open_exec());
+    f.window().set_load_view(0x40, 4, core::load_view::zero);
+    f.target->reset(popcorn::reset_kind::software);
+    CHECK(f.window().state().mode == core::window_mode::open);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+    f.gater->on_reset = [](window_gater& model) {
+      model.windows[0]->set_load_view(0, 0x1'0000, core::load_view::normal);
+    };
+    f.target->reset(popcorn::reset_kind::software);
+    CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0xaaaa'aaaa);
+  }
 }

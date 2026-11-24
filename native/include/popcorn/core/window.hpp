@@ -65,8 +65,8 @@ struct window_request
   /** @brief Whether the owner refills the bytes, so a snapshot skips them and a restore and a
    * power cycle leave them as they are. */
   bool derived{};
-  /** @brief Whether the bytes survive a power cycle, which sets every other window to its fill.
-   * Not with `derived`. */
+  /** @brief Whether the bytes survive a power cycle, which sets every window neither `retain` nor
+   * `derived` to its fill. Not with `derived`. */
   bool retain{};
   /** @brief Whether the window is in the Secure address space. */
   bool secure{};
@@ -119,7 +119,11 @@ struct window_info
  *        the machine builds its models. It lives as long as the machine. A snapshot holds the
  *        bytes of a window not declared `derived`, never its state or load views: a restore
  *        closes every window and sets every view to `normal` before the owner's
- *        `periph::model::load`, which reopens it and, for a `derived` window, refills it.
+ *        `periph::model::load`, which reopens it and, for a `derived` window, refills it. A
+ *        restore keeps the watched ranges. A reset of any kind keeps the state, the load views
+ *        and the watched ranges, and the owner's `periph::model::reset` sets them, also from an
+ *        in-run reset under core::reset_request_policy::reset_and_continue. The declaring model
+ *        is not stateless, so that a restore calls its `load`.
  */
 class POPCORN_API device_window
 {
@@ -171,7 +175,9 @@ public:
    *        window, nor one a data view answers, see set_load_view(). Callable once the machine
    *        attached its models. The hooks cover whole engine pages: each load starting on a
    *        watched page takes the engine's slow path, and each slow path load of the machine
-   *        walks the hooks at about 1 ns each. A gate change keeps the watch.
+   *        walks the hooks at about 1 ns each. A gate change, a reset and a restore keep the
+   *        watch, so an owner whose watched ranges differ from the snapshot's drops the others in
+   *        its `periph::model::load`.
    * @param offset First watched byte, a window offset.
    * @param size Watched bytes, at least 1.
    * @param on Whether the range is watched. Watching a range twice and unwatching a range never

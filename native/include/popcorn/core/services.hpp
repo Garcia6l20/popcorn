@@ -430,6 +430,8 @@ public:
    *         engine page, a name already used by a window, region or peripheral, an overlap with a
    *         region, a peripheral window, the scratch region, a `raz_wi` range or another window,
    *         or `derived` with `retain`. An implementation without windows throws config_error.
+   *         The machine also throws it, keyed by the first window's name, when the declaring
+   *         model's `stateless` is true once its factory returned.
    */
   auto declare_window(window_request const& request) -> device_window&
   {
