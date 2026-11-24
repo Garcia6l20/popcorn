@@ -197,10 +197,12 @@ public:
    *        view as the two size-aligned loads that cover it, each taking its own view, so its
    *        bytes outside every range keep their stored value. Fetches, the unfiltered debugger and
    *        `machine::mem()` keep reading the stored bytes, so the range still executes its code.
-   *        A load the view answers is not reported to `on_memory_read`. Each change flushes the
-   *        engine's TLB, and every load of an engine page that holds a `zero` or `notify` range
-   *        takes the engine's slow path through the bus filter. The view applies at once, also to
-   *        the rest of the translated block of the call.
+   *        The machine's bus firewall judges a load first: a load it refuses returns the
+   *        firewall's result and never reaches the view, as MPCWM1 sits before OTFDEC in RM0481
+   *        Figure 1. A load the view answers is not reported to `on_memory_read`. Each change
+   *        flushes the engine's TLB, and every load of an engine page that holds a `zero` or
+   *        `notify` range takes the engine's slow path through the bus filter. The view applies
+   *        at once, also to the rest of the translated block of the call.
    * @param offset First byte, a window offset.
    * @param size Bytes, at least 1.
    * @param view The view.

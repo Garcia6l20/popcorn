@@ -1978,6 +1978,23 @@ struct machine::run_state
       -> std::optional<std::uint32_t>;
 
   /**
+   * @brief Whether a window holds every byte of an engine load and its mapping at the state the
+   *        engine serves reads none of them: a window open without read, since window_unmaps_page
+   *        keeps the filter off a closed or out-of-extent page. The engine then faults the load as
+   *        unmapped before any firewall or view sees it, as the host paths do.
+   */
+  [[nodiscard, gnu::cold, gnu::noinline]] auto
+      window_refuses_load(std::uint64_t addr, unsigned size) const noexcept -> bool;
+
+  /**
+   * @brief Whether the engine page at @p page lies in a window that maps none of it at the state
+   *        the engine serves: closed or outside the extent. The engine then judges no access of
+   *        the page through the firewall or a view, and faults each as unmapped.
+   */
+  [[nodiscard, gnu::cold, gnu::noinline]] auto window_unmaps_page(std::uint64_t page) const noexcept
+      -> bool;
+
+  /**
    * @brief A CPU load the engine bus filter sees: stores the view's value in @p value and reports
    *        it to the watches when a view answers.
    * @return Whether a view answered.
@@ -2902,7 +2919,15 @@ struct machine::run_state
       std::uint8_t size,
       hook_kind    kind,
       std::int64_t value) noexcept;
-  template <bool viewed>
+  /** @brief Which tests the engine bus filter callbacks run besides the firewall: the window
+   * test on a machine with a window, the window and view tests on one with a data-view window. */
+  enum class bus_filter_kind : std::uint8_t
+  {
+    plain,
+    windowed,
+    viewed,
+  };
+  template <bus_filter_kind kind>
   static auto on_bus_page(
       uc_struct*    engine,
       std::uint64_t page,
@@ -2910,7 +2935,7 @@ struct machine::run_state
       uc_mem_attrs  attrs,
       uc_mem_type   type,
       void*         user) noexcept -> unsigned;
-  template <bool viewed>
+  template <bus_filter_kind kind>
   static auto on_bus_access(
       uc_struct*     engine,
       std::uint64_t  addr,

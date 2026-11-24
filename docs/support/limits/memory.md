@@ -17,3 +17,7 @@
   at 0 with BFB2 set, RM0351 9.2.1, and with nBFB2 0, RM0038 Table 6.
 - The OTP areas, `0x0BFA0000` of the STM32U5, `0x08FFF000` of the STM32H5 and `0x1FFF7000` of the STM32L4, are
   provisioned by the host and programmed by firmware through the FLASH interface, see [OTP](../../guide/otp.md).
+- A memory window a native model declares, see [Device windows](../../dev/windows.md), gets a
+  TrustZone memory verdict on the STM32U5 and STM32H5 only when its name starts with `BKPSRAM`,
+  from MPCWM4 with sub-region offsets counted from the window's start. Every other window is
+  reachable from the Secure and the Non-secure state, with the access its owner opens.

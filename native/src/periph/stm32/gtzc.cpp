@@ -385,12 +385,14 @@ struct securable
  *        the part, privilege included.
  *
  *        The firewall also filters memory, RM0456 5.4.2: the SRAM blocks of every MPCBB, the
- *        flash pages of the FLASH model and the BKPSRAM through MPCWM4. A Non-secure data access
- *        to a Secure block, page or sub-region, or a Secure one to a Non-secure block unless the
- *        MPCBB's `CR.SRWILADIS` is set, reads zero, drops the write and raises the memory's
- *        TZIC event, `SRAMnIE` with n the MPCBB's digit, `FLASHIE` or `BKPSRAMIE`, RM0456 Table
- *        68 for flash. A write to flash passes to the FLASH model, which programs flash and
- *        applies the write column of Table 68 itself. An unprivileged data access to a
+ *        flash pages of the FLASH model and, through MPCWM4, the BKPSRAM and every window a model
+ *        declares under a name starting with `BKPSRAM`, its sub-region offsets counted from the
+ *        window's start. A window under another name gets no memory verdict. A Non-secure data
+ *        access to a Secure block, page or sub-region, or a Secure one to a Non-secure block
+ *        unless the MPCBB's `CR.SRWILADIS` is set, reads zero, drops the write and raises the
+ *        memory's TZIC event, `SRAMnIE` with n the MPCBB's digit, `FLASHIE` or `BKPSRAMIE`,
+ *        RM0456 Table 68 for flash. A write to flash passes to the FLASH model, which programs
+ *        flash and applies the write column of Table 68 itself. An unprivileged data access to a
  *        privileged block or sub-region reads zero and drops the write with no event. An
  *        instruction fetch the same rules refuse, a Secure fetch with `SRWILADIS` set included,
  *        is a BusFault, with the event for a Secure fetch of a Non-secure SRAM block or BKPSRAM
@@ -959,6 +961,26 @@ private:
              .events   = events,
              .source   = source});
       }
+    }
+    if(not watermark_)
+    {
+      return;
+    }
+    for(auto const& window : ctx_.windows())
+    {
+      if(not window.name.starts_with(watermark_->region))
+      {
+        continue;
+      }
+      auto const [events, source] = event_of(watermark_->enable_field);
+      windows_.push_back(
+          {.start    = window.start,
+           .size     = window.size,
+           .physical = window.start,
+           .kind     = memory_kind::watermark,
+           .granule  = watermark_->granule,
+           .events   = events,
+           .source   = source});
     }
   }
 

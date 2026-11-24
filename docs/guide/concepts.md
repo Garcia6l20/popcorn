@@ -50,7 +50,9 @@ The machine runs on its own thread. `run`, `step` and `call` are coroutines: the
 them while the machine runs. A parked machine, one that is not running, exposes its state
 directly:
 
-- `m.mem`, memory by address.
+- `m.mem`, memory by address. It reads and writes the stored bytes of a model's memory window
+  whatever its state, and a filtered view, `m.mem.secure` or `m.mem.nonsecure`, sees the window
+  as the core does.
 - `m.reg`, the core registers.
 - `m.periph`, the peripherals with their registers, fields and pins.
 - `m.var(name)`, a firmware variable, typed from the ELF's DWARF.

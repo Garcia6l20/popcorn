@@ -233,10 +233,11 @@ public:
    *        model declared, see core::device_window::set_load_view. Called once per load, before
    *        the load reads anything, with the GIL released: from the engine's bus filter for a CPU
    *        load, on the machine thread for a DMA load, from the filtered core::memory_view call
-   *        for a debugger load. A CPU load not aligned to its size reaches the view as the two
-   *        size-aligned loads that cover it, each judged and reported on its own, with its
-   *        aligned address and the load size. The call may end the run after the instruction or
-   *        the slice, and may not change a window's state, view or load watch, nor call
+   *        for a debugger load. Only a load the machine's bus firewall allows reaches the call.
+   *        A CPU load not aligned to its size reaches the view as the two size-aligned loads
+   *        that cover it, each judged and reported on its own, with its aligned address and the
+   *        load size. The call may end the run after the instruction or the slice, and may not
+   *        change a window's state, view or load watch, nor call
    *        core::machine_services::watch_reads or core::machine_services::memory_policy_changed:
    *        those throw model_error, which stops the run. A CPU load whose call throws returns 0.
    *        The default returns nothing.

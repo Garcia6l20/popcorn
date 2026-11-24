@@ -46,7 +46,8 @@ start with an underscore and the public names are the `__all__` of `popcorn/__in
 `core::machine` is one emulated MCU. It owns the Unicorn engine, one host buffer per RAM and
 flash region, the clock and its driver, the event scheduler, the architecture module and the
 loaded images. For each peripheral of the part description it owns a register file, the
-interrupt and DMA request lines, an event port and a model. It is not thread safe. One thread
+interrupt and DMA request lines, an event port and a model, and one host buffer per device
+window a model declares, see [Device windows](windows.md). It is not thread safe. One thread
 drives it, see [Threads](threads.md).
 
 ## Third-party code
@@ -64,4 +65,5 @@ drives it, see [Threads](threads.md).
 - [Run loop](run_loop.md) for how a slice executes.
 - [Systems](systems.md) for several machines on one clock.
 - [Peripherals](peripherals.md) for models and resets.
+- [Device windows](windows.md) for memory a model maps and gates.
 - [Descriptions](descriptions.md) and [Images](images.md) for the data a machine is built from.

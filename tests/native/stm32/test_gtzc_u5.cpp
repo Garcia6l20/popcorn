@@ -2508,7 +2508,7 @@ public:
 };
 }
 
-TEST_CASE("popcorn composes a data view with the tzsc verdict on a TrustZone U575, the view first")
+TEST_CASE("popcorn composes a data view with the tzsc verdict on a TrustZone U575")
 {
   viewer*   made = nullptr;
   rig const r{
@@ -2584,4 +2584,259 @@ TEST_CASE("popcorn composes a data view with the tzsc verdict on a TrustZone U57
     run_cpu(r, {.insn = ldr_r2_r0}, view_base + 8, 0);
     CHECK(get(r, "r2") == 0);
   }
+}
+
+namespace
+{
+constexpr address mpcwm_base  = 0x6000'0000;
+constexpr address other_base  = 0x6001'0000;
+constexpr address viewed_base = 0x6002'0000;
+
+class windower final : public popcorn::testing::inert_model
+{
+public:
+  windower(periph::model_context& ctx, bool viewed)
+  {
+    for(auto const& [name, start, view] : {
+            std::tuple{"BKPSRAM_W", mpcwm_base,  false},
+            std::tuple{"OTHER",     other_base,  false},
+            std::tuple{"BKPSRAM_V", viewed_base, true },
+    })
+    {
+      if(view and not viewed)
+      {
+        continue;
+      }
+      windows.push_back(&ctx.declare_window(
+          {.name = name, .start = start, .size = 0x1'0000, .executable = true, .data_view = view}));
+    }
+  }
+
+  auto on_window_load(core::device_window&, address addr, std::uint8_t, periph::access_ctx)
+      -> std::optional<std::uint64_t> override
+  {
+    calls.push_back(addr);
+    return value;
+  }
+
+  std::vector<core::device_window*> windows;
+  std::vector<address>              calls;
+  std::uint64_t                     value{0x77};
+};
+
+struct window_rig
+{
+  bool      viewed{};
+  windower* made = nullptr;
+  rig       r{
+      u575(),
+      true,
+      "LPGPIO1",
+      {"CRC", [this](periph::model_context& ctx, popcorn::peripheral_desc const&) {
+         auto model = std::make_shared<windower>(ctx, viewed);
+         made       = model.get();
+         return model;
+       }}
+  };
+
+  explicit window_rig(bool with_view = false) : viewed{with_view}
+  {
+    REQUIRE(made != nullptr);
+    popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_tzic, on_u575::gtzc1_tzsc});
+    for(auto* const window : made->windows)
+    {
+      window->set_state({.mode = core::window_mode::open});
+    }
+  }
+
+  [[nodiscard]] auto flag() const -> bool
+  {
+    return (r.peek("GTZC1_TZIC", "SR4") & r.bit("GTZC1_TZIC", "SR4", "BKPSRAMF")) != 0;
+  }
+
+  void sub_region(std::uint32_t first, std::uint32_t length) const
+  {
+    r.write("GTZC1_TZSC", "MPCWM4AR", length << 16 | first, secure_priv);
+    r.write("GTZC1_TZSC", "MPCWM4ACFGR", r.bit("GTZC1_TZSC", "MPCWM4ACFGR", "SREN"), secure_priv);
+  }
+
+  [[nodiscard]] auto cpu(std::uint16_t insn, bool nonsecure, address at, std::uint32_t value) const
+      -> popcorn::stop
+  {
+    block_bits(r, code_at, not nonsecure, true);
+    enter_state(r, nonsecure);
+    REQUIRE(r.target->mem().write(code_at, 2, insn));
+    REQUIRE(r.target->mem().write(code_at + 2, 2, bkpt));
+    set(r, "r0", at);
+    set(r, "r1", value);
+    set(r, "r2", 0xdead'beef);
+    set(r, "pc", code_at | 1u);
+    auto const result = r.target->run_slice({.max_instructions = icount{2}});
+    enter_state(r, false);
+    REQUIRE(result.stopped.has_value());
+    return *result.stopped;
+  }
+};
+}
+
+TEST_CASE(
+    "popcorn applies MPCWM4 to a window named BKPSRAM_W on a TrustZone U575, sub-region offsets "
+    "from the window start, and no verdict to a window under another name")
+{
+  window_rig f;
+  auto&      r   = f.r;
+  auto&      bus = r.bus->services();
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x20, 4, 0x2020'2020));
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x60, 4, 0x6060'6060));
+  REQUIRE(r.target->mem().write(other_base + 0x20, 4, 0x0e0e'0e0e));
+  CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0);
+  CHECK(f.flag());
+  clear_events(r);
+  CHECK(
+      f.cpu(str_r1_r0, true, mpcwm_base + 0x20, 0x5555'5555).reason == popcorn::stop_reason::user);
+  CHECK(r.target->mem().read(mpcwm_base + 0x20, 4).value() == 0x2020'2020);
+  CHECK(f.flag());
+  clear_events(r);
+  CHECK(bus.read(mpcwm_base + 0x20, 4, {.by = initiator::dma, .secure = false}) == 0u);
+  CHECK(f.cpu(ldr_r2_r0, false, mpcwm_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0x2020'2020);
+  CHECK(f.cpu(ldr_r2_r0, true, other_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0x0e0e'0e0e);
+  CHECK(bus.read(other_base + 0x20, 4, {.by = initiator::dma, .secure = false}) == 0x0e0e'0e0eu);
+  clear_events(r);
+
+  f.sub_region(1, 2);
+  CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0x2020'2020);
+  CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x60, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0);
+  CHECK(f.flag());
+  clear_events(r);
+  CHECK(bus.read(mpcwm_base + 0x20, 4, {.by = initiator::dma, .secure = false}) == 0x2020'2020u);
+  CHECK(bus.read(mpcwm_base + 0x60, 4, {.by = initiator::dma, .secure = false}) == 0u);
+}
+
+TEST_CASE(
+    "popcorn clips a DMA grant of an MPCWM4 window to its 32-byte unit and drops it at a gate "
+    "change on a TrustZone U575")
+{
+  window_rig f;
+  auto&      r   = f.r;
+  auto&      bus = r.bus->services();
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x24, 4, 0x2424'2424));
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x64, 4, 0x6464'6464));
+  f.sub_region(1, 2);
+  core::memory_grant grant{};
+  auto const         dma_ns = bus_attrs{.by = initiator::dma, .secure = false};
+  CHECK(bus.read(mpcwm_base + 0x24, 4, dma_ns, grant).value() == 0x2424'2424);
+  CHECK(grant.first == mpcwm_base + 0x20);
+  CHECK(grant.last == mpcwm_base + 0x3f);
+  f.made->windows[0]->set_state({});
+  CHECK(bus.read(mpcwm_base + 0x24, 4, dma_ns, grant).error() == popcorn::bus_error::unmapped);
+  CHECK_FALSE(f.flag());
+  f.made->windows[0]->set_state({.mode = core::window_mode::open});
+  CHECK(bus.read(mpcwm_base + 0x24, 4, dma_ns, grant).value() == 0x2424'2424);
+  CHECK_FALSE(f.flag());
+  CHECK(bus.read(mpcwm_base + 0x64, 4, dma_ns, grant).value() == 0);
+  CHECK(f.flag());
+}
+
+TEST_CASE(
+    "popcorn faults a Non-secure CPU fetch of a Secure MPCWM4 window and runs a Secure one on a "
+    "TrustZone U575")
+{
+  window_rig f;
+  auto&      r = f.r;
+  REQUIRE(r.target->mem().write(mpcwm_base, 2, 0x2205));
+  REQUIRE(r.target->mem().write(mpcwm_base + 2, 2, bkpt));
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    enter_state(r, nonsecure);
+    set(r, "r2", 0);
+    set(r, "pc", mpcwm_base | 1u);
+    auto const result = r.target->run_slice({.max_instructions = icount{2}});
+    enter_state(r, false);
+    REQUIRE(result.stopped.has_value());
+    CHECK(
+        result.stopped->reason
+        == (nonsecure ? popcorn::stop_reason::fault : popcorn::stop_reason::user));
+    CHECK(get(r, "r2") == (nonsecure ? 0 : 5));
+    if(nonsecure)
+    {
+      REQUIRE(result.stopped->fault.has_value());
+      CHECK(result.stopped->fault->kind == popcorn::fault_kind::bus);
+      CHECK(result.stopped->fault->status == cfsr_ibuserr);
+      CHECK(result.stopped->fault->detail == 0x4000'0000);
+      CHECK(result.stopped->where.pc == mpcwm_base);
+    }
+  }
+  SUBCASE("a Secure fetch of a Non-secure sub-region, open then closed")
+  {
+    f.sub_region(0, 1);
+    clear_events(r);
+    for(bool const open : {true, false})
+    {
+      CAPTURE(open);
+      f.made->windows[0]->set_state(
+          open ? core::window_state{.mode = core::window_mode::open} : core::window_state{});
+      set(r, "r2", 0);
+      set(r, "pc", mpcwm_base | 1u);
+      auto const result = r.target->run_slice({.max_instructions = icount{2}});
+      REQUIRE(result.stopped.has_value());
+      CHECK(result.stopped->reason == popcorn::stop_reason::fault);
+      CHECK(f.flag() == open);
+      clear_events(r);
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn faults a Non-secure CPU load or store of a closed or out-of-extent MPCWM4 window "
+    "page where tzsc would read zero, with no TZIC event, on a TrustZone U575")
+{
+  window_rig f;
+  auto&      r      = f.r;
+  auto&      window = *f.made->windows[0];
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x40, 4, 0x4040'4040));
+  REQUIRE(r.target->mem().write(mpcwm_base + 0x1040, 4, 0x4040'4040));
+  SUBCASE("closed")
+  {
+    window.set_state({});
+    CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x40, 0).reason == popcorn::stop_reason::fault);
+    CHECK(f.cpu(str_r1_r0, true, mpcwm_base + 0x40, 1).reason == popcorn::stop_reason::fault);
+    CHECK_FALSE(f.flag());
+  }
+  SUBCASE("outside the extent")
+  {
+    window.set_state({.mode = core::window_mode::open, .first = 0, .size = 0x1000});
+    CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x1040, 0).reason == popcorn::stop_reason::fault);
+    CHECK(f.cpu(str_r1_r0, true, mpcwm_base + 0x1040, 1).reason == popcorn::stop_reason::fault);
+    CHECK_FALSE(f.flag());
+    CHECK(f.cpu(ldr_r2_r0, true, mpcwm_base + 0x40, 0).reason == popcorn::stop_reason::user);
+    CHECK(get(r, "r2") == 0);
+    CHECK(f.flag());
+  }
+  CHECK(r.target->mem().read(mpcwm_base + 0x40, 4).value() == 0x4040'4040);
+  CHECK(r.target->mem().read(mpcwm_base + 0x1040, 4).value() == 0x4040'4040);
+}
+
+TEST_CASE(
+    "silicon refuses a Non-secure load of a Secure MPCWM4 window before its data view, MPCWM1 "
+    "before OTFDEC in RM0481 Figure 1, so the owner sees no call, on a TrustZone U575")
+{
+  window_rig f{true};
+  auto&      r   = f.r;
+  auto&      bus = r.bus->services();
+  f.made->windows[2]->set_load_view(0x40, 4, core::load_view::notify);
+  CHECK(f.cpu(ldr_r2_r0, true, viewed_base + 0x40, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0);
+  CHECK(bus.read(viewed_base + 0x40, 4, {.by = initiator::dma, .secure = false}) == 0u);
+  CHECK(f.made->calls.empty());
+  CHECK(f.flag());
+  CHECK(f.cpu(ldr_r2_r0, false, viewed_base + 0x40, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0x77);
+  CHECK(bus.read(viewed_base + 0x40, 4, {.by = initiator::dma, .secure = true}) == 0x77u);
+  CHECK(f.made->calls.size() == 2);
 }

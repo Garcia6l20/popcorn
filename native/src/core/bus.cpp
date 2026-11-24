@@ -265,9 +265,11 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
     grant = {};
     return read_outside_memory(*run_, engine_.get(), addr, size, attrs);
   }
-  switch(load_outcome_of(*region, addr, size, attrs))
+  auto const outcome = load_outcome_of(*region, addr, size, attrs);
+  switch(outcome)
   {
     case load_outcome::pass:
+    case load_outcome::view:
       break;
     case load_outcome::unmapped:
       grant = {};
@@ -276,13 +278,6 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
       grant = {};
       run_->note_floating(*region, addr, false, attrs.by);
       return 0u;
-    case load_outcome::view:
-      if(auto const viewed = run_->view_load(addr, size, attrs))
-      {
-        grant = {};
-        return *viewed;
-      }
-      break;
   }
   if(not run_->granted(grant, addr, size))
   {
@@ -300,6 +295,14 @@ auto machine::do_read_granted(address addr, std::uint8_t size, bus_attrs attrs, 
     }
     grant = run_->grant(*region->desc, addr, size, attrs, arch::memory_op::read);
   }
+  if(outcome == load_outcome::view) [[unlikely]]
+  {
+    if(auto const viewed = run_->view_load(addr, size, attrs))
+    {
+      grant = {};
+      return *viewed;
+    }
+  }
   return read_memory(*region, addr, size, attrs);
 }
 
@@ -309,21 +312,17 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
   auto const by = attrs.by;
   if(auto const* const region = mapped_region::find(memory_, addr, size))
   {
-    switch(load_outcome_of(*region, addr, size, attrs))
+    auto const outcome = load_outcome_of(*region, addr, size, attrs);
+    switch(outcome)
     {
       case load_outcome::pass:
+      case load_outcome::view:
         break;
       case load_outcome::unmapped:
         return std::unexpected(bus_error::unmapped);
       case load_outcome::zero:
         run_->note_floating(*region, addr, false, by);
         return 0u;
-      case load_outcome::view:
-        if(auto const viewed = run_->view_load(addr, size, attrs))
-        {
-          return *viewed;
-        }
-        break;
     }
     switch(run_->check_memory(addr, size, attrs, arch::memory_op::read))
     {
@@ -334,6 +333,13 @@ auto machine::do_read(address addr, std::uint8_t size, bus_attrs attrs)
         return 0u;
       case periph::bus_verdict::bus_error:
         return std::unexpected(bus_error::denied);
+    }
+    if(outcome == load_outcome::view) [[unlikely]]
+    {
+      if(auto const viewed = run_->view_load(addr, size, attrs))
+      {
+        return *viewed;
+      }
     }
     return read_memory(*region, addr, size, attrs);
   }

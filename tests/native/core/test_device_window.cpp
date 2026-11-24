@@ -2944,7 +2944,9 @@ TEST_CASE("popcorn keeps one span per run of a view over 1000 changes")
   CHECK_FALSE(f.gate().viewed);
 }
 
-TEST_CASE("popcorn asks a load view before the firewall and keeps the firewall's page verdict")
+TEST_CASE(
+    "silicon asks the firewall before a load view, MPCWM1 before OTFDEC in RM0481 Figure 1, and "
+    "popcorn keeps the firewall's page verdict")
 {
   for(bool const live : {false, true})
   {
@@ -2969,7 +2971,7 @@ TEST_CASE("popcorn asks a load view before the firewall and keeps the firewall's
       CHECK(f.reg("r2") == 0);
       CHECK(load(base + 0x80) == popcorn::stop_reason::user);
       CHECK(f.reg("r2") == 0xbbbb'bbbb);
-      CHECK(firewall.memory_calls == 1);
+      CHECK(firewall.memory_calls == 2);
     }
     SUBCASE("a firewall refusal over the view")
     {
@@ -2977,14 +2979,36 @@ TEST_CASE("popcorn asks a load view before the firewall and keeps the firewall's
       firewall.deny_first = base;
       firewall.deny_end   = base + 0x100;
       firewall.deny_reads = true;
-      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
-      CHECK(f.reg("r2") == 0);
+      CHECK(load(base + 0x40) == popcorn::stop_reason::fault);
       CHECK(load(base + 0x80) == popcorn::stop_reason::fault);
       CHECK(load(base + 0x1040) == popcorn::stop_reason::user);
       CHECK(f.reg("r2") == 0xcccc'cccc);
       auto& services = core::machine_internals::services(*f.target);
-      CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+      CHECK(services.read(base + 0x40, 4, dma_attrs).error() == popcorn::bus_error::denied);
       CHECK(services.read(base + 0x80, 4, dma_attrs).error() == popcorn::bus_error::denied);
+      core::memory_grant grant{};
+      CHECK(services.read(base + 0x40, 4, dma_attrs, grant).error() == popcorn::bus_error::denied);
+    }
+    SUBCASE("a firewall read-zero over a notify view calls no owner")
+    {
+      firewall.page       = {.filter_data = true};
+      firewall.deny_first = base;
+      firewall.deny_end   = base + 0x100;
+      firewall.deny_reads = true;
+      firewall.verdict    = popcorn::periph::bus_verdict::read_zero_write_ignore;
+      f.window().set_load_view(0x40, 4, core::load_view::notify);
+      f.window().set_load_view(0x1040, 4, core::load_view::notify);
+      f.gater->view_value = 0x77;
+      auto& services      = core::machine_internals::services(*f.target);
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      CHECK(services.read(base + 0x40, 4, dma_attrs).value() == 0);
+      CHECK(f.target->mem(true).read(base + 0x40, 4).value() == 0);
+      CHECK(f.gater->viewed.empty());
+      CHECK(load(base + 0x1040) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0x77);
+      CHECK(services.read(base + 0x1040, 4, dma_attrs).value() == 0x77);
+      CHECK(f.gater->viewed.size() == 2);
     }
     SUBCASE("a firewall fetch refusal on the view's page")
     {
@@ -2995,6 +3019,78 @@ TEST_CASE("popcorn asks a load view before the firewall and keeps the firewall's
       f.set("r0", 0);
       CHECK(f.run_from(base).reason == popcorn::stop_reason::fault);
       CHECK(f.reg("r0") == 0);
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn faults a CPU load or store of a closed, out-of-extent or unreadable window page under "
+    "a firewall read-zero verdict, as a host access does")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig   f{{view_window()}, live, {}, true};
+    auto& firewall       = f.gater->firewall;
+    auto& services       = core::machine_internals::services(*f.target);
+    firewall.page_from   = base;
+    firewall.page        = {.filter_data = true};
+    firewall.deny_first  = base;
+    firewall.deny_end    = base + 0x1'0000;
+    firewall.deny_reads  = true;
+    firewall.deny_writes = true;
+    firewall.verdict     = popcorn::periph::bus_verdict::read_zero_write_ignore;
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+    REQUIRE(f.target->mem().write(base + 0x1040, 4, 0xaaaa'aaaa).has_value());
+    f.put16(sram_code, {0x680a, 0xbe00});
+    f.put16(sram_code + 0x10, {0x600a, 0xbe00});
+    auto const load = [&](popcorn::address at) {
+      f.set("r1", at);
+      f.set("r2", 0xdead);
+      return f.run_from(sram_code).reason;
+    };
+    auto const store = [&](popcorn::address at) {
+      f.set("r1", at);
+      f.set("r2", 0x1234'5678);
+      return f.run_from(sram_code + 0x10).reason;
+    };
+    auto const stored = [&](popcorn::address at) { return f.target->mem().read(at, 4).value(); };
+    SUBCASE("open: the firewall reads zero and drops the store")
+    {
+      f.window().set_state(open_exec());
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      CHECK(store(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(stored(base + 0x40) == 0xaaaa'aaaa);
+      CHECK(firewall.memory_calls == 2);
+    }
+    SUBCASE("closed: unmapped, the firewall never asked")
+    {
+      CHECK(load(base + 0x40) == popcorn::stop_reason::fault);
+      CHECK(store(base + 0x40) == popcorn::stop_reason::fault);
+      CHECK(stored(base + 0x40) == 0xaaaa'aaaa);
+      CHECK(firewall.memory_calls == 0);
+      CHECK(services.read(base + 0x40, 4, dma_attrs).error() == popcorn::bus_error::unmapped);
+    }
+    SUBCASE("outside the extent: unmapped, inside it the firewall")
+    {
+      f.window().set_state({.mode = core::window_mode::open, .first = 0, .size = 0x1000});
+      CHECK(load(base + 0x1040) == popcorn::stop_reason::fault);
+      CHECK(store(base + 0x1040) == popcorn::stop_reason::fault);
+      CHECK(stored(base + 0x1040) == 0xaaaa'aaaa);
+      CHECK(firewall.memory_calls == 0);
+      CHECK(load(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == 0);
+      CHECK(firewall.memory_calls == 1);
+    }
+    SUBCASE("open without read: a load unmapped, a store to the firewall")
+    {
+      f.window().set_state({.mode = core::window_mode::open, .read = false});
+      CHECK(load(base + 0x40) == popcorn::stop_reason::fault);
+      CHECK(firewall.memory_calls == 0);
+      CHECK(store(base + 0x40) == popcorn::stop_reason::user);
+      CHECK(stored(base + 0x40) == 0xaaaa'aaaa);
+      CHECK(firewall.memory_calls == 1);
     }
   }
 }

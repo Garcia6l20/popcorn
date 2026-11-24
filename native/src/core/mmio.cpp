@@ -551,10 +551,21 @@ void machine::run_state::install_memory_filter()
   std::uint32_t page = 0;
   check(uc_ctl_get_page_size(engine, &page), "reading the engine page size");
   filter_page_bytes = page;
-  check(
-      data_view ? install_bus_filter<&on_bus_page<true>, &on_bus_access<true>>()
-                : install_bus_filter<&on_bus_page<false>, &on_bus_access<false>>(),
-      "installing the bus filter");
+  using enum bus_filter_kind;
+  auto installed = UC_ERR_OK;
+  if(data_view)
+  {
+    installed = install_bus_filter<&on_bus_page<viewed>, &on_bus_access<viewed>>();
+  }
+  else if(not window_blocks.empty())
+  {
+    installed = install_bus_filter<&on_bus_page<windowed>, &on_bus_access<windowed>>();
+  }
+  else
+  {
+    installed = install_bus_filter<&on_bus_page<plain>, &on_bus_access<plain>>();
+  }
+  check(installed, "installing the bus filter");
   memory_filter = true;
 }
 
@@ -591,7 +602,7 @@ auto machine::run_state::grant(
   return {.generation = memory_generation, .first = first, .last = last};
 }
 
-template <bool viewed>
+template <machine::run_state::bus_filter_kind kind>
 [[gnu::hot]] auto machine::run_state::on_bus_page(
     uc_struct*,
     std::uint64_t page,
@@ -600,7 +611,14 @@ template <bool viewed>
     uc_mem_type   type,
     void*         user) noexcept -> unsigned
 {
-  auto&    run  = *static_cast<run_state*>(user);
+  auto& run = *static_cast<run_state*>(user);
+  if constexpr(kind != bus_filter_kind::plain)
+  {
+    if(run.window_unmaps_page(page))
+    {
+      return 0u;
+    }
+  }
   unsigned bits = 0;
   run.guarded([&] {
     auto const           op = type == UC_MEM_FETCH ? arch::memory_op::fetch
@@ -619,7 +637,7 @@ template <bool viewed>
          | (verdict.fetch_each ? unsigned{UC_BUS_FETCH_EACH} | UC_BUS_FETCH_WINDOW(window) : 0u);
     return false;
   });
-  if constexpr(viewed)
+  if constexpr(kind == bus_filter_kind::viewed)
   {
     if(not run.load_views.empty())
     {
@@ -703,10 +721,9 @@ auto machine::run_state::engine_view_load(
   {
     return false;
   }
-  auto const& region = *span->block->region;
-  auto const  at     = static_cast<address>(addr);
-  auto const  bytes  = static_cast<std::uint8_t>(size);
-  if(not region.contains(at, bytes) or not region.reads_stored_bytes(at, bytes))
+  auto const at    = static_cast<address>(addr);
+  auto const bytes = static_cast<std::uint8_t>(size);
+  if(not span->block->region->contains(at, bytes))
   {
     return false;
   }
@@ -742,7 +759,41 @@ void machine::run_state::refuse_in_window_load(std::string_view what) const
   }
 }
 
-template <bool viewed>
+auto machine::run_state::window_refuses_load(std::uint64_t addr, unsigned size) const noexcept
+    -> bool
+{
+  auto const at    = static_cast<address>(addr);
+  auto const bytes = static_cast<std::uint8_t>(size);
+  auto const found = std::ranges::find_if(
+      window_blocks, [&](auto const& block) { return block->region->contains(at, bytes); });
+  return found != window_blocks.end() and not(*found)->region->reads_stored_bytes(at, bytes);
+}
+
+auto machine::run_state::window_unmaps_page(std::uint64_t page) const noexcept -> bool
+{
+  auto const at    = static_cast<address>(page);
+  auto const found = std::ranges::find_if(
+      window_blocks, [&](auto const& block) { return block->region->contains(at, 1); });
+  if(found == window_blocks.end())
+  {
+    return false;
+  }
+  auto const& region = *(*found)->region;
+  auto const& view   = region.gate->engine_view();
+  switch(view.mode)
+  {
+    case window_mode::closed:
+      return true;
+    case window_mode::floating:
+      return false;
+    case window_mode::open:
+      break;
+  }
+  return not window_gate::reaches(
+      view, region.desc->size, at - region.desc->start, filter_page_bytes);
+}
+
+template <machine::run_state::bus_filter_kind kind>
 auto machine::run_state::on_bus_access(
     uc_struct*,
     std::uint64_t  addr,
@@ -753,13 +804,11 @@ auto machine::run_state::on_bus_access(
     void*          user) noexcept -> int
 {
   auto& run = *static_cast<run_state*>(user);
-  if constexpr(viewed)
+  if constexpr(kind != bus_filter_kind::plain)
   {
-    if(type != UC_MEM_WRITE
-       and not run.load_views.empty()
-       and run.engine_view_load(addr, size, attrs, value))
+    if(type != UC_MEM_WRITE and run.window_refuses_load(addr, size))
     {
-      return UC_BUS_RAZ_WI;
+      return UC_BUS_ALLOW;
     }
   }
   auto verdict = periph::bus_verdict::allow;
@@ -772,6 +821,16 @@ auto machine::run_state::on_bus_access(
     });
     return false;
   });
+  if constexpr(kind == bus_filter_kind::viewed)
+  {
+    if(verdict == periph::bus_verdict::allow
+       and type != UC_MEM_WRITE
+       and not run.load_views.empty()
+       and run.engine_view_load(addr, size, attrs, value))
+    {
+      return UC_BUS_RAZ_WI;
+    }
+  }
   if(verdict == periph::bus_verdict::read_zero_write_ignore and type != UC_MEM_WRITE)
   {
     *value = 0;
