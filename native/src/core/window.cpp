@@ -87,11 +87,18 @@ void machine::run_state::window_block::watch_loads(
     std::uint32_t size,
     bool          on)
 {
-  if(size == 0 or std::uint64_t{offset} + size > request.size)
-  {
+  auto const refuse = [&](std::string expected) {
     throw config_error(
         run->owner.description_.part, 0, std::format("windows[{}].watch_loads", name()),
-        std::format("a non-empty range inside the window's {:#x} bytes", request.size));
+        std::move(expected));
+  };
+  if(region->controller == nullptr)
+  {
+    refuse("a call once the machine attached its models");
+  }
+  if(size == 0 or std::uint64_t{offset} + size > request.size)
+  {
+    refuse(std::format("a non-empty range inside the window's {:#x} bytes", request.size));
   }
   run->owner.do_watch_reads(request.start + offset, size, on);
 }
@@ -376,10 +383,14 @@ void machine::run_state::apply_window(window_block& block)
         check(
             uc_mem_unmap(engine, start, block.request.size),
             std::format("unmapping the floating window {}", block.request.name));
-        check(
-            uc_mem_map_ptr(
-                engine, start, block.request.size, UC_PROT_NONE, block.region->buffer->bytes.get()),
-            std::format("mapping window {} after it floated", block.request.name));
+        auto const err = uc_mem_map_ptr(
+            engine, start, block.request.size, UC_PROT_NONE, block.region->buffer->bytes.get());
+        if(err != UC_ERR_OK)
+        {
+          std::ignore = map_engine_mmio<&on_raz_read, &on_raz_write>(
+              start, block.request.size, *window_raz[index]);
+          check(err, std::format("mapping window {} after it floated", block.request.name));
+        }
       }
       changed = true;
     }
@@ -431,9 +442,6 @@ void machine::run_state::request_window_state(window_block& block, window_state 
                              or after.size != before.size
                              or ((before.bits & UC_PROT_EXEC) != 0
                                  and (after.bits & UC_PROT_EXEC) == 0));
-  gate.state = next;
-  block.region->refresh_gates();
-  ++memory_generation;
   auto const inside =
       in_engine
       and std::uint64_t{access_pc()} >= block.request.start
@@ -442,6 +450,9 @@ void machine::run_state::request_window_state(window_block& block, window_state 
   {
     request_precise_exit();
   }
+  gate.state = next;
+  block.region->refresh_gates();
+  ++memory_generation;
   if(inside)
   {
     gate.pending   = next;

@@ -145,18 +145,21 @@ public:
   virtual void wrote(std::uint32_t offset, std::uint32_t size) = 0;
 
   /**
-   * @brief Reports every CPU, DMA and filtered debugger load that starts in [@p offset,
+   * @brief Reports every CPU, DMA and filtered debugger load that overlaps [@p offset,
    *        @p offset + @p size) to the declaring model's `on_memory_read`, once per load and
    *        before the load reads its bytes, so the model may change them in the call. Fetches,
    *        vector reads, exception stacking and unfiltered debugger reads are not reported, nor
-   *        is a load while the window is closed or floating. The hooks cover whole engine pages:
-   *        each load starting on a watched page takes the engine's slow path, and each slow path
-   *        load of the machine walks the hooks at about 1 ns each. A gate change keeps the watch.
+   *        is a load while the window is closed or floating, nor one that crosses the end of the
+   *        window. Callable once the machine attached its models. The hooks cover whole engine
+   *        pages: each load starting on a watched page takes the engine's slow path, and each slow
+   *        path load of the machine walks the hooks at about 1 ns each. A gate change keeps the
+   *        watch.
    * @param offset First watched byte, a window offset.
    * @param size Watched bytes, at least 1.
    * @param on Whether the range is watched. Watching a range twice and unwatching a range never
    *        watched do nothing.
-   * @throws config_error keyed `windows[<name>].watch_loads` when the range leaves the window.
+   * @throws config_error keyed `windows[<name>].watch_loads` when the range leaves the window or
+   *         the machine has not attached its models yet.
    * @throws emulation_error when the engine refuses a hook.
    */
   virtual void watch_loads(std::uint32_t offset, std::uint32_t size, bool on) = 0;

@@ -117,6 +117,7 @@ auto page_hook_refs::acquire(
         }
       }
     }
+    deferred_.reserve(records_.size() + 1);
     held = &records_.emplace(id, entry).first->second;
   }
   catch(...)
@@ -264,7 +265,15 @@ auto page_hook_refs::prepare(std::size_t index) -> change
               engine_, &hook->id, type, reinterpret_cast<void*>(&on_engine_access), hook.get(),
               run.first * page_bytes_, (run.last + 1) * page_bytes_ - 1),
           "adding a memory hook");
-      made.fresh.push_back(std::move(hook));
+      try
+      {
+        made.fresh.emplace(run.first, std::move(hook));
+      }
+      catch(...)
+      {
+        uc_hook_del(engine_, hook->id);
+        throw;
+      }
     }
   }
   catch(...)
@@ -294,17 +303,13 @@ void page_hook_refs::commit(std::size_t index, change& made) noexcept
     uc_hook_del(engine_, held->second->id);
     hooks_[index].erase(held);
   }
-  for(auto& hook : made.fresh)
-  {
-    auto const first = hook->first_page;
-    hooks_[index].emplace(first, std::move(hook));
-  }
+  hooks_[index].merge(made.fresh);
   made = {};
 }
 
 void page_hook_refs::discard(change& made) noexcept
 {
-  for(auto const& hook : made.fresh)
+  for(auto const& [first, hook] : made.fresh)
   {
     uc_hook_del(engine_, hook->id);
   }

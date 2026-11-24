@@ -233,8 +233,8 @@ private:
 
   struct change
   {
-    std::vector<std::unique_ptr<engine_hook>> fresh{};
-    std::vector<std::uint64_t>                stale{};
+    std::map<std::uint64_t, std::unique_ptr<engine_hook>> fresh{};
+    std::vector<std::uint64_t>                            stale{};
   };
 
   struct skipped

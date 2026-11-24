@@ -231,7 +231,7 @@ public:
   /** @brief Error every routed store returns, when set. */
   std::optional<bus_error> store_error;
   /** @brief Called by every load reported. */
-  std::function<void(window_gater&)> on_load;
+  std::move_only_function<void(window_gater&)> on_load;
 
   /** @brief The windows, in declaration order. */
   std::vector<core::device_window*> windows;

@@ -2057,7 +2057,7 @@ TEST_CASE("popcorn records a refused store of a window as the fault of an unmapp
   }
 }
 
-TEST_CASE("popcorn records the bus error of a routed store as an imprecise fault at its address")
+TEST_CASE("popcorn stops at the address of a routed store its model refuses")
 {
   rig f{{{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed}}};
   f.window().set_state({.mode = core::window_mode::open});
@@ -2068,9 +2068,6 @@ TEST_CASE("popcorn records the bus error of a routed store as an imprecise fault
   CHECK(stopped.reason == popcorn::stop_reason::fault);
   REQUIRE(stopped.fault.has_value());
   CHECK(stopped.fault->fault_address == base + 0x40);
-  MESSAGE(
-      "kind ", static_cast<int>(stopped.fault->kind), " status ", stopped.fault->status, " detail ",
-      stopped.fault->detail);
   CHECK(f.gater->stores.size() == 1);
 }
 
@@ -2228,6 +2225,14 @@ TEST_CASE(
     CHECK(calls == 3);
     CHECK(f.reg("r2") == 8);
     CHECK(f.gate().applied == core::window_mode::floating);
+    REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
+    f.put16(sram_code, {0x6808, 0xbe00});
+    f.set("r0", 0x77);
+    f.set("r1", base + 0x40);
+    auto const loaded = f.run_from(sram_code);
+    CHECK(loaded.reason == popcorn::stop_reason::user);
+    CHECK_FALSE(loaded.fault.has_value());
+    CHECK(f.reg("r0") == 0);
   }
 }
 
@@ -2316,4 +2321,164 @@ TEST_CASE("popcorn reports a watched load by the state the engine serves while a
     CHECK(f.run_from(base).reason == popcorn::stop_reason::user);
     CHECK(f.gater->loads.size() == 1);
   }
+}
+
+TEST_CASE("popcorn reports no load that crosses the end of a watched window")
+{
+  for(bool const adjacent : {false, true})
+  {
+    for(bool const live : {false, true})
+    {
+      CAPTURE(adjacent);
+      CAPTURE(live);
+      auto requests = std::vector<core::window_request>{request("W0")};
+      if(adjacent)
+      {
+        requests.push_back(request("W1", base + 0x1'0000));
+      }
+      rig f{std::move(requests), live};
+      f.window(0).set_state({.mode = core::window_mode::open});
+      if(adjacent)
+      {
+        f.window(1).set_state({.mode = core::window_mode::open});
+      }
+      f.window(0).watch_loads(0xfff0, 0x10, true);
+      f.put16(sram_code, {0x6808, 0xbe00});
+      f.set("r1", base + 0xfffe);
+      CHECK(
+          f.run_from(sram_code).reason
+          == (adjacent ? popcorn::stop_reason::user : popcorn::stop_reason::fault));
+      CHECK(f.gater->loads.empty());
+      f.set("r1", base + 0xfffc);
+      CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+      CHECK(f.gater->loads.size() == 1);
+    }
+  }
+}
+
+TEST_CASE("popcorn reports a load that starts below a watched range and overlaps it")
+{
+  using popcorn::initiator;
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    rig f{{request("W0")}, live};
+    f.window().set_state({.mode = core::window_mode::open});
+    f.window().watch_loads(0x40, 0x10, true);
+    f.put16(sram_code, {0x6808, 0xbe00});
+    f.set("r1", base + 0x3e);
+    CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+    REQUIRE(f.gater->loads.size() == 1);
+    CHECK(f.gater->loads[0].addr == base + 0x3e);
+    auto& services = core::machine_internals::services(*f.target);
+    CHECK(services.read(base + 0x3c, 4, initiator::dma).has_value());
+    CHECK(services.read(base + 0x3e, 2, initiator::dma).has_value());
+    CHECK(f.gater->loads.size() == 1);
+    CHECK(services.read(base + 0x40, 2, initiator::dma).has_value());
+    CHECK(f.gater->loads.size() == 2);
+  }
+}
+
+TEST_CASE("popcorn hooks only the pages of a 4096-byte watched range in a 64 MB window")
+{
+  rig   f{{request("W0", base, 0x400'0000)}};
+  auto& run = core::machine_internals::run(*f.target);
+  f.window().set_state({.mode = core::window_mode::open});
+  CHECK(f.target->controller_watch_hooks() == 0);
+  f.window().watch_loads(0x100'0000, 0x1000, true);
+  CHECK(f.target->controller_watch_hooks() == 1);
+  auto const page = run.page_hooks.page_bytes();
+  REQUIRE(run.controller_pages.size() == 1);
+  auto const& [key, held] = *run.controller_pages.begin();
+  CHECK(key.second == (0x100'0000 - 7) / page);
+  CHECK(held.last_page == (0x100'0000 + 0xfff) / page);
+}
+
+TEST_CASE("popcorn leaves the other watches alone when a model removes its watch in the callback")
+{
+  rig f{{request("W0")}};
+  f.window().set_state({.mode = core::window_mode::open});
+  f.window().watch_loads(0x40, 0x10, true);
+  f.window().watch_loads(0x800, 0x10, true);
+  f.gater->on_load = [](window_gater& model) {
+    if(model.loads.back().addr < base + 0x800)
+    {
+      model.windows[0]->watch_loads(0x40, 0x10, false);
+    }
+  };
+  std::vector<core::watch_hit> hits;
+  auto const                   watch =
+      f.target->add_watch(base + 0x44, 4, core::watch_kind::read, [&](core::watch_hit const& hit) {
+        hits.push_back(hit);
+        return core::watch_action::resume;
+      });
+  f.put16(sram_code, {0x6808, 0x681a, 0xbe00});
+  f.set("r1", base + 0x44);
+  f.set("r3", base + 0x804);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  REQUIRE(f.gater->loads.size() == 3);
+  CHECK(f.gater->loads[0].addr == base + 0x44);
+  CHECK(f.gater->loads[1].addr == base + 0x804);
+  CHECK(f.gater->loads[2].addr == base + 0x804);
+  CHECK(hits.size() == 2);
+}
+
+TEST_CASE("popcorn counts two windows floating at the same time under their own names")
+{
+  rig f{
+      {request("W0"), request("W1", base + 0x10'0000)}
+  };
+  f.target->enable_coverage(
+      {
+          {.name = "code", .start = sram_code, .size = 0x20}
+  },
+      true);
+  f.window(0).set_state({.mode = core::window_mode::floating});
+  f.window(1).set_state({.mode = core::window_mode::floating});
+  f.put16(sram_code, {0x6808, 0x681a, 0xbe00});
+  f.set("r1", base + 0x40);
+  f.set("r3", base + 0x10'0080);
+  CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+  auto found = f.target->coverage().unmodelled;
+  REQUIRE(found.size() == 2);
+  std::ranges::sort(found, {}, &core::unmodelled_access::peripheral);
+  CHECK(found[0].peripheral == "W0");
+  CHECK(found[0].offset == 0x40);
+  CHECK(found[1].peripheral == "W1");
+  CHECK(found[1].offset == 0x80);
+  auto const& run = core::machine_internals::run(*f.target);
+  CHECK(run.window_raz[0]->id != run.window_raz[1]->id);
+}
+
+TEST_CASE("popcorn refuses a load watch from the declaring model's factory with the window key")
+{
+  std::string key;
+  auto        options = core::machine_options{};
+  options.models.emplace(
+      "TESTDEV", [&key](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&) {
+        auto model = std::make_shared<window_declarer>(ctx, std::vector{request("W0")});
+        try
+        {
+          model->windows[0]->watch_loads(0, 4, true);
+        }
+        catch(popcorn::config_error const& error)
+        {
+          key = error.key();
+        }
+        return model;
+      });
+  auto const target = build(std::move(options));
+  CHECK(key == "windows[W0].watch_loads");
+}
+
+TEST_CASE("popcorn stops a CPU load of a floating window with model_error under strict_peripherals")
+{
+  core::machine_options options;
+  options.strict_peripherals = true;
+  rig f{{request("W0")}, false, std::move(options)};
+  f.window().set_state({.mode = core::window_mode::floating});
+  f.put16(sram_code, {0x6808, 0xbe00});
+  f.set("r1", base + 0x40);
+  CHECK_THROWS_AS(f.run_from(sram_code), popcorn::model_error);
 }

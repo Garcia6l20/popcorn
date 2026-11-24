@@ -916,7 +916,9 @@ void machine::run_state::on_controller_read(
     {
       return false;
     }
-    if(hook.region->gate and not hook.region->reads_stored_bytes(at, bytes)) [[unlikely]]
+    if(hook.region->gate
+       and not(hook.region->contains(at, bytes) and hook.region->reads_stored_bytes(at, bytes)))
+        [[unlikely]]
     {
       return false;
     }
