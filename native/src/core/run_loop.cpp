@@ -822,8 +822,7 @@ auto machine::run_state::on_bad_access(
       run.guarded([&] {
         auto const done = run.dispatch_controller_write(
             *region, static_cast<address>(addr), static_cast<std::uint8_t>(size),
-            static_cast<std::uint64_t>(value),
-            run.store_attrs(*region, static_cast<address>(addr)));
+            static_cast<std::uint64_t>(value), run.store_attrs(static_cast<address>(addr)));
         if(not done)
         {
           run.record_bus_fault(static_cast<address>(addr), arch::memory_op::write);

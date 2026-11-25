@@ -100,6 +100,7 @@ public:
   {
     stores.push_back(
         {.region = region.name, .addr = addr, .size = size, .value = value, .by = ctx.by});
+    store_ctxs.push_back(ctx);
     if(on_store)
     {
       on_store(*this);
@@ -205,6 +206,7 @@ public:
 
   std::vector<core::device_window*>              windows{};
   std::vector<seen_store>                        stores{};
+  std::vector<periph::access_ctx>                store_ctxs{};
   std::vector<seen_read>                         reads{};
   std::vector<seen_read>                         viewed{};
   std::optional<std::uint64_t>                   view_value{};
@@ -308,6 +310,25 @@ TEST_CASE("a store into a controlled region reaches its model, is dropped, and t
           {"FLASH", target, 4, 0x1234'5678, initiator::cpu}
   });
   CHECK(flash_word(m, target) == before);
+}
+
+TEST_CASE(
+    "a CPU store into a controlled region carries the core's privilege and secure false to its "
+    "model on a machine without TrustZone, B3.2")
+{
+  for(bool const unprivileged : {false, true})
+  {
+    CAPTURE(unprivileged);
+    auto m = booted();
+    REQUIRE_FALSE(m.model->context().trustzone);
+    m.f->set("control", unprivileged ? 1 : 0);
+    CHECK(store(m, "str_entry", target, 0x1234'5678).reason == stop_reason::user);
+    m.f->set("control", 0);
+    REQUIRE(m.model->store_ctxs.size() == 1);
+    CHECK(m.model->store_ctxs[0].by == initiator::cpu);
+    CHECK_FALSE(m.model->store_ctxs[0].secure);
+    CHECK(m.model->store_ctxs[0].privileged == not unprivileged);
+  }
 }
 
 TEST_CASE("halfword and byte stores keep their size and value")

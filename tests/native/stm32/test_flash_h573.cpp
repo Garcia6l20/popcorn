@@ -849,6 +849,55 @@ TEST_CASE("a _PRG register other than WRP written before OPTSTRT logs a model_wa
   CHECK(r.warnings("FLASH_OPTSR_PRG") == 1);
 }
 
+TEST_CASE(
+    "RM0481 7.6.4 Table 66: with TZEN 0xC3 an unprivileged store into a sector with its "
+    "FLASH_PRIVBBxRy bit set or an unprivileged erase of it is WRPERR, a privileged one runs")
+{
+  constexpr address privileged_sector = bank2 + 3 * 0x2000;
+  constexpr address beside            = bank2 + 4 * 0x2000;
+  rig               r;
+  r.write("FLASH_PRIVBB2R1", 1u << 3);
+  REQUIRE(r.read("FLASH_PRIVBB2R1") == 1u << 3);
+  r.unlock();
+  SUBCASE("a store")
+  {
+    r.control(pg);
+    r.f.set("control", 1);
+    r.store_words(privileged_sector, {1});
+    r.f.set("control", 0);
+    CHECK(r.status("WRPERR") == 1);
+    r.run_for(100 * us);
+    CHECK(r.words(privileged_sector, 4) == erased(4));
+    r.clear();
+    r.f.set("control", 1);
+    r.store_words(beside, pattern(4));
+    r.f.set("control", 0);
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(beside, 4) == pattern(4));
+    r.control(0);
+    r.program(privileged_sector, pattern(4));
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(privileged_sector, 4) == pattern(4));
+  }
+  SUBCASE("an erase")
+  {
+    r.program(privileged_sector, pattern(4));
+    r.clear();
+    r.f.set("control", 1);
+    r.guest_store(r.at("FLASH_NSCR"), ser | bksel | snb(3) | strt);
+    r.f.set("control", 0);
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.status("BSY") == 0);
+    CHECK(r.words(privileged_sector, 4) == pattern(4));
+    r.clear();
+    r.control(ser | bksel | snb(3) | strt);
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(privileged_sector, 4) == erased(4));
+  }
+}
+
 TEST_CASE("RM0481 7.6.1: with TZEN 0xC3 the secure option registers read zero and ignore writes")
 {
   stm32::board board;

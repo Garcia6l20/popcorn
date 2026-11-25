@@ -129,7 +129,8 @@ struct POPCORN_API bus_firewall
    * @param size Page size in bytes.
    * @param at Bus address of the access that maps the page, inside it. For a fetch the address
    *        of the fetched instruction.
-   * @param attrs Attributes of the transaction, after the core's security attribution.
+   * @param attrs Attributes of the transaction, after the core's security attribution. `secure`
+   *        is false for every access on a machine without TrustZone, `privileged` is the core's.
    * @param op Access that maps the page. An illegal fetch may raise its event only when @p op
    *        is arch::memory_op::fetch, the other calls map the page without a fetch. The BusFault
    *        of a denied fetch is raised after this call returns, so the event's interrupt is
@@ -153,7 +154,9 @@ struct POPCORN_API bus_firewall
    *        `data_view`. The default allows every access.
    * @param at Bus address, aligned to @p size.
    * @param size Access size in bytes, 1, 2 or 4.
-   * @param attrs Attributes of the transaction.
+   * @param attrs Attributes of the transaction, the same on every path for the same access.
+   *        `secure` is false for every access on a machine without TrustZone, as
+   *        access_ctx::secure.
    * @param op arch::memory_op::read or arch::memory_op::write.
    * @return The verdict, as for a peripheral window: `read_zero_write_ignore` reads 0 and drops
    *         the write, `bus_error` fails the access.
@@ -175,7 +178,8 @@ struct POPCORN_API bus_firewall
    *        filters_memory() is true or the machine holds a window declared with `data_view`.
    * @param at Bus address of the allowed access.
    * @param size Its size in bytes.
-   * @param attrs Its attributes.
+   * @param attrs Its attributes. `secure` is false for every access on a machine without
+   *        TrustZone.
    * @param op Its operation.
    * @return The extent, at least the access itself, which the default returns.
    */

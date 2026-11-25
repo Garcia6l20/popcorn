@@ -2362,6 +2362,13 @@ static_assert(flag_matches_roles(
  * BusFault, and a program or erase of it sets WRPERR, Table 64. FLASH_HDPEXTR extends the area at
  * HDPL 3. Without TrustZone the rule needs machine option bytes, which set the HDP areas.
  *
+ * @group h5 rule "Privileged sectors, RM0481 7.6.4"
+ * Without TrustZone too, an unprivileged store into a sector with its FLASH_PRIVBBxRy bit set
+ * is dropped with WRPERR, and a sector, bank or mass erase covering such a sector started by an
+ * unprivileged STRT write erases nothing and sets WRPERR, Tables 66 and 67, whose access columns
+ * read "TZ not relevant", and 3.7.2, which keeps the privileged isolation with TrustZone
+ * disabled. The rule needs no machine option bytes.
+ *
  * @group h5 rule "OTP block lock, RM0481 7.11.29 and 7.11.30"
  * - A bit of FLASH_OTPBLR_PRG can be set while FLASH_NSCR.OPTLOCK is clear and its FLASH_OTPBLR_CUR
  *   bit is 0, a bit never clears and a write with OPTLOCK set is ignored, RM0481 7.4. OPTSTRT
@@ -2422,8 +2429,9 @@ static_assert(flag_matches_roles(
  *   silicon, which differs from RM0481 Table 55 in bit 5. The STM32H523, H533, H543 and H553 read
  *   the Table 55 value.
  * - A program over a word that is not erased writes the new data as given.
- * - Without TrustZone the FLASH_PRIVBBxRy bits are stored and gate no access. RM0481 3.7.2 keeps
- *   the privileged protection with TZEN = 0xC3.
+ * - Without TrustZone an unprivileged load of a sector with its FLASH_PRIVBBxRy bit set reads
+ *   its data and an unprivileged fetch from it runs, where RM0481 Table 66 gives zeros. An
+ *   unprivileged write of FLASH_PRIVBBxRy is stored, where Table 69 drops it.
  *
  * @group l1 rule "On the STM32L1, RM0038 section 3"
  * - A program memory word write, page erase or half page write holds BSY for one tprog of 3.28 ms,
@@ -2806,6 +2814,7 @@ private:
   [[nodiscard]] auto        bank_start(std::uint32_t bank) const -> std::uint32_t;
   [[nodiscard]] auto        rule_of(std::uint32_t at) const -> page_policy;
   [[nodiscard]] auto        pages_ruled() const -> bool;
+  [[nodiscard]] auto        stores_ruled() const -> bool;
   [[nodiscard]] auto        block_bit(std::span<std::uint32_t const> words, std::uint32_t at) const
       -> bool;
   [[nodiscard]] auto
@@ -4280,13 +4289,17 @@ template <typename Traits> auto flash_model<Traits>::pages_ruled() const -> bool
      and option_words_.size() == Traits::option_registers.size();
 }
 
+template <typename Traits> auto flash_model<Traits>::stores_ruled() const -> bool
+{
+  return pages_ruled() or (Traits::hide_without_trustzone and not ctx_.trustzone);
+}
+
 template <typename Traits> auto flash_model<Traits>::rule_of(std::uint32_t at) const -> page_policy
 {
-  page_policy policy{};
+  page_policy policy{.privileged = block_bit(privileged_blocks_, at)};
   if(ctx_.trustzone)
   {
-    policy = {
-        .secure = block_bit(secure_blocks_, at), .privileged = block_bit(privileged_blocks_, at)};
+    policy.secure = block_bit(secure_blocks_, at);
   }
   if(Traits::option_registers.empty() or option_words_.size() != Traits::option_registers.size())
   {
@@ -4849,7 +4862,7 @@ void flash_model<Traits>::store(held_store const& one, std::uint8_t attrs)
     }
   }
   else if(
-      (pages_ruled() and not writable(addr, 1, secure, (attrs & held_privileged) != 0))
+      (stores_ruled() and not writable(addr, 1, secure, (attrs & held_privileged) != 0))
       or wrp_protected(addr, 1)
       or info_refused(addr))
   {
@@ -5069,7 +5082,7 @@ template <typename Traits> void flash_model<Traits>::start_erase(bool secure, st
     target = bank_start(command.bank);
     length = bank_size;
   }
-  if((pages_ruled() and not writable(target, length, secure, access_.privileged))
+  if((stores_ruled() and not writable(target, length, secure, access_.privileged))
      or wrp_protected(target, length))
   {
     fail(secure, set_role::protection_error);

@@ -144,6 +144,9 @@ public:
       popcorn::arch::float_abi                      abi) override;
   void save(std::vector<std::byte>& out) const override;
   void load(std::span<std::byte const> in) override;
+  /** @brief A Secure access, privileged in Handler mode or with CONTROL.nPRIV clear, as the
+   * Cortex-M core decides it. */
+  [[nodiscard]] auto data_attrs(address at) const -> popcorn::bus_attrs override;
 
   /** @brief Engine the machine attached the module to, null before attach(). */
   [[nodiscard]] auto attached_engine() const noexcept -> uc_struct*;

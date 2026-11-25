@@ -384,6 +384,13 @@ void test_arch::arm_timer()
   std::ignore     = context_->events.schedule(icount{next}, timer_event, timer_generation_);
 }
 
+auto test_arch::data_attrs(address) const -> popcorn::bus_attrs
+{
+  return {
+      .by         = initiator::cpu,
+      .privileged = (read(UC_ARM_REG_IPSR) & 0x1ffu) != 0 or (read(UC_ARM_REG_CONTROL) & 1u) == 0};
+}
+
 auto test_arch::pc() const -> address
 {
   auto const at = read(UC_ARM_REG_PC);

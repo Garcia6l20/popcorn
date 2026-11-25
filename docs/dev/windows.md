@@ -94,8 +94,8 @@ gets no memory verdict. The window adds no firewall: a TrustZone machine keeps o
 
 `tests/native/core/window_consumers.hpp` holds three toy models written as a consumer writes one,
 and program `core-device-window-contract` runs each through the contract. Each case title starts
-with the toy and the rule of this page it checks, such as "serial flash, gate" or "bank
-controller, snapshot".
+with the toy and the subject it checks, such as "serial flash, gate" or "bank controller,
+snapshot".
 
 ### Serial flash in memory-mapped mode
 

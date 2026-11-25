@@ -308,6 +308,12 @@ TEST_CASE(
   f.poke(ctrl_reg, serial_flash::mapped);
   CHECK(device.window->state().size == serial_flash::array_size);
   CHECK(f.load(end).reason == stop_reason::fault);
+
+  f.poke(data_reg, 8);
+  f.poke(ctrl_reg, serial_flash::mapped);
+  CHECK(device.window->state().size == serial_flash::page_size);
+  CHECK(f.load(serial_flash::bank + serial_flash::page_size - 4).reason == stop_reason::user);
+  CHECK(f.load(serial_flash::bank + serial_flash::page_size).reason == stop_reason::fault);
 }
 
 TEST_CASE(
@@ -555,21 +561,27 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "read filter, filter change: popcorn refills only the range a filter change covers, and the "
-    "model refuses a second filter")
+    "read filter, filter change: popcorn refills only the range a filter change covers, drops "
+    "the load watch of a range the change makes decrypted, and the model refuses a second filter")
 {
-  xor_filter        filter;
+  xor_filter filter;
+  filter.ranges = {
+      {.first = serial_flash::bank + 0x4000, .size = 0x2000, .kind = filter_range::key_error}
+  };
   rig<serial_flash> f{flash()};
-  auto&             device = *f.model;
+  auto&             device  = *f.model;
+  auto const        watches = f.target->controller_watches();
   f.poke(ctrl_reg, serial_flash::mapped);
   CHECK(device.attach(filter));
   CHECK(filter.transformed == serial_flash::array_size);
+  CHECK(f.target->controller_watches() == watches + 1);
   auto const transformed = filter.transformed;
   auto const refilled    = device.refilled;
   filter.ranges          = {
       {.first = serial_flash::bank + 0x4000, .size = 0x2000, .kind = filter_range::decrypt}
   };
   device.filter_changed(serial_flash::bank + 0x4000, 0x2000);
+  CHECK(f.target->controller_watches() == watches);
   CHECK(filter.transformed - transformed == 0x2000);
   CHECK(device.refilled - refilled == 0x2000);
   CHECK(filter.bad_calls == 0);

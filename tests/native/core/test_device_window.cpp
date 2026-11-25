@@ -469,9 +469,11 @@ struct rig
       std::vector<core::window_request> requests,
       bool                              live          = false,
       core::machine_options             options       = {},
-      bool                              with_firewall = false)
+      bool                              with_firewall = false,
+      bool                              filtering     = false)
   {
-    options.models.emplace("TESTDEV", gating(std::move(requests), &gater, with_firewall));
+    options.models.emplace(
+        "TESTDEV", gating(std::move(requests), &gater, with_firewall, filtering));
     target = build(std::move(options));
     if(live)
     {
@@ -1487,6 +1489,100 @@ TEST_CASE("popcorn asks the firewall about a window access and the window state 
   f.window().set_state({.mode = core::window_mode::floating});
   CHECK(services.write(base, 4, 1, dma_attrs).has_value());
   CHECK(f.target->mem().read(base, 4).value() == 0);
+}
+
+namespace
+{
+using memory_call = popcorn::testing::window_gater::counting_firewall::call;
+
+void check_attrs(
+    std::vector<memory_call> const& calls,
+    popcorn::arch::memory_op        op,
+    popcorn::initiator              by,
+    bool                            privileged)
+{
+  auto const matching = std::ranges::count(calls, op, &memory_call::op);
+  CHECK(matching > 0);
+  for(auto const& call : calls)
+  {
+    if(call.op != op)
+    {
+      continue;
+    }
+    CAPTURE(call.at);
+    CHECK(call.attrs.by == by);
+    CHECK_FALSE(call.attrs.secure);
+    CHECK(call.attrs.privileged == privileged);
+  }
+}
+}
+
+TEST_CASE(
+    "popcorn gives the firewall the same secure and privileged for a CPU access through the "
+    "engine filter, a CPU store through the protection fault, a DMA access and a filtered "
+    "debugger access, on a machine without TrustZone")
+{
+  using popcorn::initiator;
+  using popcorn::arch::memory_op;
+  constexpr popcorn::address   sram_data = 0x2000'8040;
+  constexpr popcorn::bus_attrs master{.by = initiator::dma, .secure = true, .privileged = false};
+  constexpr popcorn::bus_attrs debugger{
+      .by = initiator::debugger, .secure = true, .privileged = false, .filtered = true};
+  for(bool const live : {false, true})
+  {
+    for(bool const unprivileged : {false, true})
+    {
+      CAPTURE(live);
+      CAPTURE(unprivileged);
+      rig f{
+          {{.name = "W0", .start = base, .size = 0x1'0000, .store = core::window_store::routed}},
+          live,
+          {},
+          true,
+          true};
+      auto& firewall     = f.gater->firewall;
+      auto& services     = core::machine_internals::services(*f.target);
+      firewall.page_from = sram_data & ~0xfffu;
+      firewall.page      = {.filter_data = true};
+      f.window().set_state({.mode = core::window_mode::open});
+      f.put16(sram_code, {0x600a, 0xbe00});
+      f.put16(sram_code + 0x20, {0x680a, 0xbe00});
+      f.set("control", unprivileged ? 1 : 0);
+      auto const cpu = [&](popcorn::address code, popcorn::address at) {
+        firewall.page_attrs.clear();
+        firewall.memory_attrs.clear();
+        f.set("r1", at);
+        f.set("r2", 0x1234'5678);
+        CHECK(f.run_from(code).reason == popcorn::stop_reason::user);
+      };
+      cpu(sram_code, sram_data);
+      check_attrs(firewall.page_attrs, memory_op::write, initiator::cpu, not unprivileged);
+      check_attrs(firewall.memory_attrs, memory_op::write, initiator::cpu, not unprivileged);
+      CHECK(f.target->mem().read(sram_data, 4).value() == 0x1234'5678);
+      cpu(sram_code + 0x20, sram_data);
+      check_attrs(firewall.memory_attrs, memory_op::read, initiator::cpu, not unprivileged);
+      cpu(sram_code, base + 0x40);
+      check_attrs(firewall.memory_attrs, memory_op::write, initiator::cpu, not unprivileged);
+      REQUIRE(f.gater->memory_writes == 1);
+      CHECK(f.gater->store_ctx.by == initiator::cpu);
+      CHECK_FALSE(f.gater->store_ctx.secure);
+      CHECK(f.gater->store_ctx.privileged == not unprivileged);
+      f.set("control", 0);
+
+      firewall.memory_attrs.clear();
+      CHECK(services.write(sram_data, 4, 1, master).has_value());
+      CHECK(services.read(sram_data, 4, master).has_value());
+      CHECK(services.write(base + 0x40, 4, 2, master).has_value());
+      check_attrs(firewall.memory_attrs, memory_op::write, initiator::dma, false);
+      check_attrs(firewall.memory_attrs, memory_op::read, initiator::dma, false);
+      REQUIRE(f.gater->memory_writes == 2);
+      CHECK_FALSE(f.gater->store_ctx.secure);
+      CHECK_FALSE(f.gater->store_ctx.privileged);
+      firewall.memory_attrs.clear();
+      CHECK(services.read(sram_data, 4, debugger).has_value());
+      check_attrs(firewall.memory_attrs, memory_op::read, initiator::debugger, false);
+    }
+  }
 }
 
 TEST_CASE("popcorn serves a host access across an open partial extent without the cold path")

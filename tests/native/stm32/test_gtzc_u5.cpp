@@ -2913,6 +2913,36 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "popcorn drops an unprivileged Secure CPU store to a privileged routed MPCWM4 window as an "
+    "unprivileged Secure DMA store, with no TZIC event, on a TrustZone U575")
+{
+  window_rig f{false, true};
+  auto&      r     = f.r;
+  auto&      bus   = r.bus->services();
+  int        hits  = 0;
+  auto const watch = r.target->add_watch(
+      routed_base + 0x40, 8, core::watch_kind::write, [&hits](core::watch_hit const&) {
+        ++hits;
+        return core::watch_action::resume;
+      });
+  run_cpu(r, {.insn = str_r1_r0, .unprivileged = true}, routed_base + 0x40, 0x5555'5555);
+  CHECK(f.made->stores.empty());
+  CHECK(hits == 1);
+  CHECK(bus.write(
+               routed_base + 0x44, 4, 0x6666,
+               bus_attrs{.by = initiator::dma, .secure = true, .privileged = false})
+            .has_value());
+  CHECK(f.made->stores.empty());
+  CHECK(hits == 2);
+  CHECK_FALSE(f.flag());
+  run_cpu(r, {.insn = str_r1_r0}, routed_base + 0x40, 0x5555'5555);
+  CHECK(bus.write(routed_base + 0x44, 4, 0x6666, bus_attrs{.by = initiator::dma}).has_value());
+  CHECK(f.made->stores == std::vector<address>{routed_base + 0x40, routed_base + 0x44});
+  CHECK(hits == 4);
+  CHECK_FALSE(f.flag());
+}
+
+TEST_CASE(
     "popcorn faults a Non-secure CPU load or store of a closed or out-of-extent MPCWM4 window "
     "page where tzsc would read zero, with no TZIC event, on a TrustZone U575")
 {

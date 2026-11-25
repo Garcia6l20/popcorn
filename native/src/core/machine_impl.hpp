@@ -1994,8 +1994,9 @@ struct machine::run_state
   [[nodiscard, gnu::cold, gnu::noinline]] auto window_unmaps_page(std::uint64_t page) const noexcept
       -> bool;
 
-  /** @brief Attributes of a CPU store to @p region that reached on_bad_access. */
-  [[nodiscard]] auto store_attrs(mapped_region const& region, address addr) const -> bus_attrs;
+  /** @brief Attributes of a CPU store at @p addr that reached on_bad_access, which the engine
+   * reports without them: the core's arch::arch::data_attrs, as seen() hands them on. */
+  [[nodiscard]] auto store_attrs(address addr) const -> bus_attrs;
 
   /**
    * @brief The firewall's verdict on a CPU store to a window the engine maps without write, which
@@ -2938,14 +2939,16 @@ struct machine::run_state
       hook_kind    kind,
       std::int64_t value) noexcept;
   /** @brief Which tests the engine bus filter callbacks run besides the firewall: the window
-   * test on a machine with a window, the window and view tests on one with a data-view window. */
+   * test on a machine with a window, the window and view tests on one with a data-view window.
+   * Each callback is also instantiated per TrustZone setting: without TrustZone it hands the
+   * firewall `secure` false, as seen() does. */
   enum class bus_filter_kind : std::uint8_t
   {
     plain,
     windowed,
     viewed,
   };
-  template <bus_filter_kind kind>
+  template <bus_filter_kind kind, bool trustzone>
   static auto on_bus_page(
       uc_struct*    engine,
       std::uint64_t page,
@@ -2953,7 +2956,7 @@ struct machine::run_state
       uc_mem_attrs  attrs,
       uc_mem_type   type,
       void*         user) noexcept -> unsigned;
-  template <bus_filter_kind kind>
+  template <bus_filter_kind kind, bool trustzone>
   static auto on_bus_access(
       uc_struct*     engine,
       std::uint64_t  addr,
@@ -2962,6 +2965,26 @@ struct machine::run_state
       uc_mem_type    type,
       std::uint64_t* value,
       void*          user) noexcept -> int;
+
+  /** @brief Installs the bus filter callbacks of @p kind for a machine with or without
+   * TrustZone. */
+  template <bool trustzone> auto install_bus_filter(bus_filter_kind kind) noexcept -> uc_err
+  {
+    using enum bus_filter_kind;
+    switch(kind)
+    {
+      case viewed:
+        return install_bus_filter<
+            &on_bus_page<viewed, trustzone>, &on_bus_access<viewed, trustzone>>();
+      case windowed:
+        return install_bus_filter<
+            &on_bus_page<windowed, trustzone>, &on_bus_access<windowed, trustzone>>();
+      case plain:
+        return install_bus_filter<
+            &on_bus_page<plain, trustzone>, &on_bus_access<plain, trustzone>>();
+    }
+    return UC_ERR_ARG;
+  }
 
   void               clear_slice() noexcept;
   void               set_exits(std::vector<address> list);

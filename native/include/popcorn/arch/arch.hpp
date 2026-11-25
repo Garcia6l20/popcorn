@@ -577,10 +577,13 @@ public:
   /**
    * @brief Bus attributes of a data access the core makes now at @p at, for an access the
    *        engine reports without them: a store into a region that only its controller
-   *        writes, such as flash. Called on the machine thread under TrustZone only. The
-   *        default is a Secure privileged access.
+   *        writes, such as flash, or into a window the engine maps without write. Called on the
+   *        machine thread, with and without TrustZone. The machine clears `secure` on a machine
+   *        without TrustZone before any firewall or model sees it. The default is a Secure
+   *        privileged access.
    * @param at Address of the access.
-   * @return Attributes of the access, Secure privileged when the core has no security extension.
+   * @return Attributes of the access: the security the core's attribution gives @p at and the
+   *         core's privilege now, Secure when the core has no security extension.
    */
   [[nodiscard]] virtual auto data_attrs([[maybe_unused]] address at) const -> bus_attrs
   {

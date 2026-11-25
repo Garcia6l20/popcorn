@@ -31,6 +31,12 @@ constexpr auto cpu_attrs(uc_mem_attrs attrs) noexcept -> bus_attrs
   return {.by = initiator::cpu, .secure = attrs.secure, .privileged = attrs.privileged};
 }
 
+template <bool trustzone> constexpr auto filter_attrs(uc_mem_attrs attrs) noexcept -> bus_attrs
+{
+  return {
+      .by = initiator::cpu, .secure = trustzone and attrs.secure, .privileged = attrs.privileged};
+}
+
 auto register_name(peripheral_desc const& unit, std::uint32_t word) -> std::string
 {
   auto const found = std::ranges::find_if(unit.registers, [word](register_desc const& reg) {
@@ -552,18 +558,15 @@ void machine::run_state::install_memory_filter()
   check(uc_ctl_get_page_size(engine, &page), "reading the engine page size");
   filter_page_bytes = page;
   using enum bus_filter_kind;
-  auto installed = UC_ERR_OK;
-  if(data_view)
+  auto       installed = UC_ERR_OK;
+  auto const kind      = data_view ? viewed : window_blocks.empty() ? plain : windowed;
+  if(owner.options_.trustzone)
   {
-    installed = install_bus_filter<&on_bus_page<viewed>, &on_bus_access<viewed>>();
-  }
-  else if(not window_blocks.empty())
-  {
-    installed = install_bus_filter<&on_bus_page<windowed>, &on_bus_access<windowed>>();
+    installed = install_bus_filter<true>(kind);
   }
   else
   {
-    installed = install_bus_filter<&on_bus_page<plain>, &on_bus_access<plain>>();
+    installed = install_bus_filter<false>(kind);
   }
   check(installed, "installing the bus filter");
   memory_filter = true;
@@ -602,7 +605,7 @@ auto machine::run_state::grant(
   return {.generation = memory_generation, .first = first, .last = last};
 }
 
-template <machine::run_state::bus_filter_kind kind>
+template <machine::run_state::bus_filter_kind kind, bool trustzone>
 [[gnu::hot]] auto machine::run_state::on_bus_page(
     uc_struct*,
     std::uint64_t page,
@@ -629,7 +632,7 @@ template <machine::run_state::bus_filter_kind kind>
       handler_scope const scope{run.in_handler};
       verdict = run.firewall->memory_page(
           static_cast<address>(page), run.filter_page_bytes, static_cast<address>(addr),
-          cpu_attrs(attrs), op);
+          filter_attrs<trustzone>(attrs), op);
     }
     auto const window = std::min<unsigned>(verdict.fetch_window_shift, 31);
     bits = (verdict.filter_data ? unsigned{UC_BUS_FILTER_DATA} : 0u)
@@ -793,10 +796,9 @@ auto machine::run_state::window_unmaps_page(std::uint64_t page) const noexcept -
       view, region.desc->size, at - region.desc->start, filter_page_bytes);
 }
 
-auto machine::run_state::store_attrs(mapped_region const& region, address addr) const -> bus_attrs
+auto machine::run_state::store_attrs(address addr) const -> bus_attrs
 {
-  return owner.options_.trustzone ? arch->data_attrs(addr)
-                                  : bus_attrs{.by = initiator::cpu, .secure = region.desc->secure};
+  return seen(arch->data_attrs(addr));
 }
 
 auto machine::run_state::window_store_verdict(
@@ -815,7 +817,7 @@ auto machine::run_state::window_store_verdict(
   guarded([&] {
     verdict = raising_access([&] {
       handler_scope const scope{in_handler};
-      return firewall->check_memory(addr, size, store_attrs(region, addr), arch::memory_op::write);
+      return firewall->check_memory(addr, size, store_attrs(addr), arch::memory_op::write);
     });
     if(verdict == periph::bus_verdict::read_zero_write_ignore
        and not region.guest_store_runs(addr, size))
@@ -827,7 +829,7 @@ auto machine::run_state::window_store_verdict(
   return verdict;
 }
 
-template <machine::run_state::bus_filter_kind kind>
+template <machine::run_state::bus_filter_kind kind, bool trustzone>
 auto machine::run_state::on_bus_access(
     uc_struct*,
     std::uint64_t  addr,
@@ -851,7 +853,8 @@ auto machine::run_state::on_bus_access(
     verdict       = run.raising_access([&] {
       handler_scope const scope{run.in_handler};
       return run.firewall->check_memory(
-          static_cast<address>(addr), static_cast<std::uint8_t>(size), cpu_attrs(attrs), op);
+          static_cast<address>(addr), static_cast<std::uint8_t>(size),
+          filter_attrs<trustzone>(attrs), op);
     });
     return false;
   });

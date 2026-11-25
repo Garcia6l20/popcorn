@@ -84,20 +84,23 @@ public:
   window_gater(
       periph::model_context&                   ctx,
       std::vector<core::window_request> const& requests,
-      bool                                     with_firewall = false)
+      bool                                     with_firewall = false,
+      bool                                     filtering     = false)
   {
     context = &ctx;
     for(auto const& request : requests)
     {
       windows.push_back(&ctx.declare_window(request));
     }
+    firewall.filtering = filtering;
     if(with_firewall)
     {
       ctx.install_firewall(firewall);
     }
   }
 
-  /** @brief A firewall that does not filter memory and counts the memory calls it receives. */
+  /** @brief A firewall that counts the memory calls it receives and keeps their attributes,
+   * filtering memory only when asked. */
   struct counting_firewall final : periph::bus_firewall
   {
     auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> periph::bus_verdict override
@@ -105,17 +108,24 @@ public:
       return periph::bus_verdict::allow;
     }
 
-    auto memory_page(address at, std::uint32_t, address, bus_attrs, arch::memory_op)
+    [[nodiscard]] auto filters_memory() const -> bool override
+    {
+      return filtering;
+    }
+
+    auto memory_page(address at, std::uint32_t, address, bus_attrs attrs, arch::memory_op op)
         -> periph::page_verdict override
     {
       ++page_calls;
+      page_attrs.push_back({at, attrs, op});
       return at >= page_from ? page : periph::page_verdict{};
     }
 
-    auto check_memory(address at, std::uint8_t, bus_attrs, arch::memory_op op)
+    auto check_memory(address at, std::uint8_t, bus_attrs attrs, arch::memory_op op)
         -> periph::bus_verdict override
     {
       ++memory_calls;
+      memory_attrs.push_back({at, attrs, op});
       if(at >= deny_first
          and at < deny_end
          and (op == arch::memory_op::write ? deny_writes : deny_reads))
@@ -140,10 +150,25 @@ public:
     /** @brief First page address memory_page returns page for. */
     address page_from{};
 
+    /** @brief Whether filters_memory() is true, read when the machine installs its hooks. */
+    bool filtering{};
+
+    /** @brief One memory call: the address, the attributes and the operation it was given. */
+    struct call
+    {
+      address         at{};
+      bus_attrs       attrs{};
+      arch::memory_op op{};
+    };
+
     /** @brief Calls of memory_page. */
     int page_calls{};
     /** @brief Calls of check_memory. */
     int memory_calls{};
+    /** @brief Every memory_page call, in order. */
+    std::vector<call> page_attrs;
+    /** @brief Every check_memory call, in order. */
+    std::vector<call> memory_attrs;
   };
 
   /** @brief Context the model was built with. */
@@ -230,6 +255,7 @@ public:
   {
     ++memory_writes;
     last_store = value;
+    store_ctx  = ctx;
     stores.push_back({addr, size, value, ctx.by});
     if(store_error)
     {
@@ -299,22 +325,26 @@ public:
   int memory_writes{};
   /** @brief Value of the last of them. */
   std::uint32_t last_store{};
+  /** @brief Context of the last of them. */
+  periph::access_ctx store_ctx{};
 };
 
 /**
  * @brief Factory of a window_gater.
  * @param requests Windows the model declares.
  * @param made Receives the model.
- * @param with_firewall Whether the model installs a firewall that does not filter memory.
+ * @param with_firewall Whether the model installs its counting firewall.
+ * @param filtering Whether that firewall filters memory.
  */
 inline auto gating(
     std::vector<core::window_request> requests,
     window_gater**                    made,
-    bool                              with_firewall = false) -> periph::model_factory
+    bool                              with_firewall = false,
+    bool                              filtering     = false) -> periph::model_factory
 {
-  return [requests = std::move(requests), made, with_firewall](
+  return [requests = std::move(requests), made, with_firewall, filtering](
              periph::model_context& ctx, peripheral_desc const&) -> std::shared_ptr<periph::model> {
-    auto model = std::make_shared<window_gater>(ctx, requests, with_firewall);
+    auto model = std::make_shared<window_gater>(ctx, requests, with_firewall, filtering);
     *made      = model.get();
     return model;
   };
