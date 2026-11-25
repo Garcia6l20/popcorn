@@ -6,6 +6,7 @@
 #include <popcorn/arch/armv8m/armv8m.hpp>
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/machine.hpp>
+#include <popcorn/core/snapshot.hpp>
 #include <popcorn/periph/model.hpp>
 #include <popcorn/periph/stm32/board.hpp>
 #include <popcorn/periph/stm32/builtin.hpp>
@@ -146,7 +147,8 @@ struct rig
       bool                                                 trustzone,
       std::string_view                                     host,
       std::pair<std::string, periph::model_factory> const& extra = {},
-      popcorn::arch::fault_policy faults = popcorn::arch::fault_policy::stop)
+      popcorn::arch::fault_policy faults = popcorn::arch::fault_policy::stop,
+      bool                        resets = true)
       : part{&on}
   {
     stm32::register_builtin_models();
@@ -168,7 +170,10 @@ struct rig
       options.models.insert_or_assign(extra.first, extra.second);
     }
     target = std::make_unique<core::machine>(on, popcorn::arch::armv8m::factory(), options);
-    target->reset();
+    if(resets)
+    {
+      target->reset();
+    }
   }
 
   template <typename Part>
@@ -2635,6 +2640,15 @@ public:
     return {};
   }
 
+  void load(std::span<std::byte const>) override
+  {
+    ++restores;
+    for(auto* const window : windows)
+    {
+      window->set_state({.mode = core::window_mode::open});
+    }
+  }
+
   auto on_window_load(core::device_window&, address addr, std::uint8_t, periph::access_ctx)
       -> std::optional<std::uint64_t> override
   {
@@ -2645,6 +2659,7 @@ public:
   std::vector<core::device_window*> windows;
   std::vector<address>              calls;
   std::vector<address>              stores;
+  int                               restores{};
   std::uint64_t                     value{0x77};
 };
 
@@ -2653,6 +2668,7 @@ struct window_rig
   bool                        viewed{};
   bool                        routed{};
   popcorn::arch::fault_policy faults{popcorn::arch::fault_policy::stop};
+  bool                        resets{true};
   windower*                   made = nullptr;
   rig                         r{
       u575(),
@@ -2664,16 +2680,22 @@ struct window_rig
          made       = model.get();
          return model;
        }},
-      faults
+      faults,
+      resets
   };
 
   explicit window_rig(
       bool                        with_view   = false,
       bool                        with_routed = false,
-      popcorn::arch::fault_policy policy      = popcorn::arch::fault_policy::stop)
-      : viewed{with_view}, routed{with_routed}, faults{policy}
+      popcorn::arch::fault_policy policy      = popcorn::arch::fault_policy::stop,
+      bool                        with_reset  = true)
+      : viewed{with_view}, routed{with_routed}, faults{policy}, resets{with_reset}
   {
     REQUIRE(made != nullptr);
+    if(not resets)
+    {
+      return;
+    }
     popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_tzic, on_u575::gtzc1_tzsc});
     for(auto* const window : made->windows)
     {
@@ -2918,6 +2940,33 @@ TEST_CASE(
   }
   CHECK(r.target->mem().read(mpcwm_base + 0x40, 4).value() == 0x4040'4040);
   CHECK(r.target->mem().read(mpcwm_base + 0x1040, 4).value() == 0x4040'4040);
+}
+
+TEST_CASE(
+    "popcorn applies MPCWM4 to a window restored into a fresh U575 with no reset, the owner "
+    "reopening it in load() and tzsc reading windows() at its first call")
+{
+  window_rig f;
+  REQUIRE(f.r.target->mem().write(mpcwm_base + 0x20, 4, 0x2020'2020));
+  auto const saved =
+      core::snapshot{core::decode_snapshot(core::encode_snapshot(f.r.target->snapshot().data()))};
+  window_rig fresh{false, false, popcorn::arch::fault_policy::stop, false};
+  CHECK(fresh.made->windows[0]->state().mode == core::window_mode::closed);
+  fresh.r.target->restore(saved);
+  CHECK(fresh.made->restores == 1);
+  CHECK(fresh.made->windows[0]->state().mode == core::window_mode::open);
+  auto& r = fresh.r;
+  CHECK(fresh.cpu(ldr_r2_r0, true, mpcwm_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0);
+  CHECK(fresh.flag());
+  clear_events(r);
+  CHECK(
+      r.bus->services().read(mpcwm_base + 0x20, 4, {.by = initiator::dma, .secure = false}) == 0u);
+  CHECK(fresh.flag());
+  clear_events(r);
+  CHECK(fresh.cpu(ldr_r2_r0, false, mpcwm_base + 0x20, 0).reason == popcorn::stop_reason::user);
+  CHECK(get(r, "r2") == 0x2020'2020);
+  CHECK_FALSE(fresh.flag());
 }
 
 TEST_CASE(

@@ -285,6 +285,13 @@ for _, target in core_firmware.values():
     if target is not None:
         test_device_window.depends(target)
 
+test_device_window_contract = add_doctest(
+    "core-device-window-contract",
+    [here / "test_device_window_contract.cpp"],
+    [test_support_static, core_static],
+    env=m33_env,
+)
+
 test_page_hooks = add_doctest(
     "core-page-hooks",
     [here / "test_page_hooks.cpp"],

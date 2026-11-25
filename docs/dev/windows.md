@@ -89,3 +89,89 @@ gets no memory verdict. The window adds no firewall: a TrustZone machine keeps o
 - A reset of any kind keeps the bytes, the state, the views and the watched ranges. The owner's
   `reset()` sets them, also during an in-run reset under `reset_and_continue`.
 - A power cycle sets every window neither `retain` nor `derived` to its fill.
+
+## Worked consumers
+
+`tests/native/core/window_consumers.hpp` holds three toy models written as a consumer writes one,
+and program `core-device-window-contract` runs each through the contract. Case titles name the
+contract item (C1 to C8) and the consumer plan step each one stands for.
+
+### Serial flash in memory-mapped mode
+
+`serial_flash` declares a 4 MB window over a 1 MB device array. The window is `derived`, so the
+snapshot leaves it out and the owner refills it, and `routed`, so the owner sees every store:
+
+```cpp
+window = &ctx.declare_window({
+    .name       = "OCTO",
+    .start      = 0x9000'0000,
+    .size       = 4u << 20,
+    .store      = core::window_store::routed,
+    .executable = true,
+    .derived    = true,
+});
+```
+
+- A register write that starts memory-mapped mode refills the device range and opens the window
+  with the device size as its extent, `.first = 0` and `.size = extent()`. An access past the
+  extent faults, a smaller device gives a smaller extent.
+- An abort is `set_state({})`. Stored by code running in the window, it faults that code at its
+  next block.
+- A refill writes `bytes()` and calls `wrote(offset, size)`, which retires the translated code
+  over the range. Code that stores into the range it runs from executes the new bytes after the
+  block boundary.
+- `on_memory_write` programs the device array and refills the stored range. A later load reads
+  the programmed bytes, not the stored value.
+- `load()` decodes the registers and the array, then opens and refills the window as the register
+  write did. A restore closed it before `load()`.
+
+### Read filter
+
+`xor_filter` stands for an OTFDEC-like filter registered with the flash. The flash refills through
+it in calls 16-byte aligned that never cross a 4096-byte boundary, and maps each filter range to a
+window mechanism:
+
+| range kind | window bytes | mechanism |
+|---|---|---|
+| decrypted | plaintext | refill through the filter |
+| key error | zeros | `watch_loads` over the range, KEIF counted in `on_memory_read` |
+| execute-only | plaintext | `data_view` window, `set_load_view(..., load_view::notify)`, `on_window_load` returns 0 and counts XONEIF |
+
+- A fetch from a key-error range runs the zeros and raises no flag. An unfiltered debugger read
+  raises none.
+- A fetch from an execute-only range runs the plaintext. A data load by the CPU, DMA or the
+  filtered debugger reads 0 and raises one XONEIF.
+- With ENC set, `on_memory_write` writes the ciphertext of a 32-bit store into `bytes()` and calls
+  `wrote`, leaving the device array alone. Loads read the ciphertext until the next refill of the
+  range.
+- A filter change refills only the range it covers. The flash refuses a second filter.
+
+### Bank controller
+
+`memory_banks` declares four 64 MB `direct` windows. Untouched banks cost no resident memory. One
+nibble of its `CTRL` register per bank decides the state:
+
+```cpp
+if((nibble & mbken) == 0)
+  window->set_state({});
+else if((nibble & faccen) == 0)
+  window->set_state({.mode = core::window_mode::floating});
+else
+  window->set_state({.mode = core::window_mode::open, .write = (nibble & wren) != 0});
+```
+
+- A closed bank faults the CPU and fails DMA as unmapped, and keeps its bytes for the next open.
+  `WREN` clear refuses a CPU store as a BusFault and a DMA store as a transfer error.
+- A floating bank reads 0 and drops stores for the CPU, DMA and the filtered debugger, with one
+  `model_warning` naming the window, and `model_error` under `strict_peripherals`.
+- A bank declared with a `fill` other than 0 is written at construction. A `retain` bank keeps its
+  bytes over a power cycle, a plain one returns to its fill.
+- A snapshot saves each bank as its changed pages. `load()` reasserts every gate from the restored
+  `CTRL`.
+
+### Firewall
+
+`window_firewall` reads `model_context::windows()` at its first call, not in its constructor,
+since the list is complete only once every factory ran. It refuses the fetches and data accesses
+of a window declared `secure`. The engine and the host paths both ask it, and the unfiltered
+debugger reads the bytes.
