@@ -219,8 +219,8 @@ auto read_back(core::snapshot const& saved) -> core::snapshot
 }
 
 TEST_CASE(
-    "C1 C2 spiflash 12: popcorn opens the flash window at memory-mapped start, an abort stored by "
-    "the loop in it faults the loop at its next iteration, and a reopen resumes")
+    "serial flash, gate: popcorn opens the flash window at memory-mapped start, an abort stored "
+    "by the loop in it faults the loop at its next iteration, and a reopen resumes")
 {
   for(bool const live : {false, true})
   {
@@ -229,6 +229,7 @@ TEST_CASE(
     auto&             device = *f.model;
     CHECK(device.window->state().mode == core::window_mode::closed);
     CHECK(device.window->range().size == serial_flash::window_size);
+    REQUIRE(device.context->windows().size() == 1);
     CHECK(device.context->windows()[0].controller == "TESTDEV");
     program(device, 0, {0x3401, 0x3a01, 0x6008, 0xd1fb, 0xbe00});
     CHECK(f.load(serial_flash::bank).reason == stop_reason::fault);
@@ -259,7 +260,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C3 C4 spiflash 13: popcorn runs the refilled bytes of a sub-range the loop in it programs "
+    "serial flash, refill: popcorn runs the refilled bytes of a sub-range the loop in it programs "
     "after the block boundary, never the old ones")
 {
   for(bool const live : {false, true})
@@ -282,8 +283,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C2 spiflash 12: popcorn faults an access past the array, and one past a narrower device "
-    "size at the extent end")
+    "serial flash, extent: popcorn faults an access past the array, and one past a narrower "
+    "device size at the extent end")
 {
   rig<serial_flash> f{flash()};
   auto&             device = *f.model;
@@ -310,8 +311,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C4 spiflash 13: popcorn routes a CPU and a DMA store to the flash model, which programs its "
-    "array and refreshes the window, and a load returns the programmed bytes")
+    "serial flash, store routing: popcorn routes a CPU and a DMA store to the flash model, which "
+    "programs its array and refreshes the window, and a load returns the programmed bytes")
 {
   rig<serial_flash> f{flash()};
   auto&             device = *f.model;
@@ -339,8 +340,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C7 spiflash 12: popcorn saves no flash window and resumes the code in it after a restore, "
-    "the model reopening and refilling it in load()")
+    "serial flash, snapshot: popcorn saves no flash window and resumes the code in it after a "
+    "restore, the model reopening and refilling it in load()")
 {
   rig<serial_flash> f{flash()};
   program(*f.model, 0, {0x3401, 0x3a01, 0xd1fc, 0xbe00});
@@ -364,8 +365,8 @@ TEST_CASE(
     CHECK(r.run_to_stop(pc).reason == stop_reason::user);
     CHECK(r.reg("r4") == 100);
   };
-  f.poke(ctrl_reg, 0);
   std::ranges::fill(f.model->window->bytes().first(16), std::byte{0});
+  f.model->window->wrote(0, 16);
   f.target->restore(saved);
   finish(f);
 
@@ -375,8 +376,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C3 C5 crypto 13: popcorn shows the plaintext of a decrypted region through the filter, in "
-    "calls 16-byte aligned that never cross 4096 bytes")
+    "read filter, decrypted range: popcorn shows the plaintext of a decrypted region through the "
+    "filter, in calls 16-byte aligned that never cross 4096 bytes")
 {
   xor_filter filter;
   filter.ranges = {
@@ -405,9 +406,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C3 C5 crypto 13: silicon (RM0481 42.3.6) reads zeros from a key-error range and raises KEIF "
-    "once per CPU, DMA and filtered debugger load, popcorn none for a fetch, which runs the zeros, "
-    "and none for an unfiltered read")
+    "read filter, key-error range: silicon (RM0481 42.3.6) reads zeros from a key-error range and "
+    "raises KEIF once per CPU, DMA and filtered debugger load, popcorn none for a fetch, which "
+    "runs the zeros, and none for an unfiltered read")
 {
   xor_filter filter;
   filter.ranges = {
@@ -443,8 +444,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C3 C5 crypto 13: silicon (RM0481 42.3.6) runs the code of an execute-only range and reads 0 "
-    "with XONEIF once per CPU, DMA and filtered debugger data load of it")
+    "read filter, execute-only range: silicon (RM0481 42.3.6) runs the code of an execute-only "
+    "range and reads 0 with XONEIF once per CPU, DMA and filtered debugger data load of it")
 {
   xor_filter filter;
   filter.ranges = {
@@ -475,8 +476,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C5 crypto 13: popcorn runs an execute-only range with ENC set and raises no XONEIF, a listed "
-    "deviation from RM0481 42.3.6, which returns 0 and raises it")
+    "read filter, execute-only range with ENC set: popcorn runs an execute-only range with ENC "
+    "set and raises no XONEIF, a listed deviation from RM0481 42.3.6, "
+    "which returns 0 and raises it")
 {
   xor_filter filter;
   filter.ranges = {
@@ -496,8 +498,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C2 C4 spiflash 13: popcorn routes a store to the flash model while open with store access, "
-    "and never while open without it or closed")
+    "serial flash, store access: popcorn routes a store to the flash model while open with store "
+    "access, and never while open without it or closed")
 {
   rig<serial_flash> f{flash()};
   auto&             device = *f.model;
@@ -518,8 +520,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C4 C5 crypto 13: silicon (RM0481 42.5.3) intercepts a word stored with ENC set and reads it "
-    "back encrypted, popcorn holds it as an overlay the next refill removes, the device unchanged")
+    "read filter, encrypted store: silicon (RM0481 42.5.3) intercepts a word stored with ENC set "
+    "and reads it back encrypted, popcorn holds it as an overlay the next refill removes, the "
+    "device unchanged")
 {
   xor_filter filter;
   filter.ranges = {
@@ -552,8 +555,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C3 C5 spiflash 14: popcorn refills only the range a filter change covers, and the model "
-    "refuses a second filter")
+    "read filter, filter change: popcorn refills only the range a filter change covers, and the "
+    "model refuses a second filter")
 {
   xor_filter        filter;
   rig<serial_flash> f{flash()};
@@ -582,7 +585,9 @@ TEST_CASE(
   CHECK(other.transformed == 0);
 }
 
-TEST_CASE("C1 extmem 06a: popcorn builds four 64 MB banks, closed, with no page of them resident")
+TEST_CASE(
+    "bank controller, declaration: popcorn builds four 64 MB banks, closed, with no page of "
+    "them resident")
 {
   rig<memory_banks> f{banks()};
   std::size_t       resident = 0;
@@ -598,8 +603,8 @@ TEST_CASE("C1 extmem 06a: popcorn builds four 64 MB banks, closed, with no page 
 }
 
 TEST_CASE(
-    "C2 extmem 05: popcorn gates each bank by MBKEN and WREN for the CPU, DMA and the filtered "
-    "debugger, and the unfiltered debugger reads the bytes in every state")
+    "bank controller, gate: popcorn gates each bank by MBKEN and WREN for the CPU, DMA and the "
+    "filtered debugger, and the unfiltered debugger reads the bytes in every state")
 {
   rig<memory_banks> f{banks()};
   auto&             bus = f.services();
@@ -641,9 +646,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C2 extmem 05b: popcorn floats a bank with FACCEN clear, zeros and dropped stores for the CPU, "
-    "DMA and the filtered view, the bytes for the unfiltered debugger, one warning, the window "
-    "named in the unmodelled report, model_error under strict_peripherals")
+    "bank controller, floating: popcorn floats a bank with FACCEN clear, zeros and dropped stores "
+    "for the CPU, DMA and the filtered view, the bytes for the unfiltered debugger, one warning, "
+    "the window named in the unmodelled report, model_error under strict_peripherals")
 {
   std::vector<core::log_record> logs;
   rig<memory_banks>             f{banks()};
@@ -697,7 +702,7 @@ TEST_CASE(
   CHECK_THROWS_AS(std::ignore = s.services().read(at, 4, dma), popcorn::model_error);
 }
 
-TEST_CASE("C2 extmem 05: popcorn keeps a stored word of a bank across a close and an open")
+TEST_CASE("bank controller, gate: popcorn keeps a stored word of a bank across a close and an open")
 {
   rig<memory_banks> f{banks()};
   auto const        at = memory_banks::bank(1) + 0x80;
@@ -712,8 +717,8 @@ TEST_CASE("C2 extmem 05: popcorn keeps a stored word of a bank across a close an
 }
 
 TEST_CASE(
-    "C1 C7 extmem 06a: popcorn writes a 0xFF bank at construction, keeps a retained bank over a "
-    "power cycle and clears a plain one")
+    "bank controller, fill and retain: popcorn writes a 0xFF bank at construction, keeps a "
+    "retained bank over a power cycle and clears a plain one")
 {
   rig<memory_banks> f{banks({
       bank_option{.fill = std::uint8_t{0xff}},
@@ -743,8 +748,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C7 extmem 05: popcorn saves one stored page per bank as four pieces, closes every bank at a "
-    "restore, and the model reopens them in load()")
+    "bank controller, snapshot: popcorn saves one stored page per bank as four pieces, closes "
+    "every bank at a restore, and the model reopens them in load()")
 {
   rig<memory_banks> f{banks()};
   std::uint32_t     all = 0;
@@ -794,8 +799,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C2 extmem 05: popcorn keeps a warm TLB honest over RWX, NONE, RX, NONE, RWX, RX, RWX, NONE, "
-    "RW, RWX of a bank, 0 stale and 0 missed loads, stores and fetches")
+    "bank controller, warm TLB: popcorn keeps a warm TLB honest over RWX, NONE, RX, NONE, RWX, "
+    "RX, RWX, NONE, RW, RWX of a bank, 0 stale and 0 missed loads, stores and fetches")
 {
   rig<memory_banks> f{banks()};
   auto&             window = *f.model->windows[0];
@@ -861,8 +866,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C2 extmem 05: popcorn resumes a loop in a bank at the next run after a close plus reopen "
-    "between slices with the pc inside, three variants, 100 times each")
+    "bank controller, deferral: popcorn resumes a loop in a bank at the next run after a close "
+    "plus reopen between slices with the pc inside, three variants, 100 times each")
 {
   enum class variant : std::uint8_t
   {
@@ -914,8 +919,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C6: popcorn lets a firewall read windows() at its first call and refuse the fetches and loads "
-    "of the bank declared secure, on the engine and the host paths, and leaves the "
+    "firewall: popcorn lets a firewall read windows() at its first call and refuse the fetches "
+    "and loads of the bank declared secure, on the engine and the host paths, and leaves the "
     "other banks alone")
 {
   firewall_owner*       owner = nullptr;
@@ -959,8 +964,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "C8: popcorn reads and writes a bank through m.mem in every state, loads an image and its "
-    "symbols into a bank, refuses one in the flash window, and copies a bank to SRAM by DMA beats")
+    "host paths: popcorn reads and writes a bank through m.mem in every state, loads an image "
+    "and its symbols into a bank, refuses one in the flash window, and copies a bank "
+    "to SRAM by DMA beats")
 {
   rig<memory_banks> f{banks()};
   auto const        states = std::to_array<std::uint32_t>(

@@ -147,11 +147,13 @@ public:
 };
 
 /**
- * @brief A serial flash controller in memory-mapped mode, as `periph-comms-spiflash` steps 12 to
- *        14 build it: a 4 MB `derived`, `routed`, executable window over a 1 MB device array.
+ * @brief A serial flash controller in memory-mapped mode, the shape of an OCTOSPI or QUADSPI
+ *        model: a 4 MB `derived`, `routed`, executable window over a 1 MB device array.
  *        `CTRL` bit 0 starts memory-mapped mode, 0 aborts it, bit 1 lets stores reach the device.
- *        `DATA` is log2 of the device size, 0 for the whole array. A store programs the array by
- *        AND, as NOR programming clears bits, and the window follows.
+ *        `DATA` is log2 of the device size, 0 for the whole array, the extent rounded up to the
+ *        engine page. A store programs the array by AND, as NOR programming clears bits, and the
+ *        window follows. A filter change disarms the watches and views of the old ranges before
+ *        it arms the new ones.
  */
 class serial_flash final : public inert_model
 {
@@ -162,6 +164,8 @@ public:
   static constexpr std::uint32_t window_size = 4u << 20;
   /** @brief Device array size. */
   static constexpr std::uint32_t array_size = 1u << 20;
+  /** @brief Engine page of the core test part, the smallest extent. */
+  static constexpr std::uint32_t page_size = 0x400;
   /** @brief `CTRL` bit starting memory-mapped mode. */
   static constexpr std::uint32_t mapped = 1u;
   /** @brief `CTRL` bit letting stores reach the device. */
@@ -253,14 +257,17 @@ public:
     arm_filter();
   }
 
-  /** @brief Extent of the mapping, the device size clipped to the array. */
+  /**
+   * @brief Extent of the mapping, the device size clipped to the array and rounded up to the
+   *        engine page.
+   */
   [[nodiscard]] auto extent() const -> std::uint32_t
   {
     if(device_log2 == 0 or device_log2 >= 32)
     {
       return array_size;
     }
-    return std::min(std::uint32_t{1} << device_log2, array_size);
+    return std::max(std::min(std::uint32_t{1} << device_log2, array_size), page_size);
   }
 
   /**
@@ -419,6 +426,19 @@ private:
     {
       return;
     }
+    for(auto const& one : armed_)
+    {
+      auto const offset = static_cast<std::uint32_t>(one.first - bank);
+      if(one.kind == filter_range::key_error)
+      {
+        window->watch_loads(offset, one.size, false);
+      }
+      else if(one.kind == filter_range::execute_only)
+      {
+        window->set_load_view(offset, one.size, core::load_view::normal);
+      }
+    }
+    armed_ = filter_->ranges;
     for(auto const& one : filter_->ranges)
     {
       auto const offset = static_cast<std::uint32_t>(one.first - bank);
@@ -433,7 +453,8 @@ private:
     }
   }
 
-  xor_filter* filter_{};
+  xor_filter*                    filter_{};
+  std::vector<xor_filter::range> armed_;
 };
 
 /** @brief Declaration options of one bank of a memory_banks controller. */
@@ -448,10 +469,10 @@ struct bank_option
 };
 
 /**
- * @brief A bank controller of external memories, as `periph-extmem` steps 05, 05b and 06a build
- *        it: four 64 MB `direct` executable windows. `CTRL` holds a nibble per bank, bank n at
- *        bits 4n to 4n+3: `MBKEN` opens the bank, `WREN` lets stores in, `FACCEN` clear leaves an
- *        enabled bank with no device, floating.
+ * @brief A bank controller of external memories, the shape of an FMC or FSMC model: four 64 MB
+ *        `direct` executable windows. `CTRL` holds a nibble per bank, bank n at bits 4n to 4n+3:
+ *        `MBKEN` opens the bank, `WREN` lets stores in, `FACCEN` clear leaves an enabled bank with
+ *        no device, floating.
  */
 class memory_banks final : public inert_model
 {
@@ -580,8 +601,9 @@ private:
 /**
  * @brief A bus firewall that reads model_context::windows() at its first call and refuses every
  *        fetch and data access of a window declared `secure`, whatever the attributes: the core
- *        test part has no TrustZone, so the toy stands for the TZSC window rule of C6 with a
- *        verdict that refuses every access it is asked about.
+ *        test part has no TrustZone, so the toy stands for a TrustZone rule on a window, such as
+ *        the TZSC watermark of a window, with a verdict that refuses every access it is asked
+ *        about.
  */
 class window_firewall final : public periph::bus_firewall
 {

@@ -93,8 +93,9 @@ gets no memory verdict. The window adds no firewall: a TrustZone machine keeps o
 ## Worked consumers
 
 `tests/native/core/window_consumers.hpp` holds three toy models written as a consumer writes one,
-and program `core-device-window-contract` runs each through the contract. Case titles name the
-contract item (C1 to C8) and the consumer plan step each one stands for.
+and program `core-device-window-contract` runs each through the contract. Each case title starts
+with the toy and the rule of this page it checks, such as "serial flash, gate" or "bank
+controller, snapshot".
 
 ### Serial flash in memory-mapped mode
 
@@ -141,9 +142,9 @@ window mechanism:
   raises none.
 - A fetch from an execute-only range runs the plaintext. A data load by the CPU, DMA or the
   filtered debugger reads 0 and raises one XONEIF.
-- With ENC set, `on_memory_write` writes the ciphertext of a 32-bit store into `bytes()` and calls
-  `wrote`, leaving the device array alone. Loads read the ciphertext until the next refill of the
-  range.
+- With ENC set, `on_memory_write` writes the ciphertext of a 32-bit store to a decrypted range
+  into `bytes()` and calls `wrote`, leaving the device array alone. Loads read the ciphertext until
+  the next refill of the range.
 - A filter change refills only the range it covers. The flash refuses a second filter.
 
 ### Bank controller
@@ -153,11 +154,11 @@ nibble of its `CTRL` register per bank decides the state:
 
 ```cpp
 if((nibble & mbken) == 0)
-  window->set_state({});
+  windows[index]->set_state({});
 else if((nibble & faccen) == 0)
-  window->set_state({.mode = core::window_mode::floating});
+  windows[index]->set_state({.mode = core::window_mode::floating});
 else
-  window->set_state({.mode = core::window_mode::open, .write = (nibble & wren) != 0});
+  windows[index]->set_state({.mode = core::window_mode::open, .write = (nibble & wren) != 0});
 ```
 
 - A closed bank faults the CPU and fails DMA as unmapped, and keeps its bytes for the next open.
@@ -171,7 +172,7 @@ else
 
 ### Firewall
 
-`window_firewall` reads `model_context::windows()` at its first call, not in its constructor,
-since the list is complete only once every factory ran. It refuses the fetches and data accesses
-of a window declared `secure`. The engine and the host paths both ask it, and the unfiltered
-debugger reads the bytes.
+`window_firewall` reads `model_context::windows()` at its first call: the list is complete only
+once every factory ran. It refuses the fetches and data accesses of a window declared `secure`,
+whatever the access's attributes, since the core test part has no TrustZone. The engine and the
+host paths both ask it, and the unfiltered debugger reads the bytes.
