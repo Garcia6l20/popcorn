@@ -29,6 +29,13 @@
  * UsageFault. The check needs a hook on every load and store and costs about 38 percent of the
  * run time, so the core leaves it out. CMSIS register access is always aligned.
  *
+ * @group u5,h5 deviation "Unaligned store across a security boundary"
+ * A Non-secure unaligned store whose last bytes are Secure or Non-secure callable takes the
+ * SecureFault with SFAR at its first such byte and writes none of its bytes, inside one page and
+ * across a page edge alike. The ARMv8-M pseudocode, DDI0553B E2.1.302 MemU_with_priv, writes the
+ * bytes below the boundary first, and silicon is inferred to do the same. A load takes the same
+ * fault and leaves its register unchanged, as on silicon.
+ *
  * @group all deviation "Stop time of a time bound"
  * A run bounded in virtual time stops at the first instruction whose time is at or past the
  * bound, since time advances in whole core instruction periods. The stop is up to one core period

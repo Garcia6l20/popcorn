@@ -641,6 +641,11 @@ public:
   {
     return true;
   }
+  auto memory_page(address, std::uint32_t, address, bus_attrs, memory_op)
+      -> periph::page_verdict override
+  {
+    return {.filter_data = filter_pages};
+  }
   auto check_memory(address at, std::uint8_t size, bus_attrs attrs, memory_op op)
       -> bus_verdict override
   {
@@ -662,6 +667,7 @@ public:
   memory_op           refused_op = memory_op::write;
   bus_verdict         refused    = bus_verdict::allow;
   std::optional<bool> refused_secure{};
+  bool                filter_pages = true;
 };
 
 struct frame_outcome
@@ -920,100 +926,241 @@ TEST_CASE(
   CHECK(after.pc == ns_code + 2);
 }
 
-TEST_CASE(
-    "popcorn takes the SecureFault of an unaligned Non-secure load or store crossing into a Secure "
-    "page before any watch sees it, with and without a memory firewall, and a stopping watch on it "
-    "stops as the fault")
+namespace
 {
-  struct crossing
+enum class firewall_mode
+{
+  none,
+  granted,
+  filtered
+};
+
+enum class sau_layout
+{
+  ns_below,
+  ns_above,
+  secure_code
+};
+
+struct crossing_leg
+{
+  memory_op                         op{};
+  std::optional<core::watch_action> watch{};
+  firewall_mode                     firewall{};
+  address                           edge{};
+  address                           below{};
+  bool                              half{};
+  sau_layout                        layout{};
+};
+
+struct crossing
+{
+  popcorn::stop_reason               reason{};
+  std::optional<popcorn::fault_kind> kind{};
+  std::uint64_t                      pc{};
+  address                            code{};
+  int                                hits{};
+  std::uint32_t                      low{};
+  std::uint32_t                      high{};
+  std::uint64_t                      r1{};
+  std::uint32_t                      sfsr{};
+  std::uint32_t                      sfar{};
+};
+
+constexpr address       sau_rnr        = 0xE000'EDD8;
+constexpr address       sau_rbar       = 0xE000'EDDC;
+constexpr address       sau_rlar       = 0xE000'EDE0;
+constexpr address       sfsr           = 0xE000'EDE4;
+constexpr address       sfar           = 0xE000'EDE8;
+constexpr address       crossing_code  = code_at + 0x1800;
+constexpr std::uint32_t sfsr_auviol    = 1u << 3;
+constexpr std::uint32_t sfsr_sfarvalid = 1u << 6;
+constexpr std::uint16_t store_half     = 0x8001;
+constexpr std::uint16_t load_half      = 0x8801;
+
+auto cross_sau(crossing_leg const& leg) -> crossing
+{
+  std::shared_ptr<memory_firewall> firewall;
+  auto                             options = trustzone_options();
+  if(leg.firewall != firewall_mode::none)
   {
-    popcorn::stop_reason               reason{};
-    std::optional<popcorn::fault_kind> kind{};
-    std::uint64_t                      pc{};
-    int                                hits{};
-    std::uint32_t                      low{};
-    std::uint32_t                      high{};
-    std::uint64_t                      r1{};
+    options.models.emplace(
+        "UNMODELLED",
+        [&firewall, &leg](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> {
+          firewall               = std::make_shared<memory_firewall>(ctx);
+          firewall->filter_pages = leg.firewall == firewall_mode::filtered;
+          return firewall;
+        });
+  }
+  arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  auto* const engine = core::machine_internals::engine(*f.target);
+  auto const  put    = [&f](address at, std::uint32_t value, std::uint8_t size) {
+    REQUIRE(f.target->mem().write(at, size, value));
   };
-  constexpr address sau_rnr  = 0xE000'EDD8;
-  constexpr address sau_rbar = 0xE000'EDDC;
-  constexpr address sau_rlar = 0xE000'EDE0;
-  constexpr address ns_code  = code_at + 0x1800;
-  constexpr address edge     = code_at + 0x2000;
-  auto const        crossed  = [](memory_op op, bool filtered, core::watch_action action) {
-    std::shared_ptr<memory_firewall> firewall;
-    auto                             options = trustzone_options();
-    if(filtered)
-    {
-      options.models.emplace(
-          "UNMODELLED",
-          [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
-              -> std::shared_ptr<periph::model> {
-            firewall = std::make_shared<memory_firewall>(ctx);
-            return firewall;
-          });
-    }
-    arch_fixture f{m33_trustzone(), "scs", std::move(options)};
-    REQUIRE(f.run_to_stop().reason == stop_reason::user);
-    auto* const   engine = core::machine_internals::engine(*f.target);
-    std::uint32_t page   = 0;
-    REQUIRE(uc_ctl_get_page_size(engine, &page) == UC_ERR_OK);
-    REQUIRE(edge % page == 0);
-    auto const put = [&f](address at, std::uint32_t value, std::uint8_t size) {
-      REQUIRE(f.target->mem().write(at, size, value));
-    };
-    put(ns_code, op == memory_op::write ? store : load, 2);
-    put(ns_code + 2, bkpt, 2);
-    put(edge - 4, 0x1122'3344, 4);
-    put(edge, 0x5566'7788, 4);
-    put(sau_rnr, 0, 4);
-    put(sau_rbar, ns_code, 4);
-    put(sau_rlar, (edge - 0x20) | 1u, 4);
-    put(sau_ctrl, 1, 4);
-    int        hits  = 0;
-    auto const watch = f.target->add_watch(
-        edge - 4, 8, op == memory_op::write ? core::watch_kind::write : core::watch_kind::read,
-        [&hits, action](core::watch_hit const&) {
+  auto const code  = leg.layout == sau_layout::secure_code ? code_at : crossing_code;
+  auto const write = leg.op == memory_op::write;
+  put(code, leg.half ? (write ? store_half : load_half) : (write ? store : load), 2);
+  put(code + 2, bkpt, 2);
+  put(leg.edge - 4, 0x1122'3344, 4);
+  put(leg.edge, 0x5566'7788, 4);
+  auto const region = [&put](std::uint32_t number, address first, address end) {
+    put(sau_rnr, number, 4);
+    put(sau_rbar, first, 4);
+    put(sau_rlar, (end - 0x20) | 1u, 4);
+  };
+  if(leg.layout == sau_layout::ns_below)
+  {
+    region(0, crossing_code, leg.edge);
+  }
+  else
+  {
+    region(0, leg.edge, leg.edge + 0x100);
+    region(1, crossing_code, crossing_code + 0x100);
+  }
+  put(sau_ctrl, 1, 4);
+  int                               hits = 0;
+  std::optional<core::watch_handle> watch;
+  if(leg.watch)
+  {
+    watch.emplace(f.target->add_watch(
+        leg.edge - 4, 8, write ? core::watch_kind::write : core::watch_kind::read,
+        [&hits, action = *leg.watch](core::watch_hit const&) {
           ++hits;
           return action;
-        });
-    f.set("r0", edge - 2);
-    f.set("r1", 0xa5a5'a5a5);
-    std::uint32_t value = 0;
-    REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
-    f.set("pc", ns_code | 1u);
-    auto const result = f.run({.max_instructions = icount{4}});
-    REQUIRE(result.stopped.has_value());
-    value = 1;
-    REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
-    return crossing{
-        .reason = result.stopped->reason,
-        .kind   = result.stopped->fault ? std::optional{result.stopped->fault->kind} : std::nullopt,
-        .pc     = f.reg("pc"),
-        .hits   = hits,
-        .low    = f.word(edge - 4),
-        .high   = f.word(edge),
-        .r1     = f.reg("r1")};
-  };
+        }));
+  }
+  f.set("r0", leg.edge - leg.below);
+  f.set("r1", 0xa5a5'a5a5);
+  std::uint32_t value = leg.layout == sau_layout::secure_code ? 1 : 0;
+  REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
+  f.set("pc", code | 1u);
+  auto const result = f.run({.max_instructions = icount{4}});
+  REQUIRE(result.stopped.has_value());
+  value = 1;
+  REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
+  return crossing{
+      .reason = result.stopped->reason,
+      .kind   = result.stopped->fault ? std::optional{result.stopped->fault->kind} : std::nullopt,
+      .pc     = f.reg("pc"),
+      .code   = code,
+      .hits   = hits,
+      .low    = f.word(leg.edge - 4),
+      .high   = f.word(leg.edge),
+      .r1     = f.reg("r1"),
+      .sfsr   = f.word(sfsr),
+      .sfar   = f.word(sfar)};
+}
+
+void check_crossing_faults(crossing_leg leg)
+{
   for(auto const op : {memory_op::write, memory_op::read})
   {
-    for(auto const action : {core::watch_action::resume, core::watch_action::stop})
+    for(auto const watch :
+        {std::optional<core::watch_action>{}, std::optional{core::watch_action::resume},
+         std::optional{core::watch_action::stop}})
     {
-      for(auto const filtered : {false, true})
+      for(auto const firewall :
+          {firewall_mode::none, firewall_mode::granted, firewall_mode::filtered})
       {
+        leg.op       = op;
+        leg.watch    = watch;
+        leg.firewall = firewall;
         CAPTURE(op == memory_op::write);
-        CAPTURE(action == core::watch_action::stop);
-        CAPTURE(filtered);
-        auto const out = crossed(op, filtered, action);
+        CAPTURE(watch.has_value());
+        CAPTURE(watch == core::watch_action::stop);
+        CAPTURE(static_cast<int>(firewall));
+        auto const out = cross_sau(leg);
         CHECK(out.reason == stop_reason::fault);
         CHECK(out.kind == popcorn::fault_kind::secure);
-        CHECK(out.pc == ns_code);
+        CHECK(out.pc == out.code);
         CHECK(out.hits == 0);
         CHECK(out.low == 0x1122'3344);
         CHECK(out.high == 0x5566'7788);
         CHECK(out.r1 == 0xa5a5'a5a5);
+        CHECK(out.sfsr == (sfsr_auviol | sfsr_sfarvalid));
+        CHECK(out.sfar == leg.edge);
       }
     }
+  }
+}
+}
+
+TEST_CASE(
+    "popcorn takes the SecureFault of an unaligned Non-secure load or store crossing into a Secure "
+    "page before any watch sees it and stores none of its bytes, with and without a memory "
+    "firewall, and a stopping watch on it stops as the fault")
+{
+  constexpr address edge = code_at + 0x2000;
+  arch_fixture      probe{m33_trustzone(), "scs", trustzone_options()};
+  std::uint32_t     page = 0;
+  REQUIRE(uc_ctl_get_page_size(core::machine_internals::engine(*probe.target), &page) == UC_ERR_OK);
+  REQUIRE(edge % page == 0);
+  check_crossing_faults({.edge = edge, .below = 2});
+}
+
+TEST_CASE(
+    "popcorn takes the SecureFault of an unaligned Non-secure load or store whose bytes cross into "
+    "Secure memory inside one engine page before any watch sees it and stores none of its bytes, "
+    "with and without a memory firewall, and a stopping watch on it stops as the fault")
+{
+  constexpr address edge = code_at + 0x2100;
+  arch_fixture      probe{m33_trustzone(), "scs", trustzone_options()};
+  std::uint32_t     page = 0;
+  REQUIRE(uc_ctl_get_page_size(core::machine_internals::engine(*probe.target), &page) == UC_ERR_OK);
+  REQUIRE(edge % page != 0);
+  REQUIRE(edge / page == (edge - 4) / page);
+  for(auto const& [below, half] : {
+          std::pair{address{2}, false},
+          std::pair{address{1}, false},
+          std::pair{address{3}, false},
+          std::pair{address{1}, true }
+  })
+  {
+    CAPTURE(below);
+    CAPTURE(half);
+    check_crossing_faults({.edge = edge, .below = below, .half = half});
+  }
+}
+
+TEST_CASE(
+    "an unaligned access inside one engine page keeps its result when Secure code crosses into "
+    "Non-secure memory, when its first byte is Secure and when it stays in its Non-secure window")
+{
+  constexpr address edge = code_at + 0x2100;
+  for(auto const op : {memory_op::write, memory_op::read})
+  {
+    CAPTURE(op == memory_op::write);
+    auto const write  = op == memory_op::write;
+    auto const secure = cross_sau(
+        {.op     = op,
+         .watch  = core::watch_action::resume,
+         .edge   = edge,
+         .below  = 2,
+         .layout = sau_layout::secure_code});
+    CHECK(secure.reason == stop_reason::user);
+    CHECK(secure.pc == secure.code + 4);
+    CHECK(secure.hits == 1);
+    CHECK(secure.low == (write ? 0xa5a5'3344 : 0x1122'3344));
+    CHECK(secure.high == (write ? 0x5566'a5a5 : 0x5566'7788));
+    CHECK(secure.r1 == (write ? 0xa5a5'a5a5 : 0x7788'1122));
+    auto const head = cross_sau(
+        {.op     = op,
+         .watch  = core::watch_action::stop,
+         .edge   = edge,
+         .below  = 2,
+         .layout = sau_layout::ns_above});
+    CHECK(head.reason == stop_reason::fault);
+    CHECK(head.kind == popcorn::fault_kind::secure);
+    CHECK(head.hits == 0);
+    CHECK(head.sfar == edge - 2);
+    auto const inside =
+        cross_sau({.op = op, .watch = core::watch_action::resume, .edge = edge, .below = 7});
+    CHECK(inside.reason == stop_reason::user);
+    CHECK(inside.hits == 1);
+    CHECK(inside.low == (write ? 0x1122'33a5 : 0x1122'3344));
+    CHECK(inside.r1 == (write ? 0xa5a5'a5a5 : 0x4400'0000));
   }
 }
 
