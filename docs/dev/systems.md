@@ -163,8 +163,16 @@ clock, on a `wall_pacer` held by the system, with a slice `S` of `pacing::slice`
 default.
 
 - The system's position is its last completed barrier, the same for every member. A member's
-  own clock stands while its core sleeps quiescent, so it does not measure the system's
-  progress.
+  own clock does not measure the system's progress: unpaced, or with a goal that is not open, it
+  stands while its core sleeps quiescent.
+- While every goal left is open, a paced resume never takes the idle pause and never sleeps.
+  Each member asks its plain windows without `stop_quiescent`, so a core asleep with nothing
+  due jumps to the barrier instead of stopping where it stands. Its clock follows the barrier,
+  and a pty byte or other host input reaching it lands at the system time the wall clock
+  allows. A quiet system keeps opening windows under the gate: for two members at `Q` = 20 us,
+  about 0.2 s of CPU per wall second, measured on a 16-core host with one pty bridge attached.
+  With a goal that is not open, members with nothing due pause as `pause_reason::idle`, paced
+  or not.
 - A paced resume anchors the wall clock at the pending barrier. The next paced resume keeps the
   anchor, so wall time spent paused counts as lag, of which the first barrier completion keeps
   one slice. An unpaced resume or a `load` drops it.

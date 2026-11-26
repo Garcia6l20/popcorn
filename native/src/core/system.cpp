@@ -210,6 +210,7 @@ struct system::impl
   [[nodiscard]] auto parks(slot const& one) const noexcept -> bool;
   [[nodiscard]] auto best_entry() const -> std::optional<entry>;
   [[nodiscard]] auto idle_entry() const -> std::optional<entry>;
+  [[nodiscard]] auto open_goals_only() const noexcept -> bool;
   void               merge_found() noexcept;
   void               account() noexcept;
   void               set_pause(entry const& head) noexcept;
@@ -238,6 +239,7 @@ struct system::impl
   std::move_only_function<void(std::size_t)> before_sleep;
   wall_clock                                 clock;
   std::optional<wall_pacer>                  pacer{};
+  bool                                       follows_wall{};
   std::mutex                                 mutex;
   std::mutex                                 finishing;
   std::uint64_t                              window{};
@@ -563,7 +565,7 @@ private:
       }
       return true;
     }
-    closed_     = sys_.window;
+    closed_     = early ? no_window : sys_.window;
     pacing_     = true;
     pace_until_ = pacer.at(early ? end : std::saturating_add(end, pacer.slice_ps()));
     return false;
@@ -860,10 +862,11 @@ private:
     {
       bound = earlier_of(bound, *at);
     }
-    auto request = toward(target, bound, plain or lags, final and not stamped);
-    lagging_     = request and lags and request->stop_quiescent;
-    lag_bound_   = bound;
-    lag_exact_   = final and not stamped;
+    auto request =
+        toward(target, bound, (plain and not sys_.follows_wall) or lags, final and not stamped);
+    lagging_   = request and lags and request->stop_quiescent;
+    lag_bound_ = bound;
+    lag_exact_ = final and not stamped;
     return request;
   }
 
@@ -1205,6 +1208,13 @@ auto system::impl::idle_entry() const -> std::optional<entry>
   return last;
 }
 
+auto system::impl::open_goals_only() const noexcept -> bool
+{
+  return std::ranges::any_of(slots, [](slot const& one) { return one.running(); })
+     and std::ranges::all_of(
+             slots, [](slot const& one) { return not one.running() or one.goal->goal.open; });
+}
+
 void system::impl::merge_found() noexcept
 {
   for(auto& one : slots)
@@ -1349,10 +1359,7 @@ void system::impl::complete_c() noexcept
     ++result.windows;
     return;
   }
-  if(chosen.idle
-     and std::ranges::any_of(slots, [](slot const& one) { return one.running(); })
-     and std::ranges::all_of(
-         slots, [](slot const& one) { return not one.running() or one.goal->goal.open; }))
+  if(chosen.idle and open_goals_only())
   {
     chosen.pause = false;
     chosen.idle  = false;
@@ -1787,6 +1794,8 @@ auto system::resume(
     one.rep.quiescent = false;
     one.driver->restart();
   }
+  self.follows_wall = self.pacer and self.open_goals_only();
+
   auto const         future = self.future;
   std::exception_ptr refused;
   std::size_t        unstarted = 0;

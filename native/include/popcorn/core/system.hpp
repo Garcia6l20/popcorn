@@ -254,12 +254,15 @@ public:
    *        pacing::slice. Each member runs the window ending at barrier B only once the wall
    *        clock allows B. Until then it sleeps until the wall clock allows B plus one
    *        pacing::slice, or until a command, a stamp, a watched descriptor, wake() or another
-   *        member that runs the window wakes it. A pause request is taken at the
-   *        barrier of the next window the wall clock allows. Each barrier completion drops the
-   *        lag beyond one pacing::slice. A member ends a window ahead of the wall clock by at
-   *        most the block or idle step it takes across the barrier, and system time lags the
-   *        wall clock by at most one pacing::slice plus Q plus the host time of one window.
-   *        Empty for a resume as fast as the members emulate, which also drops the anchor.
+   *        member that runs the window wakes it. While every goal left is open, the system
+   *        neither pauses as pause_reason::idle nor sleeps: a member whose core sleeps moves to
+   *        each barrier, so its clock and the input reaching it follow the wall clock as the
+   *        barrier does. A pause request is taken at the barrier of the next window the wall
+   *        clock allows. Each barrier completion drops the lag beyond one pacing::slice. A
+   *        member ends a window ahead of the wall clock by at most the block or idle step it
+   *        takes across the barrier, and system time lags the wall clock by at most one
+   *        pacing::slice plus Q plus the host time of one window. Empty for a resume as fast as
+   *        the members emulate, which also drops the anchor.
    * @return Completes once every member parked, from the last host thread to park.
    * @throws std::invalid_argument when @p paced has a pacing::slice of 0 or less.
    * @throws std::logic_error before start(), while a resume is in flight, with an undecided
