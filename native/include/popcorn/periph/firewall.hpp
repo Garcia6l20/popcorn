@@ -178,14 +178,18 @@ struct POPCORN_API bus_firewall
    *        with the same attributes and operation is allowed too, with no event, until the next
    *        core::machine_services::memory_policy_changed. A host bus master keeps it in a
    *        core::memory_grant to skip check_memory() for later accesses, and a block read or
-   *        write, exception stacking included, skips it for the rest of the block. Called when
-   *        filters_memory() is true or the machine holds a window declared with `data_view`.
+   *        write, exception stacking included, skips it for every later access with the same
+   *        attributes and operation inside the extent, in this block and the next ones. Called
+   *        when filters_memory() is true or the machine holds a window declared with
+   *        `data_view`.
    * @param at Bus address of the allowed access.
    * @param size Its size in bytes.
    * @param attrs Its attributes. `secure` is false for every access on a machine without
    *        TrustZone.
    * @param op Its operation.
-   * @return The extent, at least the access itself, which the default returns.
+   * @return The extent, which holds every byte of the access, as the default does by returning
+   *         the access itself. The machine treats an extent that does not hold the access as the
+   *         access alone.
    */
   [[nodiscard]] virtual auto allowed_extent(
       address                          at,

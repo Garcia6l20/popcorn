@@ -243,6 +243,11 @@ public:
   void on_event(std::uint32_t, std::uint64_t) override
   {}
 
+  void on_poked(std::uint32_t) override
+  {
+    ctx_.services.memory_policy_changed();
+  }
+
   [[nodiscard]] auto gtzc_line() const noexcept -> irq_line*
   {
     return line_;

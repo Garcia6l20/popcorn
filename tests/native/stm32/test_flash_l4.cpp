@@ -12,11 +12,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -1792,6 +1796,57 @@ TEST_CASE(
   fresh.f.target->restore(
       core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
   CHECK(fresh.load(pcrop_at).value == 0u);
+}
+
+TEST_CASE(
+    "RM0351 3.5.2 and 2.6.1: a CPU block read entering a PCROP area after one before it, at its "
+    "address or through the alias at 0, reads the words in the area as 0 with RDERR and the "
+    "others as data, as one word at a time under a watch")
+{
+  struct outcome
+  {
+    std::array<std::uint32_t, 4> before{};
+    std::array<std::uint32_t, 4> entering{};
+    std::uint32_t                rderr{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  auto const read = [](address shift, bool word_by_word) {
+    rig r;
+    for(std::uint32_t i = 0; i < 8; ++i)
+    {
+      REQUIRE(r.f.target->mem().write(pcrop_at - 0x10 + 4 * i, 4, 0x1000u + i).has_value());
+    }
+    program_pcrop1(r, 0x2000, 0x20ff);
+    auto const watch = word_by_word
+                         ? std::optional{r.f.target->add_watch(
+                               0x2000'7000, 4, core::watch_kind::write,
+                               [](core::watch_hit const&) { return core::watch_action::resume; })}
+                         : std::nullopt;
+    auto&      bus   = core::machine_internals::services(*r.f.target);
+    auto const words = [&bus](address at) {
+      std::array<std::byte, 16> out{};
+      REQUIRE(
+          bus.read_block(at, out, popcorn::bus_attrs{.by = popcorn::initiator::cpu}).has_value());
+      std::array<std::uint32_t, 4> value{};
+      std::memcpy(value.data(), out.data(), out.size());
+      return value;
+    };
+    outcome out;
+    out.before   = words(pcrop_at - 0x10 - shift);
+    out.entering = words(pcrop_at - 0x8 - shift);
+    out.rderr    = r.status("RDERR");
+    return out;
+  };
+  for(auto const shift : {address{0}, bank1_low})
+  {
+    CAPTURE(shift);
+    auto const seen = read(shift, false);
+    CHECK(seen == read(shift, true));
+    CHECK(seen.before == std::array<std::uint32_t, 4>{0x1000, 0x1001, 0x1002, 0x1003});
+    CHECK(seen.entering == std::array<std::uint32_t, 4>{0x1002, 0x1003, 0, 0});
+    CHECK(seen.rderr == 1);
+  }
 }
 
 TEST_CASE(

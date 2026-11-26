@@ -93,8 +93,7 @@ Snapshots and systems:
   security state. A TZEN=1 snapshot is refused by a TZEN=0 machine.
 - TrustZone is per machine. A linked `System` may mix TZEN=0 and TZEN=1 members.
 
-Without TrustZone, every machine popcorn ran before keeps its behaviour, except these
-readbacks of the STM32U5:
+Without TrustZone the STM32U5 reads these registers as follows:
 
 - FLASH `SECKEYR`, `SECSR`, `SECCR`, `SECBBRx` and `SECHDPCR` read 0 and ignore writes. `SECCR`
   no longer reads 0x80000000.

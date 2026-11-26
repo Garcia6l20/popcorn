@@ -2751,25 +2751,30 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "popcorn reports each watched word of a DMA or filtered debugger block read on a machine whose "
-    "bus filter is installed")
+    "popcorn reports each watched word of a DMA or filtered debugger block read, with and without "
+    "a bus filter installed")
 {
   using popcorn::initiator;
-  rig f{{view_window()}};
-  f.window().set_state({.mode = core::window_mode::open});
-  f.window().watch_loads(0x40, 0x10, true);
-  auto&                  services = core::machine_internals::services(*f.target);
-  std::vector<std::byte> block(0x20);
-  for(auto const attrs : {dma_attrs, filtered_attrs})
+  for(bool const filtered : {true, false})
   {
-    CAPTURE(attrs.by == initiator::dma);
-    f.gater->loads.clear();
-    REQUIRE(services.read_block(base + 0x38, block, attrs).has_value());
-    REQUIRE(f.gater->loads.size() == 4);
-    for(std::size_t i = 0; i < 4; ++i)
+    CAPTURE(filtered);
+    rig f{{filtered ? view_window() : exec_window()}};
+    REQUIRE(core::machine_internals::run(*f.target).memory_filter == filtered);
+    f.window().set_state({.mode = core::window_mode::open});
+    f.window().watch_loads(0x40, 0x10, true);
+    auto&                  services = core::machine_internals::services(*f.target);
+    std::vector<std::byte> block(0x20);
+    for(auto const attrs : {dma_attrs, filtered_attrs})
     {
-      CHECK(f.gater->loads[i].addr == base + 0x40 + 4 * i);
-      CHECK(f.gater->loads[i].by == attrs.by);
+      CAPTURE(attrs.by == initiator::dma);
+      f.gater->loads.clear();
+      REQUIRE(services.read_block(base + 0x38, block, attrs).has_value());
+      REQUIRE(f.gater->loads.size() == 4);
+      for(std::size_t i = 0; i < 4; ++i)
+      {
+        CHECK(f.gater->loads[i].addr == base + 0x40 + 4 * i);
+        CHECK(f.gater->loads[i].by == attrs.by);
+      }
     }
   }
 }

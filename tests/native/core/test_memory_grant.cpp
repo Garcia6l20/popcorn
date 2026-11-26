@@ -77,6 +77,10 @@ public:
     {
       return {.first = at, .last = at + size - 1u};
     }
+    if(broken_shift != 0)
+    {
+      return {.first = at + broken_shift, .last = at + broken_shift + extent - 1u};
+    }
     auto first = at & ~(extent - 1u);
     auto last  = first + extent - 1u;
     if(refused_first <= refused_last and at < refused_first)
@@ -95,6 +99,7 @@ public:
   std::size_t             checks{};
   bus_verdict             verdict = bus_verdict::allow;
   bool                    access_only{};
+  address                 broken_shift{};
   address                 refused_first = 1;
   address                 refused_last  = 0;
   bus_verdict             refused       = bus_verdict::allow;
@@ -525,8 +530,80 @@ TEST_CASE(
   REQUIRE(bus.read_block(sram + 0x100, out, unprivileged).has_value());
   REQUIRE(bus.write_block(sram + 0x100, in, unprivileged).has_value());
   CHECK(r.firewall->checks == 4);
-  services(r).memory_policy_changed();
+  auto const saved = r.f->target->snapshot();
+  SUBCASE("a memory policy change")
+  {
+    services(r).memory_policy_changed();
+  }
+  SUBCASE("a reset")
+  {
+    r.f->target->reset();
+  }
+  SUBCASE("a restore")
+  {
+    r.f->target->restore(saved);
+  }
+  auto const before = r.firewall->checks;
   REQUIRE(bus.read_block(sram + 0x100, out, unprivileged).has_value());
   REQUIRE(bus.write_block(sram + 0x100, in, unprivileged).has_value());
-  CHECK(r.firewall->checks == 6);
+  CHECK(r.firewall->checks == before + 2);
+}
+
+TEST_CASE(
+    "a filtered block read or write under a firewall whose extent leaves out the access it "
+    "allowed asks for each access, as one word at a time under a watch, and ends")
+{
+  struct outcome
+  {
+    std::expected<void, core::block_error> done;
+    std::vector<std::byte>                 bytes;
+    std::size_t                            checks{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  constexpr address      first = sram + 0x200;
+  std::vector<std::byte> in(32);
+  for(std::size_t i = 0; i < in.size(); ++i)
+  {
+    in[i] = static_cast<std::byte>(i + 1);
+  }
+  std::vector<std::byte> const old(32, std::byte{0xee});
+  auto const                   run = [&](bool write, bool word_by_word, address shift) {
+    auto const r   = booted(true);
+    auto&      bus = services(r);
+    REQUIRE(r.f->target->mem().write_block(first, write ? old : in).has_value());
+    auto const watch = word_by_word
+                         ? std::optional{r.f->target->add_watch(
+                               sram + 0x1000, 4, core::watch_kind::write,
+                               [](core::watch_hit const&) { return core::watch_action::resume; })}
+                         : std::nullopt;
+    r.firewall->broken_shift  = shift;
+    r.firewall->refused_first = first + 0x14;
+    r.firewall->refused_last  = first + 0x17;
+    r.firewall->refused       = bus_verdict::read_zero_write_ignore;
+    outcome out{.done = {}, .bytes = old};
+    out.done   = write ? bus.write_block(first, in, dma) : bus.read_block(first, out.bytes, dma);
+    out.checks = r.firewall->checks;
+    r.firewall->refused = bus_verdict::allow;
+    if(write)
+    {
+      REQUIRE(r.f->target->mem().read_block(first, out.bytes).has_value());
+    }
+    return out;
+  };
+  for(auto const write : {false, true})
+  {
+    CAPTURE(write);
+    for(auto const shift : {address{0x100}, address{0x4}, -address{0x1000}, -extent})
+    {
+      CAPTURE(shift);
+      auto const blocked = run(write, false, shift);
+      REQUIRE(blocked == run(write, true, shift));
+      CHECK(blocked.done.has_value());
+      CHECK(blocked.checks == 8);
+      auto expected = in;
+      std::fill_n(expected.begin() + 0x14, 4, write ? std::byte{0xee} : std::byte{});
+      CHECK(blocked.bytes == expected);
+    }
+  }
 }

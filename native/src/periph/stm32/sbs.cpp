@@ -126,6 +126,7 @@ public:
 
   void reset(register_file& regs, reset_kind kind) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
+  void on_poked(std::uint32_t offset) override;
 
   [[nodiscard]] auto stateless() const -> bool override;
   [[nodiscard]] auto storage_only(std::uint32_t offset) const -> bool override;
@@ -288,6 +289,11 @@ auto sbs::rule(std::uint32_t word, access_ctx const& ctx) -> bus_guard
 
 void sbs::on_event(std::uint32_t, std::uint64_t)
 {}
+
+void sbs::on_poked(std::uint32_t)
+{
+  ctx_.services.memory_policy_changed();
+}
 
 auto sbs::stateless() const -> bool
 {

@@ -315,16 +315,15 @@ struct transfer_cache
  *        inside an allowed MPCBB block or page skip the firewall. It derives both again at the
  *        next beat after its start, a CxTR1 write or load, a SECCFGR or PRIVCFGR write, a
  *        machine poke of any GPDMA or LPDMA register, a reset and a restore, and the machine
- *        voids the grants at every memory policy change. A deviation: `CxTR1` takes writes
- *        while its channel is enabled, where RM0456 17.8.10 makes it read-only. Under TZEN=0
- *        `SECCFGR` and `SMISR` are storage, `RCFGLOCKR` ignores writes, RM0456 17.8.3, and
- *        every transfer is Non-secure.
- *        The privilege rules hold with TrustZone on and off, RM0456 17.4.15, 17.8.2, 17.8.4,
- *        18.4.15, 18.8.2 and 18.8.4 and RM0481 16.4.16, 16.8.2 and 16.8.4: a channel's data and
- *        linked-list transfers are privileged when its `PRIVCFGR.PRIVx` is set, `PRIVCFGR`
+ *        voids the grants at every memory policy change. A deviation: `CxTR1` takes writes while
+ *        its channel is enabled, where RM0456 17.8.10 makes it read-only. Under TZEN=0 `SECCFGR`
+ *        and `SMISR` are storage, `RCFGLOCKR` ignores writes, RM0456 17.8.3, and every transfer is
+ *        Non-secure. The privilege rules hold with TrustZone on and off, RM0456 17.4.15, 17.8.2,
+ *        17.8.4, 18.4.15, 18.8.2 and 18.8.4 and RM0481 16.4.16, 16.8.2 and 16.8.4: a channel's data
+ *        and linked-list transfers are privileged when its `PRIVCFGR.PRIVx` is set, `PRIVCFGR`
  *        takes privileged writes only and ignores the bit of an enabled channel, `MISR` hides
- *        privileged channels from an unprivileged read, and an unprivileged access to a
- *        register of a privileged channel is RAZ/WI.
+ *        privileged channels from an unprivileged read, and an unprivileged access to a register of
+ *        a privileged channel is RAZ/WI.
  *        A request going high reaches the channels whose `CxTR2` selects it through a per-request
  *        mask. Every register write, a linked-list load, a reset, a restore and a poke through
  *        the machine rebuild the mask at the next request, `CxTR2` pokes included.

@@ -7,6 +7,7 @@
 
 #include <popcorn/arch/arch.hpp>
 #include <popcorn/core/description.hpp>
+#include <popcorn/core/services.hpp>
 
 #include <array>
 #include <cstdint>
@@ -290,6 +291,7 @@ private:
   state                                     state_{};
   std::unique_ptr<uc_context, context_free> pristine_{};
   std::array<window_user, 5>                windows_{};
+  std::array<core::memory_grant, 2>         vector_grants_{};
   uc_mem_attrs                              access_{};
   mutable std::exception_ptr                failure_{};
   std::uint64_t                             generation_{};

@@ -598,9 +598,14 @@ auto machine::run_state::grant(
   if(filters_host(attrs))
   {
     handler_scope const scope{in_handler};
-    auto const          allowed = firewall->allowed_extent(addr, size, seen(attrs), op);
-    first                       = std::max(first, allowed.first);
-    last                        = std::min(last, allowed.last);
+    auto const          allowed     = firewall->allowed_extent(addr, size, seen(attrs), op);
+    auto const          access_last = static_cast<address>(addr + (size - 1u));
+    if(allowed.first > addr or allowed.last < access_last)
+    {
+      return {.generation = memory_generation, .first = addr, .last = access_last};
+    }
+    first = std::max(first, allowed.first);
+    last  = std::min(last, allowed.last);
   }
   return {.generation = memory_generation, .first = first, .last = last};
 }

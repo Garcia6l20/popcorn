@@ -186,9 +186,8 @@ public:
   [[nodiscard]] auto allowed_extent(address seen, std::uint8_t, bus_attrs, arch::memory_op op)
       -> memory_extent override
   {
-    auto const* const alias  = alias_at(aliases_, seen);
-    auto const        at     = physical_of(aliases_, seen);
-    auto              extent = bank_extent(at);
+    auto const at     = physical_of(aliases_, seen);
+    auto       extent = bank_extent(at);
     if(op != arch::memory_op::write)
     {
       for(auto const& area : protected_reads_)
@@ -196,34 +195,10 @@ public:
         extent = outside(extent, at, area);
       }
     }
-    if(alias != nullptr)
-    {
-      return through(*alias, extent);
-    }
-    for(auto const& other : aliases_)
-    {
-      extent = outside(
-          extent, at,
-          {.first = other.start, .last = static_cast<address>(other.start + (other.size - 1u))});
-    }
-    return extent;
+    return seen_extent(aliases_, seen, extent);
   }
 
 private:
-  [[nodiscard]] static auto outside(memory_extent extent, address at, memory_extent area)
-      -> memory_extent
-  {
-    if(area.last < at)
-    {
-      extent.first = std::max(extent.first, area.last + 1);
-    }
-    else if(area.first > at)
-    {
-      extent.last = std::min(extent.last, area.first - 1);
-    }
-    return extent;
-  }
-
   [[nodiscard]] auto read_protected(address at) const -> bool
   {
     return std::ranges::any_of(
@@ -440,6 +415,7 @@ public:
   void on_bus_reset() override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   void load(std::span<std::byte const> in) override;
+  void on_poked(std::uint32_t offset) override;
   void on_clock_change() override;
   void on_voltage_range_change() override;
 
@@ -925,6 +901,11 @@ void flash_l1::load(std::span<std::byte const> in)
   mode_logged_  = false;
   range_logged_ = false;
   null_logged_  = false;
+}
+
+void flash_l1::on_poked(std::uint32_t)
+{
+  update_protected_reads();
 }
 
 void flash_l1::on_event(std::uint32_t kind, std::uint64_t payload)

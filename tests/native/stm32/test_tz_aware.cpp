@@ -1242,6 +1242,66 @@ TEST_CASE_TEMPLATE(
 }
 
 TEST_CASE_TEMPLATE(
+    "popcorn applies a poke of GPDMA SECCFGR and C0TR1 under a running channel copying from Secure "
+    "SRAM from its next beat, Non-secure to Secure and back",
+    P,
+    on_u575,
+    on_h573)
+{
+  auto const moved = [](bool to_secure) {
+    rig const r{P{}, true};
+    popcorn::testing::enable_clocks(*r.target, {P::gpdma1, P::gtzc1_mpcbb1});
+    open_destination_block(r);
+    fill(r, sram1_secure_block, 0xc0de'0000, 4);
+    fill(r, sram1_nonsecure_block, 0x5555'0000, 4);
+    auto const ssec = r.bit("GPDMA1", "C0TR1", "SSEC");
+    if(not to_secure)
+    {
+      r.write("GPDMA1", "SECCFGR", 1, secure_priv);
+    }
+    arm_copy(r, sram1_secure_block, sram1_nonsecure_block, to_secure ? 0 : ssec);
+    std::uint32_t left = 16;
+    for(int step = 0; step < 10'000 and left == 16; ++step)
+    {
+      run_for(r, 1);
+      left = r.peek("GPDMA1", "C0BR1") & 0xffffu;
+    }
+    REQUIRE(left < 16);
+    REQUIRE(left > 0);
+    auto* const owner = r.target->model("GPDMA1");
+    REQUIRE(owner != nullptr);
+    auto const base = unit("GPDMA1", *r.part).base;
+    r.poke("GPDMA1", "SECCFGR", to_secure ? 1 : 0);
+    owner->on_poked(r.at("GPDMA1", "SECCFGR") - base);
+    auto const tr1 = r.peek("GPDMA1", "C0TR1");
+    r.poke("GPDMA1", "C0TR1", to_secure ? tr1 | ssec : tr1 & ~ssec);
+    owner->on_poked(r.at("GPDMA1", "C0TR1") - base);
+    run_for(r, 20'000);
+    CHECK((status(r) & r.bit("GPDMA1", "C0SR", "TCF")) != 0);
+    return std::pair{(16 - left) / 4, words_at(r, sram1_nonsecure_block, 4)};
+  };
+  auto const data = std::vector<std::uint32_t>{0xc0de'0000, 0xc0de'0001, 0xc0de'0002, 0xc0de'0003};
+  SUBCASE("Non-secure to Secure")
+  {
+    auto const [first, words] = moved(true);
+    for(std::size_t i = 0; i < 4; ++i)
+    {
+      CAPTURE(i);
+      CHECK(words[i] == (i < first ? 0 : data[i]));
+    }
+  }
+  SUBCASE("Secure to Non-secure")
+  {
+    auto const [first, words] = moved(false);
+    for(std::size_t i = 0; i < 4; ++i)
+    {
+      CAPTURE(i);
+      CHECK(words[i] == (i < first ? data[i] : 0));
+    }
+  }
+}
+
+TEST_CASE_TEMPLATE(
     "RM0456 17.8.1, RM0481 16.8.1: GPDMA1 held by GPDMA1RST still raises the event of a Non-secure "
     "write",
     P,
@@ -1361,6 +1421,16 @@ void privilege_without_trustzone(rig const& r, std::string_view dma)
   REQUIRE(r.peek(dma, "C1BR1") == 16);
   r.write(dma, "PRIVCFGR", 0x2, nonsecure_priv);
   CHECK(r.peek(dma, "PRIVCFGR") == 0);
+
+  r.write(dma, "PRIVCFGR", 0x1, nonsecure_priv);
+  REQUIRE(r.peek(dma, "PRIVCFGR") == 0x1);
+  auto const enable0 = r.bit(dma, "C0CR", "EN");
+  r.write(dma, "C0DAR", 0x2000'0300, nonsecure_priv);
+  r.write(dma, "C0BR1", 16, nonsecure_priv);
+  r.write(dma, "C0CR", enable0, nonsecure_priv);
+  REQUIRE((r.peek(dma, "C0CR") & enable0) != 0);
+  r.write(dma, "PRIVCFGR", 0, nonsecure_priv);
+  CHECK(r.peek(dma, "PRIVCFGR") == 0x1);
 }
 }
 

@@ -16,7 +16,9 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <optional>
 #include <ranges>
@@ -1672,6 +1674,67 @@ TEST_CASE(
     CHECK(r.read("SBS", "SBS_HDPLSR", true) == (increment ? 0x8a : 0x51));
     CHECK(value("r2") == (increment ? 0 : 0x1234'5678));
   }
+}
+
+TEST_CASE(
+    "popcorn applies a machine poke of SBS_HDPLSR to the next Secure CPU load and CPU block read "
+    "of the bank 2 HDP area, as an SBS_HDPLCR increment does")
+{
+  constexpr address hidden = 0x0c10'0000 + 10 * sector_bytes + 0x20;
+  constexpr address code   = 0x3000'0200;
+  auto const        seen   = [](bool poked) {
+    stm32::option_bytes wanted{.tzen = true};
+    wanted.hdp2 = stm32::page_range{.first = 10, .last = 39};
+    popcorn::testing::h573_secure_rig const r{firmware, wanted};
+    popcorn::testing::enable_clocks(
+        *r.f.target, {
+                         {"APB3ENR", "SBSEN"}
+    });
+    REQUIRE(r.f.target->mem().write(bank2 + 10 * sector_bytes + 0x20, 4, 0x1234'5678));
+    REQUIRE(r.f.target->mem().write(code, 2, 0x682a));
+    REQUIRE(r.f.target->mem().write(code + 2, 2, 0xbe00));
+    auto const load = [&r] {
+      r.f.set("r5", hidden);
+      r.f.set("r2", 0xdead'beef);
+      r.f.set("pc", code | 1u);
+      REQUIRE(r.f.run_to_stop({.max_instructions = icount{2}}).reason == stop_reason::user);
+      return r.f.target->regs().read(*r.f.target->regs().find("r2"));
+    };
+    auto const block = [&r] {
+      std::array<std::byte, 8> out{};
+      REQUIRE(r.bus->services()
+                  .read_block(
+                      hidden - 4, out,
+                      popcorn::bus_attrs{
+                          .by = popcorn::initiator::cpu, .secure = true, .privileged = true})
+                  .has_value());
+      std::uint32_t second = 0;
+      std::memcpy(&second, out.data() + 4, 4);
+      return std::uint64_t{second};
+    };
+    std::vector<std::uint64_t> out{load(), block()};
+    if(poked)
+    {
+      auto&      unit = r.f.target->peripheral("SBS");
+      auto const offset =
+          static_cast<std::uint32_t>(r.at("SBS", "SBS_HDPLSR") - unit.description().base);
+      unit.poke(offset, 0x8a);
+      auto* const owner = r.f.target->model("SBS");
+      REQUIRE(owner != nullptr);
+      owner->on_poked(offset);
+    }
+    else
+    {
+      r.write("SBS", "SBS_HDPLCR", 0x6a, true);
+    }
+    CHECK(r.read("SBS", "SBS_HDPLSR", true) == 0x8a);
+    out.push_back(load());
+    out.push_back(block());
+    return out;
+  };
+  auto const poked = seen(true);
+  CHECK(poked == seen(false));
+  CHECK(poked == std::vector<std::uint64_t>{0x1234'5678, 0x1234'5678, 0, 0});
 }
 
 TEST_CASE(

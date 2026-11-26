@@ -760,6 +760,76 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "an exception entry asks the memory firewall for its vector again after a memory policy "
+    "change, as the first entry of a machine does")
+{
+  struct entry
+  {
+    popcorn::stop_reason reason{};
+    std::uint64_t        ipsr{};
+    std::uint64_t        pc{};
+    std::uint32_t        hfsr{};
+
+    auto operator==(entry const&) const -> bool = default;
+  };
+  constexpr address vectors = code_at + 0x1000;
+  constexpr address vtor    = 0xE000'ED08;
+  constexpr address handler = code_at + 0x10;
+  constexpr address hard    = code_at + 0x20;
+  constexpr address slot    = vectors + 4 * 11;
+  auto const        entered = [](bus_verdict verdict, bool earlier) {
+    std::shared_ptr<memory_firewall> firewall;
+    core::machine_options            options;
+    options.models.emplace(
+        "UNMODELLED",
+        [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> {
+          firewall = std::make_shared<memory_firewall>(ctx);
+          return firewall;
+        });
+    arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    REQUIRE(f.target->mem().write(code_at, 2, svc));
+    REQUIRE(f.target->mem().write(code_at + 2, 2, bkpt));
+    REQUIRE(f.target->mem().write(handler, 2, bx_lr));
+    REQUIRE(f.target->mem().write(hard, 2, bkpt));
+    REQUIRE(f.target->mem().write(vectors + 4 * 3, 4, hard | 1u));
+    REQUIRE(f.target->mem().write(slot, 4, handler | 1u));
+    REQUIRE(f.target->mem().write(vtor, 4, vectors));
+    auto const call = [&f] {
+      f.set("msp", code_at + 0x4000);
+      f.set("pc", code_at | 1u);
+      return f.run({.max_instructions = icount{6}});
+    };
+    if(earlier)
+    {
+      auto const first = call();
+      REQUIRE(first.stopped.has_value());
+      REQUIRE(first.stopped->reason == stop_reason::user);
+      REQUIRE(f.reg("pc") == code_at + 4);
+    }
+    firewall->refused_at = slot;
+    firewall->refused_op = memory_op::read;
+    firewall->refused    = verdict;
+    core::machine_internals::services(*f.target).memory_policy_changed();
+    auto const result = call();
+    return entry{
+        .reason = result.stopped ? result.stopped->reason : stop_reason::user,
+        .ipsr   = f.reg("xpsr") & 0x1ffu,
+        .pc     = f.reg("pc"),
+        .hfsr   = f.word(hfsr)};
+  };
+  constexpr std::uint32_t hfsr_vecttbl = 1u << 1;
+  auto const              refused      = entered(bus_verdict::bus_error, true);
+  CHECK(refused == entered(bus_verdict::bus_error, false));
+  CHECK((refused.hfsr & hfsr_vecttbl) != 0);
+  CHECK(refused.pc != code_at + 4);
+  auto const ignored = entered(bus_verdict::read_zero_write_ignore, true);
+  CHECK(ignored == entered(bus_verdict::read_zero_write_ignore, false));
+  CHECK(ignored.pc != code_at + 4);
+}
+
 TEST_CASE("a second firewall is refused at machine build, and install_firewall after it")
 {
   auto options = core::machine_options{};

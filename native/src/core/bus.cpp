@@ -470,7 +470,6 @@ auto machine::do_write(address addr, std::uint8_t size, std::uint32_t value, bus
 auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs attrs)
     -> std::expected<void, block_error>
 {
-  auto const  by   = attrs.by;
   std::size_t done = 0;
   while(done < out.size())
   {
@@ -483,7 +482,7 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
       return run_->controller_block_hit(region->buffer.get(), first, first + bytes - 1);
     };
     auto const misses = [&] {
-      return by != initiator::dma or run_->controller_runs.empty() or not hits_controller();
+      return not reports_reads(attrs) or run_->controller_runs.empty() or not hits_controller();
     };
     if(limit != 0
        and (unfiltered_debugger(attrs) or (run_->watches.empty() and not run_->filters_host(attrs) and misses())))
@@ -493,9 +492,7 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
       done += run;
       continue;
     }
-    if(limit != 0
-       and run_->watches.empty()
-       and (not reports_reads(attrs) or run_->controller_runs.empty() or not hits_controller()))
+    if(limit != 0 and run_->watches.empty() and misses())
     {
       auto const end   = done + std::min(out.size() - done, limit);
       auto&      grant = run_->block_grant_for(attrs, arch::memory_op::read);

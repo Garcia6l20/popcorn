@@ -1095,6 +1095,58 @@ TEST_CASE(
   CHECK(block(false) == 0x6666'6666);
 }
 
+TEST_CASE(
+    "popcorn applies a machine poke of FLASH_PRIV1BBR1 with TZEN = 0 to the next unprivileged CPU "
+    "load and CPU block read of the page, set and cleared, as a bus write of it does")
+{
+  constexpr address page6 = flash_ns + 6 * page_bytes;
+  auto const        seen  = [](bool poked) {
+    rig const r{false};
+    REQUIRE(r.target->mem().write(page6 + 0x20, 4, 0x6666'6666));
+    auto&      bus   = r.bus->services();
+    auto const block = [&bus] {
+      std::array<std::byte, 8> out{};
+      REQUIRE(bus.read_block(
+                     page6 + 0x1c, out,
+                     bus_attrs{.by = initiator::cpu, .secure = false, .privileged = false})
+                  .has_value());
+      std::uint32_t second = 0;
+      std::memcpy(&second, out.data() + 4, 4);
+      return std::uint64_t{second};
+    };
+    auto const set_rule = [&r, poked](std::uint32_t value) {
+      if(not poked)
+      {
+        r.write("PRIV1BBR1", value, nonsecure_priv);
+        return;
+      }
+      auto&      unit = r.target->peripheral("FLASH");
+      auto const offset =
+          static_cast<std::uint32_t>(address_of("FLASH", "PRIV1BBR1") - unit.description().base);
+      unit.poke(offset, value);
+      auto* const owner = r.target->model("FLASH");
+      REQUIRE(owner != nullptr);
+      owner->on_poked(offset);
+    };
+    std::vector<std::uint64_t> out;
+    out.push_back(load_from(r, page6 + 0x20, false, true));
+    out.push_back(block());
+    set_rule(1u << 6);
+    CHECK(r.peek("PRIV1BBR1") == 1u << 6);
+    out.push_back(load_from(r, page6 + 0x20, false, true));
+    out.push_back(block());
+    set_rule(0);
+    out.push_back(load_from(r, page6 + 0x20, false, true));
+    out.push_back(block());
+    return out;
+  };
+  auto const poked = seen(true);
+  CHECK(poked == seen(false));
+  CHECK(
+      poked
+      == std::vector<std::uint64_t>{0x6666'6666, 0x6666'6666, 0, 0, 0x6666'6666, 0x6666'6666});
+}
+
 auto store_from(rig const& r, address at, std::uint32_t value, bool unprivileged) -> void
 {
   r.set("control", unprivileged ? 1 : 0);

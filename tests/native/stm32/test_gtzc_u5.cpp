@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <format>
 #include <initializer_list>
@@ -1869,6 +1870,74 @@ TEST_CASE_TEMPLATE(
   CHECK(high.pc == handler_at + 2);
   CHECK(high.ipsr == 3);
   CHECK(high.flagged);
+}
+
+TEST_CASE_TEMPLATE(
+    "popcorn applies a machine poke of an MPCBB SECCFGR word to the next Non-secure CPU load and "
+    "CPU block read of its block, set and cleared, as a bus write of it does",
+    P,
+    on_u575,
+    on_h573)
+{
+  auto const seen = [](bool poked) {
+    rig const r{P{}, true};
+    popcorn::testing::enable_clocks(*r.target, {P::gtzc1_mpcbb1, P::gtzc1_tzic});
+    block_bits(r, loop_at, false, true);
+    block_bits(r, block_2, false, true);
+    REQUIRE(r.target->mem().write(block_2 + 0x20, 4, 0x2222'2222));
+    put_code(r, loop_at, {ldr_r2_r0, bkpt});
+    auto&      bus  = r.bus->services();
+    auto const load = [&r] {
+      set(r, "r0", block_2 + 0x20);
+      set(r, "r2", 0xdead'beef);
+      set(r, "pc", loop_at | 1u);
+      auto const result = r.target->run_slice({.max_instructions = icount{2}});
+      REQUIRE(result.stopped.has_value());
+      REQUIRE(result.stopped->reason == popcorn::stop_reason::user);
+      return get(r, "r2");
+    };
+    auto const block = [&bus] {
+      std::array<std::byte, 8> out{};
+      REQUIRE(bus.read_block(block_2 + 0x1c, out, nonsecure_priv).has_value());
+      std::uint32_t second = 0;
+      std::memcpy(&second, out.data() + 4, 4);
+      return std::uint64_t{second};
+    };
+    auto const set_rule = [&r, poked](bool secure) {
+      auto const was  = r.peek("GTZC1_MPCBB1", "SECCFGR0");
+      auto const mask = std::uint32_t{1} << ((block_2 - sram1) / block_512);
+      auto const now  = secure ? was | mask : was & ~mask;
+      if(not poked)
+      {
+        r.write("GTZC1_MPCBB1", "SECCFGR0", now, secure_priv);
+        return;
+      }
+      auto&      unit   = r.target->peripheral("GTZC1_MPCBB1");
+      auto const offset = static_cast<std::uint32_t>(
+          r.address_of("GTZC1_MPCBB1", "SECCFGR0") - unit.description().base);
+      unit.poke(offset, now);
+      auto* const owner = r.target->model("GTZC1_MPCBB1");
+      REQUIRE(owner != nullptr);
+      owner->on_poked(offset);
+    };
+    enter_state(r, true);
+    std::vector<std::uint64_t> out;
+    out.push_back(load());
+    out.push_back(block());
+    set_rule(true);
+    out.push_back(load());
+    out.push_back(block());
+    set_rule(false);
+    out.push_back(load());
+    out.push_back(block());
+    enter_state(r, false);
+    return out;
+  };
+  auto const poked = seen(true);
+  CHECK(poked == seen(false));
+  CHECK(
+      poked
+      == std::vector<std::uint64_t>{0x2222'2222, 0x2222'2222, 0, 0, 0x2222'2222, 0x2222'2222});
 }
 
 TEST_CASE_TEMPLATE(

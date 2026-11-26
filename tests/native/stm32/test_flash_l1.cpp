@@ -2450,6 +2450,32 @@ TEST_CASE("bank_filter: a DMA grant from bank 1 stops at the bank boundary while
 }
 
 TEST_CASE(
+    "popcorn applies a machine poke of FLASH_WRPR1 to the PCROP sectors a CPU load and a DMA read "
+    "see next, cleared and set again")
+{
+  auto const f    = pcrop_rc();
+  auto const poke = [&f](std::uint32_t value) {
+    auto&      unit   = f.target->peripheral("FLASH");
+    auto const offset = static_cast<std::uint32_t>(wrpr1 - unit.description().base);
+    unit.poke(offset, value);
+    auto* const owner = f.target->model("FLASH");
+    REQUIRE(owner != nullptr);
+    owner->on_poked(offset);
+  };
+  auto const seen = [&f](std::uint32_t channel) {
+    run_entry(f, "read_flash", {static_cast<std::uint32_t>(pcrop_read)});
+    auto const loaded = loaded_log(f, 1)[0];
+    static_cast<void>(dma_copy(f, channel, pcrop_read, 1));
+    return std::pair{loaded, dma_copied(f, channel, 0)};
+  };
+  CHECK(seen(1) == std::pair{0u, 0u});
+  poke(0xFFFF'FFFFu);
+  CHECK(seen(2) == std::pair{0x1234'5678u, 0x1234'5678u});
+  poke(~pcrop_bits);
+  CHECK(seen(3) == std::pair{0u, 0u});
+}
+
+TEST_CASE(
     "RM0038 3.7.4 and 2.7: a DMA read entering a PCROP sector, at its address or through the "
     "alias at 0, reads 0 and sets RDERR, inferred")
 {

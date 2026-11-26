@@ -861,7 +861,8 @@ auto cortex_m::enter_as(std::uint32_t number, security state) -> trap_result
   if(not extension or state == security::secure or not first_secure_word(slot, slot + 4))
   {
     if(auto const read_back = services.read(
-           slot, 4, bus_attrs{.by = initiator::cpu, .secure = state == security::secure}))
+           slot, 4, bus_attrs{.by = initiator::cpu, .secure = state == security::secure},
+           vector_grants_[state == security::secure ? 1 : 0]))
     {
       vector = static_cast<std::uint32_t>(*read_back);
     }
@@ -1559,7 +1560,8 @@ auto cortex_m::enter_with_frame(pending_exception taken, std::uint32_t exc_retur
   if(state == security::secure or not first_secure_word(slot, slot + 4))
   {
     if(auto const read_back = services.read(
-           slot, 4, bus_attrs{.by = initiator::cpu, .secure = state == security::secure}))
+           slot, 4, bus_attrs{.by = initiator::cpu, .secure = state == security::secure},
+           vector_grants_[state == security::secure ? 1 : 0]))
     {
       vector = static_cast<std::uint32_t>(*read_back);
     }

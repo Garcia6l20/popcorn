@@ -80,4 +80,49 @@ struct memory_alias
       .first = static_cast<address>(alias.start + (first - alias.physical)),
       .last  = static_cast<address>(alias.start + (end - alias.physical))};
 }
+
+/**
+ * @brief @p extent cut back to the side of @p area that holds @p at.
+ * @param extent Range that holds @p at.
+ * @param at Address outside @p area.
+ * @param area Range to leave out.
+ */
+[[nodiscard]] inline auto outside(memory_extent extent, address at, memory_extent area)
+    -> memory_extent
+{
+  if(area.last < at)
+  {
+    extent.first = std::max(extent.first, area.last + 1);
+  }
+  else if(area.first > at)
+  {
+    extent.last = std::min(extent.last, area.first - 1);
+  }
+  return extent;
+}
+
+/**
+ * @brief @p extent, a range of target addresses around the address @p seen reaches, as the
+ *        guest addresses of an access at @p seen: through the alias holding @p seen, else with
+ *        every alias of @p aliases left out.
+ * @param aliases Aliases of the part.
+ * @param seen Guest address of the access.
+ * @param extent Range of target addresses that holds physical_of(aliases, seen).
+ */
+[[nodiscard]] inline auto
+    seen_extent(std::span<memory_alias const> aliases, address seen, memory_extent extent)
+        -> memory_extent
+{
+  if(auto const* const alias = alias_at(aliases, seen))
+  {
+    return through(*alias, extent);
+  }
+  for(auto const& other : aliases)
+  {
+    extent = outside(
+        extent, seen,
+        {.first = other.start, .last = static_cast<address>(other.start + (other.size - 1u))});
+  }
+  return extent;
+}
 }

@@ -605,6 +605,27 @@ public:
     return pcrop_read(at);
   }
 
+  [[nodiscard]] auto
+      allowed_extent(address seen, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
+          -> memory_extent override
+  {
+    if(dap(attrs))
+    {
+      return {.first = seen, .last = static_cast<address>(seen + (size - 1u))};
+    }
+    memory_extent extent{.first = 0, .last = ~address{}};
+    if(op == arch::memory_op::write)
+    {
+      return extent;
+    }
+    auto const at = physical_of(aliases_, seen);
+    for(auto const& area : pcrop_)
+    {
+      extent = outside(extent, at, area);
+    }
+    return seen_extent(aliases_, seen, extent);
+  }
+
 private:
   [[nodiscard]] static auto dap(bus_attrs attrs) -> bool
   {
@@ -2710,6 +2731,7 @@ public:
   void save(std::vector<std::byte>& out) const override;
   void load(std::span<std::byte const> in) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
+  void on_poked(std::uint32_t offset) override;
   auto on_write(
       register_file& regs,
       std::uint32_t  offset,
@@ -5589,6 +5611,11 @@ template <typename Traits> void flash_model<Traits>::load(std::span<std::byte co
   delay_logged_.clear();
   sync_watches();
   update_pcrop();
+}
+
+template <typename Traits> void flash_model<Traits>::on_poked(std::uint32_t)
+{
+  ctx_.services.memory_policy_changed();
 }
 
 template <typename Traits> void flash_model<Traits>::on_clock_change()

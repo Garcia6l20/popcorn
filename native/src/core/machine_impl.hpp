@@ -1542,7 +1542,8 @@ struct machine::run_state
 
   /**
    * @brief A grant for an access check_memory() just allowed: the region, or the part of it the
-   *        firewall's bus_firewall::allowed_extent gives when it filters the access.
+   *        firewall's bus_firewall::allowed_extent gives when it filters the access, or the
+   *        access alone when that extent does not hold the access.
    * @param region Region of the access.
    */
   [[nodiscard]] auto grant(
