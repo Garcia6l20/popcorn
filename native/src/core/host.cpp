@@ -226,7 +226,8 @@ struct member_slot
   bool                      system_held = false;
   driver_cell               driver{};
   std::optional<wall_pacer> pacer{};
-  bool                      pace_woken = false;
+  bool                      pace_woken        = false;
+  bool                      driver_woke_early = false;
   wall_pacer::time_point    pace_wake{};
 
   void push_stamp(stamped made)
@@ -647,7 +648,8 @@ struct host_core
         }
         if(slot->state == host_state::pace_wait and (woke or slot->pace_wake <= paced_now()))
         {
-          slot->state = host_state::running;
+          slot->driver_woke_early = slot->goal and woke and paced_now() < slot->pace_wake;
+          slot->state             = host_state::running;
         }
         plan.slice = slot->state == host_state::running;
         if(slot->free_run and plan.slice)
@@ -1055,9 +1057,14 @@ struct host_core
       accept_stamps(slot);
       return next_stamp(slot);
     };
+    auto const early = std::exchange(slot.driver_woke_early, false);
     try
     {
       owner_scope const owning{this};
+      if(early)
+      {
+        driver.woke_early();
+      }
       planned = driver.plan(*slot.engine, earliest);
     }
     catch(...)
@@ -1068,8 +1075,32 @@ struct host_core
     }
     if(not planned and driver.sleep_requested())
     {
+      if(early)
+      {
+        try
+        {
+          owner_scope const owning{this};
+          at_boundary(slot);
+        }
+        catch(...)
+        {
+          owner_scope const owning{this};
+          driver.failed(*slot.engine, std::current_exception());
+          return;
+        }
+      }
+      auto const             deadline = driver.sleep_deadline();
       std::scoped_lock const lock{mutex};
-      if(not std::exchange(slot.woken, false))
+      if(std::exchange(slot.woken, false))
+      {
+        slot.driver_woke_early = deadline and wall_now() < *deadline;
+      }
+      else if(deadline)
+      {
+        slot.state     = host_state::pace_wait;
+        slot.pace_wake = *deadline;
+      }
+      else
       {
         slot.state = host_state::idle_wait;
       }

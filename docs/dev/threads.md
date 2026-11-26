@@ -13,10 +13,13 @@ never gets one. A hosted machine is in one of five states:
 - `running`: the host thread runs slices without the mutex. Callers post commands, served at the
   next block boundary: `machine::interrupt` sets the mail bit, then asks the engine to end its
   run at the next block start, never inside a block.
-- `idle_wait`: a free run idles with nothing due, and the thread sleeps until a request.
-- `pace_wait`: a paced free run waits for the wall clock. The thread sleeps until the run's wake
-  instant, a request or a watched descriptor, and a wake runs a slice at once up to the board
-  time the wall clock allows.
+- `idle_wait`: a free run idles with nothing due, or a driver goal sleeps with no deadline, and
+  the thread sleeps until a request.
+- `pace_wait`: a paced free run waits for the wall clock, or a driver goal sleeps until its
+  `member_driver::sleep_deadline()`. The thread sleeps until that wake instant, a request or a
+  watched descriptor. A wake runs a paced free run's slice at once up to the board time the wall
+  clock allows, and calls a driver's `plan()` again, after `woke_early()` when the wake came
+  before the deadline.
 - `stopping`: the host closed. The machine stays reachable and nothing runs it.
 
 The host thread takes its mutex only to change state and pop mail. It never holds it while it

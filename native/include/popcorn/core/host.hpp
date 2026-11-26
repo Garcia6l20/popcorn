@@ -100,10 +100,11 @@ using watch_id = std::uint64_t;
  * @brief State of a hosted machine. parked: no goal and no free run, or a free run whose end is
  *        held, callers touch the machine directly under the host mutex. running: the host thread
  *        runs the machine, callers post commands. idle_wait: a free run idles with nothing due,
- *        the host thread sleeps until a request. pace_wait: a paced free run waits for the wall
- *        clock, the host thread sleeps until the run's wake instant, a request or a watched
- *        descriptor. stopping: the host closed, the machine stays reachable by direct access and
- *        nothing runs it.
+ *        or a driver goal sleeps with no deadline, the host thread sleeps until a request.
+ *        pace_wait: a paced free run waits for the wall clock, or a driver goal sleeps until
+ *        member_driver::sleep_deadline(), the host thread sleeps until that wake instant, a
+ *        request or a watched descriptor. stopping: the host closed, the machine stays
+ *        reachable by direct access and nothing runs it.
  */
 enum class[[= reflex::derive{reflex::Format}]] host_state : std::uint8_t
 {
@@ -176,15 +177,40 @@ public:
   virtual void abort() noexcept = 0;
 
   /**
-   * @brief Asked when plan() returned empty: true keeps the goal and puts the member in
-   *        host_state::idle_wait, as an idle free run, until a command, a stamp, a watched
-   *        descriptor or host::wake() wakes it, then plan() is called again. False ends the goal.
+   * @brief Asked when plan() returned empty: true keeps the goal and puts the member to sleep
+   *        until a command, a stamp, a watched descriptor or host::wake() wakes it, or until
+   *        sleep_deadline() when it gives one, then plan() is called again. The sleep is
+   *        host_state::pace_wait with a deadline, host_state::idle_wait without one, and both
+   *        poll the member's watched descriptors as an idle free run does. False ends the goal.
    *        Called on the host thread with no host mutex held.
    */
   virtual auto sleep_requested() noexcept -> bool
   {
     return false;
   }
+
+  /**
+   * @brief Asked after sleep_requested() returned true: the wall instant, on the clock of
+   *        host_hooks::wall_now, at which the sleep ends by itself. Empty for a sleep that only
+   *        a wake ends. Called on the host thread with no host mutex held.
+   */
+  [[nodiscard]] virtual auto sleep_deadline() const noexcept
+      -> std::optional<std::chrono::steady_clock::time_point>
+  {
+    return std::nullopt;
+  }
+
+  /**
+   * @brief Called before the plan() that follows a sleep with a sleep_deadline() ended by a
+   *        command, a stamp, a watched descriptor or host::wake() before that deadline, also for
+   *        a wake that came while plan() ran. Not called when the deadline passed first. When
+   *        that plan() asks to sleep again, the host runs its boundary hook once before the
+   *        sleep, so input that woke the member, such as a pty byte, is taken and its descriptor
+   *        does not wake the member again. Called on the host thread as the engine owner, with no
+   *        host mutex held.
+   */
+  virtual void woke_early() noexcept
+  {}
 };
 
 /** @brief A run to a stop, carried across slices by the host as one request. */

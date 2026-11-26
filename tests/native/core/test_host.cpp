@@ -5357,3 +5357,287 @@ TEST_CASE(
     CHECK(paced->sunk == unpaced.sunk);
   }
 }
+
+namespace
+{
+class sleeping_driver final : public core::member_driver
+{
+public:
+  sleeping_driver(fake_wall& wall, bool timed) : wall_{wall}, timed_{timed}
+  {}
+
+  auto plan(core::machine&, earliest_stamp) -> std::optional<core::slice_request> override
+  {
+    planned_early.store(std::exchange(early_, false));
+    deadline_ = wall_time{std::chrono::nanoseconds{wall_.ns.load()}} + pace_s;
+    if(block_next.exchange(false))
+    {
+      entered.store(true);
+      entered.notify_all();
+      gate.wait(false);
+    }
+    plans.fetch_add(1);
+    plans.notify_all();
+    return std::nullopt;
+  }
+
+  void ran(core::machine&, core::slice_result const&) override
+  {}
+
+  void failed(core::machine&, std::exception_ptr) noexcept override
+  {
+    failures.fetch_add(1);
+  }
+
+  void abort() noexcept override
+  {
+    aborted.store(true);
+  }
+
+  auto sleep_requested() noexcept -> bool override
+  {
+    return not aborted.load();
+  }
+
+  [[nodiscard]] auto sleep_deadline() const noexcept -> std::optional<wall_time> override
+  {
+    return timed_ ? std::optional{deadline_} : std::nullopt;
+  }
+
+  void woke_early() noexcept override
+  {
+    early_ = true;
+    earlies.fetch_add(1);
+  }
+
+  void release()
+  {
+    gate.store(true);
+    gate.notify_all();
+  }
+
+  auto settled_plans(int count) const -> bool
+  {
+    return settles([this, count] { return plans.load() >= count; });
+  }
+
+  std::atomic<int>  plans{0};
+  std::atomic<int>  earlies{0};
+  std::atomic<int>  failures{0};
+  std::atomic<bool> planned_early{false};
+  std::atomic<bool> aborted{false};
+  std::atomic<bool> block_next{false};
+  std::atomic<bool> entered{false};
+  std::atomic<bool> gate{false};
+
+private:
+  fake_wall& wall_;
+  bool       timed_;
+  bool       early_ = false;
+  wall_time  deadline_{};
+};
+
+struct sleeper_rig
+{
+  fake_wall                            wall{};
+  pipe_pair                            input{};
+  std::atomic<pthread_t>               host_thread{};
+  std::atomic<int>                     pumped{0};
+  std::atomic<bool>                    throw_once{false};
+  hosted                               h{};
+  std::shared_ptr<sleeping_driver>     driver;
+  core::host_future<core::goal_result> goal{};
+
+  explicit sleeper_rig(bool timed) : driver{std::make_shared<sleeping_driver>(wall, timed)}
+  {
+    h.adopt(
+        idle_forever(), {},
+        {.thread_started = [this] { host_thread = pthread_self(); },
+         .boundary =
+             [this](core::member_id) {
+               input.take();
+               ++pumped;
+               if(throw_once.exchange(false))
+               {
+                 throw std::runtime_error{"boundary failed"};
+               }
+             },
+         .wall_now = wall.hook()});
+  }
+
+  void begin()
+  {
+    goal = h.run(core::run_goal{.driver = driver});
+    REQUIRE(driver->settled_plans(1));
+  }
+
+  auto sleeps_in(core::host_state state) const -> bool
+  {
+    return settles([this, state] { return h.on->state(0) == state; });
+  }
+
+  void end(int failures = 0)
+  {
+    driver->abort();
+    h.on->wake(0);
+    auto const got = goal.get();
+    CHECK(got.yielded);
+    CHECK(driver->failures.load() == failures);
+  }
+};
+}
+
+TEST_CASE("a driver sleeping to a deadline waits on the wall clock and plans again past it")
+{
+  sleeper_rig rig{true};
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  rig.wall.advance(pace_s + pace_s / 10);
+  rig.h.on->wake(0);
+  REQUIRE(rig.driver->settled_plans(2));
+  CHECK_FALSE(rig.driver->planned_early.load());
+  CHECK(rig.driver->earlies.load() == 0);
+  CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  rig.end();
+}
+
+TEST_CASE("a command before a driver's sleep deadline is served and plans again, woken early")
+{
+  sleeper_rig rig{true};
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  auto       served  = std::make_shared<std::atomic<bool>>(false);
+  auto const command = rig.h.post([served](core::machine&) { served->store(true); });
+  std::ignore        = command.get();
+  CHECK(served->load());
+  REQUIRE(rig.driver->settled_plans(2));
+  CHECK(rig.driver->planned_early.load());
+  CHECK(rig.driver->earlies.load() == 1);
+  CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  rig.end();
+}
+
+TEST_CASE("a wake while a deadline driver plans is early only before the deadline it asks next")
+{
+  sleeper_rig rig{true};
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  rig.driver->block_next.store(true);
+  rig.wall.advance(pace_s + pace_s / 10);
+  rig.h.on->wake(0);
+  rig.driver->entered.wait(false);
+  CHECK_FALSE(rig.driver->planned_early.load());
+  rig.h.on->wake(0);
+  rig.driver->release();
+  REQUIRE(rig.driver->settled_plans(3));
+  CHECK(rig.driver->planned_early.load());
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+
+  rig.driver->entered.store(false);
+  rig.driver->gate.store(false);
+  rig.driver->block_next.store(true);
+  rig.wall.advance(pace_s + pace_s / 10);
+  rig.h.on->wake(0);
+  rig.driver->entered.wait(false);
+  rig.wall.advance(2 * pace_s);
+  rig.h.on->wake(0);
+  rig.driver->release();
+  REQUIRE(rig.driver->settled_plans(5));
+  CHECK_FALSE(rig.driver->planned_early.load());
+  CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  rig.end();
+}
+
+TEST_CASE("a watched descriptor ends a driver's deadline sleep early with no host wake")
+{
+  sleeper_rig rig{true};
+  auto const  id = rig.h.on->watch(0, rig.input.read_end, [] { return false; });
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  rig.input.put();
+  REQUIRE(rig.driver->settled_plans(2));
+  rig.input.take();
+  CHECK(rig.driver->earlies.load() >= 1);
+  CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  rig.h.on->unwatch(id);
+  rig.end();
+}
+
+TEST_CASE("a driver sleeping with no deadline waits idle until a wake")
+{
+  sleeper_rig rig{false};
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::idle_wait));
+  rig.wall.advance(10 * pace_s);
+  std::this_thread::sleep_for(3 * pace_s);
+  CHECK(rig.driver->plans.load() == 1);
+  CHECK(rig.h.on->state(0) == core::host_state::idle_wait);
+  rig.h.on->wake(0);
+  REQUIRE(rig.driver->settled_plans(2));
+  CHECK(rig.driver->earlies.load() == 0);
+  CHECK(rig.sleeps_in(core::host_state::idle_wait));
+  rig.end();
+}
+
+TEST_CASE("an aborted driver ends its goal from a deadline sleep before the deadline")
+{
+  sleeper_rig rig{true};
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  rig.end();
+  CHECK(rig.driver->plans.load() == 2);
+  CHECK(rig.h.on->state(0) == core::host_state::parked);
+}
+
+TEST_CASE("a driver's deadline sleep ends at its instant under a steady signal source")
+{
+  sleeper_rig   rig{true};
+  signal_source signals;
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  auto const taken = signals_taken.load();
+  signals.fire(rig.host_thread.load());
+  REQUIRE(settles([taken] { return signals_taken.load() > taken + 20; }));
+  rig.wall.advance(pace_s + pace_s / 10);
+  auto const planned = rig.driver->settled_plans(2);
+  signals.stop();
+  CHECK(planned);
+  CHECK(rig.driver->earlies.load() == 0);
+  rig.end();
+}
+
+TEST_CASE("a driver woken early by a descriptor that sleeps again pumps it once and stays asleep")
+{
+  sleeper_rig rig{true};
+  auto const  id = rig.h.on->watch(0, rig.input.read_end, [] { return false; });
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  CHECK(rig.pumped.load() == 0);
+  rig.input.put();
+  REQUIRE(rig.driver->settled_plans(2));
+  REQUIRE(settles([&] { return rig.pumped.load() == 1; }));
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  auto const plans = rig.driver->plans.load();
+  std::this_thread::sleep_for(3 * pace_s);
+  CHECK(rig.driver->plans.load() == plans);
+  CHECK(rig.pumped.load() == 1);
+  CHECK(rig.driver->earlies.load() == 1);
+  rig.h.on->unwatch(id);
+  rig.end();
+}
+
+TEST_CASE("a boundary hook throwing at an early-wake pump goes to the driver, which sleeps again")
+{
+  sleeper_rig rig{true};
+  auto const  id = rig.h.on->watch(0, rig.input.read_end, [] { return false; });
+  rig.begin();
+  REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
+  rig.throw_once.store(true);
+  rig.input.put();
+  REQUIRE(settles([&] { return rig.driver->failures.load() == 1; }));
+  REQUIRE(rig.driver->settled_plans(3));
+  CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  CHECK(rig.pumped.load() == 1);
+  rig.h.on->unwatch(id);
+  rig.end(1);
+}

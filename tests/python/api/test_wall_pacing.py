@@ -107,7 +107,7 @@ def test_a_paced_free_run_that_ended_by_itself_reads_unpaced(machines: Machines)
     assert not paced(m)
 
 
-def test_paced_emulated_time_never_runs_ahead_of_wall_time(machines: Machines) -> None:
+def test_paced_emulated_time_stays_within_two_slices_of_wall_time(machines: Machines) -> None:
     m = machines()
 
     async def body() -> tuple[int, int, float]:
