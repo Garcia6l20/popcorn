@@ -334,6 +334,10 @@ auto machine_handle::run_goal(
       auto const now  = host()->member(held, core::member_id{}).virtual_clock().time();
       goal.until_time = for_ps ? later(now.ps, *for_ps) : std::max(vtime{*deadline_ps}, now);
     }
+    if(for_ps)
+    {
+      goal.after = vtime{*for_ps};
+    }
     return host()->run(held, core::member_id{}, std::move(goal));
   }();
   return host_future_handle{
@@ -612,6 +616,10 @@ auto machine_handle::run_test(
     {
       auto const now  = host()->member(held, core::member_id{}).virtual_clock().time();
       goal.until_time = for_ps ? later(now.ps, *for_ps) : std::max(vtime{*deadline_ps}, now);
+    }
+    if(for_ps)
+    {
+      goal.after = vtime{*for_ps};
     }
     return host()->run(held, core::member_id{}, std::move(goal));
   }();

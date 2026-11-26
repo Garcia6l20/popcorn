@@ -55,25 +55,37 @@ struct waiter
   std::optional<vtime>     since{};
   std::atomic<bool>        registered{false};
   std::uint64_t            since_slice{};
+  std::uint64_t            resets{};
+  bool                     counts_after = false;
   std::exception_ptr       error{};
   std::weak_ptr<host_core> owner{};
 
-  void register_at(vtime now, std::uint64_t slice)
+  void register_at(vtime now, vtime board, std::uint64_t reset_count, std::uint64_t slice)
   {
     if(since)
     {
       return;
     }
-    since       = now;
+    since       = board;
     since_slice = slice;
+    resets      = reset_count;
     if(spec.after and not spec.deadline)
     {
       auto const room = std::numeric_limits<std::uint64_t>::max() - now.ps;
       spec.deadline   = vtime{
           spec.after->ps > room ? std::numeric_limits<std::uint64_t>::max()
                                 : now.ps + spec.after->ps};
+      counts_after = true;
     }
     registered.store(true, std::memory_order_release);
+  }
+
+  void rebase(std::uint64_t reset_count)
+  {
+    if(counts_after and reset_count != resets)
+    {
+      spec.deadline = spec.after;
+    }
   }
 
   [[nodiscard]] auto live() const noexcept -> bool
@@ -148,6 +160,7 @@ struct goal_run
   std::optional<icount>     remaining;
   std::optional<icount>     left;
   icount                    executed{};
+  std::uint64_t             resets{};
   bool                      began = false;
 };
 
@@ -1109,7 +1122,15 @@ struct host_core
       driver_slice(slot, done);
       return;
     }
-    auto&         goal  = *slot.goal;
+    auto& goal = *slot.goal;
+    if(auto const resets = slot.engine->resets(); not goal.began)
+    {
+      goal.resets = resets;
+    }
+    else if(goal.goal.after and resets != goal.resets)
+    {
+      goal.goal.until_time = goal.goal.after;
+    }
     auto const&   once  = goal.goal.once;
     auto const    limit = once ? once->bounds : bounds;
     slice_request request{
@@ -1276,11 +1297,14 @@ struct host_core
     vtime                                                 registered{};
     {
       owner_scope const owning{this};
-      auto const        now = slot.engine->virtual_clock().time();
-      registered            = now;
+      auto const&       clock  = slot.engine->virtual_clock();
+      auto const        now    = clock.time();
+      auto const        board  = clock.board_time();
+      auto const        resets = slot.engine->resets();
+      registered               = now;
       for(auto const& waiting : waiters)
       {
-        waiting->register_at(now, slice);
+        waiting->register_at(now, board, resets, slice);
       }
     }
     slice_request request{
@@ -1375,10 +1399,14 @@ struct host_core
     std::erase_if(current, [](auto const& waiting) { return not waiting->live(); });
     {
       owner_scope const owning{this};
-      auto const        now = slot.engine->virtual_clock().time();
+      auto const&       clock  = slot.engine->virtual_clock();
+      auto const        now    = clock.time();
+      auto const        board  = clock.board_time();
+      auto const        resets = slot.engine->resets();
       for(auto const& waiting : current)
       {
-        waiting->register_at(now, slice + 1);
+        waiting->register_at(now, board, resets, slice + 1);
+        waiting->rebase(resets);
         waiting->checked   = true;
         auto const expired = waiting->spec.deadline
                          and machine_internals::exact_time(*slot.engine) >= *waiting->spec.deadline
@@ -1391,7 +1419,7 @@ struct host_core
             not waiting->fired
             and waiting->spec.ready
             and waiting->since_slice <= slice
-            and (now > *waiting->since or reason == stop_reason::idle))
+            and (board > *waiting->since or reason == stop_reason::idle))
         {
           try
           {

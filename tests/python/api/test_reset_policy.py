@@ -8,8 +8,10 @@ from typing import Literal, cast
 
 import popcorn
 import pytest
+from popcorn._streams import Waited
+from popcorn.units import us
 
-from .conftest import Machines
+from .conftest import Machines, run_bounded
 
 RESET = popcorn.StopReason.RESET_REQUEST
 BUDGET = popcorn.StopReason.BUDGET
@@ -95,6 +97,8 @@ def test_a_snapshot_restores_into_a_machine_of_the_other_policy(
 
 AIRCR = 0xE000_ED0C
 SYSRESETREQ = 0x05FA_0004
+SRAM = 0x2000_8000
+UNWRITTEN = 0x5A5A_A5A5
 
 
 def test_a_free_run_and_a_budgeted_run_apply_the_same_request(machines: Machines) -> None:
@@ -136,3 +140,57 @@ def test_a_machine_description_passes_the_reset_policy_to_its_machine() -> None:
         popcorn.System({"a": kept, "b": refused}, [])
     with pytest.raises(ValueError, match=r'on_reset_request is "stop" or "reset"'):
         description.machine(on_reset_request=cast(Literal["stop", "reset"], "halt"))
+
+
+class Never:
+    def ready(self, machine: popcorn.Machine) -> bool:
+        return False
+
+
+START = us(250)
+RESET_AT = us(20)
+WAITED = us(400)
+NOWHERE = 0xFFFF_FFF0
+
+
+def waited_across_a_reset(machines: Machines, event: str, running: bool) -> Waited:
+    """A wait with `for_=WAITED` from START, crossed by a firmware reset at START + RESET_AT."""
+    m = machines(on_reset_request="reset")
+
+    def request_reset() -> None:
+        m.mem.u32[AIRCR] = SYSRESETREQ
+
+    async def wait() -> Waited:
+        if event == "native":
+            never = m._handle.predicate_pc_at(NOWHERE)  # pyright: ignore[reportPrivateUsage]
+            return await m._wait_until(never, WAITED)  # pyright: ignore[reportPrivateUsage]
+        waited: popcorn.Event = Never() if event == "ready" else m.ref.mem.u32[SRAM].eq(UNWRITTEN)
+        stop = await m.wait_for(waited, for_=WAITED)
+        assert stop.reason is popcorn.StopReason.TIME
+        return Waited(stop.time, stop.resets)
+
+    async def scenario() -> Waited:
+        await m.run(for_=START)
+        sampled = m.sample(request_reset, at=m.time + RESET_AT)
+        if running:
+            async with m.running():
+                stopped = await wait()
+        else:
+            stopped = await wait()
+        await sampled
+        return stopped
+
+    before = m.resets
+    stopped = run_bounded(scenario())
+    assert stopped.resets == before + 1
+    return stopped
+
+
+@pytest.mark.parametrize("event", ["ready", "condition", "native"])
+def test_a_wait_across_a_reset_counts_for_from_the_reset_parked_and_running(
+    machines: Machines, event: str
+) -> None:
+    parked = waited_across_a_reset(machines, event, running=False)
+    running = waited_across_a_reset(machines, event, running=True)
+    assert running == parked
+    assert WAITED.ps <= parked.time.ps < (START + WAITED).ps

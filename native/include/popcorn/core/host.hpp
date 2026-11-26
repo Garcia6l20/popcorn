@@ -200,6 +200,9 @@ struct run_goal
   /** @brief slice_request::until_time of every slice. The goal stops with stop_reason::time
    * only once every event due at or before the exact instruction count of that time has run. */
   std::optional<vtime> until_time{};
+  /** @brief The span until_time counts from a reset: after every reset inside the goal,
+   * until_time becomes this time in the new base. Empty to keep until_time across resets. */
+  std::optional<vtime> after{};
   /** @brief slice_request::stop_when of every slice, called on the host thread. */
   std::move_only_function<bool()> stop_when{};
   /** @brief slice_request::until_return of every slice. */
@@ -234,6 +237,7 @@ struct run_goal
        and not budget
        and not exact
        and not until_time
+       and not after
        and not stop_when
        and not until_return
        and not once
@@ -330,8 +334,8 @@ struct condition_set
 struct waiter_spec
 {
   /** @brief Called on the host thread at the end of every slice after the boundary that
-   * registered the waiter, except an end at the registering boundary's own time without idling,
-   * holding the GIL when it wraps Python. The waiter completes with a stop_reason::user stop of
+   * registered the waiter, except an end at that boundary's board time without idling, holding
+   * the GIL when it wraps Python. The waiter completes with a stop_reason::user stop of
    * that slice end when it returns true. */
   std::move_only_function<bool()> ready{};
   /** @brief Virtual time at which the waiter completes with a stop_reason::time stop, once
@@ -343,8 +347,9 @@ struct waiter_spec
    * machine's time. */
   std::optional<vtime> deadline{};
   /** @brief Virtual time after the boundary that registers the waiter at which it completes with
-   * a stop_reason::time stop, for a caller that cannot read the running clock. Ignored when
-   * deadline is set. */
+   * a stop_reason::time stop, for a caller that cannot read the running clock. A reset restarts
+   * it: the waiter then completes this time after the latest reset. Ignored when deadline is
+   * set. */
   std::optional<vtime> after{};
   /** @brief Conditions evaluated on the host thread as the engine owner, with no GIL and no
    * lock, after every dispatched event and at slice ends, instead of @p ready. The waiter
@@ -704,8 +709,9 @@ public:
 
   /**
    * @brief When the waiter completes with a time stop: waiter_spec::deadline, or
-   *        waiter_spec::after past the boundary that registered it. Read it after future()
-   *        completed, which orders the read.
+   *        waiter_spec::after past the boundary that registered it or past the latest reset
+   *        after it, in the time base of the stop. Read it after future() completed, which
+   *        orders the read.
    * @return The deadline, empty without either, or when the free run ended before a boundary
    *         registered the waiter.
    */

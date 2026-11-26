@@ -161,6 +161,19 @@ public:
     }
     test_arch::on_event(kind, payload);
   }
+
+  void reset(address reset_vector) override
+  {
+    test_arch::reset(reset_vector);
+    if(rearms > 0)
+    {
+      --rearms;
+      std::ignore = attached_events().schedule(icount{rearm_after}, reset_event, 0);
+    }
+  }
+
+  int           rearms{};
+  std::uint64_t rearm_after{};
 };
 
 constexpr std::uint64_t ps_per_instruction = 250'000;
@@ -3265,6 +3278,200 @@ TEST_CASE("a goal's finish runs on the host thread before its future completes, 
       [] { CHECK_THROWS_AS(throw, test_failure); });
   auto held = h.on->lock();
   CHECK_FALSE(h.on->busy(held, 0));
+}
+
+TEST_CASE("a free-run waiter's predicate is asked at the first slice end after a reset")
+{
+  constexpr std::uint64_t                           registered_at = 1'000'000;
+  constexpr std::uint64_t                           reset_after   = 80'000;
+  popcorn::testing::machine_fixture<resetting_arch> f{
+      m33(), "alu",
+      core::machine_options{.on_reset_request = core::reset_request_policy::reset_and_continue}};
+  f.set("r0", 0);
+  auto* const arch = f.module;
+  hosted      h{std::move(f.target)};
+  std::ignore           = h.run({.until_time = at_instruction(registered_at)}).get();
+  auto* const    target = core::access(*h.on, 0, [&](core::machine& m) {
+    std::ignore = arch->attached_events().schedule(
+        icount{registered_at + reset_after}, resetting_arch::reset_event, 0);
+    return &m;
+  });
+  auto const     before = core::access(*h.on, 0, [](core::machine& m) { return m.resets(); });
+  constexpr auto none   = std::numeric_limits<std::uint64_t>::max();
+  std::atomic<std::uint64_t>         first_ask{none};
+  std::optional<core::waiter_handle> asked;
+  {
+    auto held = h.on->lock();
+    h.on->start(held, 0);
+    asked.emplace(h.on->wait(held, 0, {.ready = [target, before, &first_ask] {
+                               if(target->resets() == before + 1)
+                               {
+                                 auto expected = none;
+                                 first_ask.compare_exchange_strong(
+                                     expected, target->virtual_clock().time().ps);
+                               }
+                               return false;
+                             }}));
+  }
+  REQUIRE(settles([&] { return first_ask.load() != none; }));
+  asked->drop();
+  CHECK_FALSE(h.on->halt(0).has_value());
+  CHECK(first_ask.load() < at_instruction(registered_at).ps);
+}
+
+enum class wait_form : std::uint8_t
+{
+  goal,
+  after,
+  condition,
+  deadline,
+  deadline_and_after,
+};
+
+struct reset_crossing
+{
+  popcorn::stop        ended;
+  vtime                registered;
+  std::uint64_t        resets_before{};
+  std::optional<vtime> deadline;
+};
+
+constexpr std::uint64_t crossing_registered_at = 1'000'000;
+constexpr std::uint64_t crossing_reset_after   = 80'000;
+constexpr std::uint64_t crossing_rearm_after   = 30'000;
+constexpr std::uint64_t crossing_waited        = 160'000;
+constexpr std::uint64_t block_instructions     = 512;
+
+auto never_holds() -> core::condition
+{
+  return {
+      .where    = 0x2000'0100,
+      .size     = 4,
+      .bits     = 32,
+      .encoding = core::condition::kind::unsigned_int,
+      .compare  = core::condition::op::eq,
+      .value    = 0x5a5a'a5a5,
+  };
+}
+
+auto wait_across_resets(wait_form form, int resets) -> reset_crossing
+{
+  popcorn::testing::machine_fixture<resetting_arch> f{
+      m33(), "alu",
+      core::machine_options{.on_reset_request = core::reset_request_policy::reset_and_continue}};
+  f.set("r0", 0);
+  auto* const arch = f.module;
+  hosted      h{std::move(f.target)};
+  std::ignore = h.run({.until_time = at_instruction(crossing_registered_at)}).get();
+  reset_crossing crossed{};
+  core::access(*h.on, 0, [&](core::machine& m) {
+    if(resets > 0)
+    {
+      arch->rearms      = resets - 1;
+      arch->rearm_after = crossing_rearm_after;
+      std::ignore       = arch->attached_events().schedule(
+          icount{crossing_registered_at + crossing_reset_after}, resetting_arch::reset_event, 0);
+    }
+    crossed.registered    = m.virtual_clock().time();
+    crossed.resets_before = m.resets();
+  });
+  auto const waited = at_instruction(crossing_waited);
+  if(form == wait_form::goal)
+  {
+    crossed.ended = h.run({.until_time = vtime{crossed.registered.ps + waited.ps}, .after = waited})
+                        .get()
+                        .stopped;
+    return crossed;
+  }
+  core::waiter_spec spec{};
+  switch(form)
+  {
+    case wait_form::after:
+      spec.after = waited;
+      break;
+    case wait_form::condition:
+      spec.after = waited;
+      spec.when  = core::condition_set{.members = {never_holds()}};
+      break;
+    case wait_form::deadline:
+      spec.deadline = vtime{crossed.registered.ps + waited.ps};
+      break;
+    case wait_form::deadline_and_after:
+      spec.deadline = vtime{crossed.registered.ps + waited.ps};
+      spec.after    = at_instruction(crossing_rearm_after);
+      break;
+    case wait_form::goal:
+      break;
+  }
+  auto const waiting = [&] {
+    auto held = h.on->lock();
+    h.on->start(held, 0);
+    return h.on->wait(held, 0, std::move(spec));
+  }();
+  crossed.ended    = waiting.future().get();
+  crossed.deadline = waiting.deadline();
+  CHECK_FALSE(h.on->halt(0).has_value());
+  return crossed;
+}
+
+auto ends_at(reset_crossing const& crossed, vtime due) -> bool
+{
+  return crossed.ended.time >= due
+     and crossed.ended.time.ps < due.ps + block_instructions * ps_per_instruction;
+}
+
+TEST_CASE("a free-run waiter's after crossed by resets counts from the latest reset")
+{
+  auto const waited = at_instruction(crossing_waited);
+  for(auto const resets : {0, 1, 2})
+  {
+    CAPTURE(resets);
+    for(auto const form : {wait_form::after, wait_form::condition})
+    {
+      CAPTURE(static_cast<int>(form));
+      auto const crossed = wait_across_resets(form, resets);
+      auto const due     = resets == 0 ? vtime{crossed.registered.ps + waited.ps} : waited;
+      CHECK(crossed.ended.reason == stop_reason::time);
+      CHECK(crossed.ended.resets == crossed.resets_before + resets);
+      CHECK(crossed.deadline == due);
+      CHECK(ends_at(crossed, due));
+    }
+  }
+}
+
+TEST_CASE("a free-run waiter's after across resets ends where a goal of the same span ends")
+{
+  for(auto const resets : {0, 1, 2})
+  {
+    CAPTURE(resets);
+    auto const parked = wait_across_resets(wait_form::goal, resets);
+    CHECK(parked.ended.reason == stop_reason::time);
+    CHECK(parked.ended.resets == parked.resets_before + resets);
+    for(auto const form : {wait_form::after, wait_form::condition})
+    {
+      CAPTURE(static_cast<int>(form));
+      auto const running = wait_across_resets(form, resets);
+      CHECK(running.registered == parked.registered);
+      CHECK(running.ended.reason == parked.ended.reason);
+      CHECK(running.ended.resets == parked.ended.resets);
+      CHECK(running.ended.time == parked.ended.time);
+      CHECK(running.ended.instructions == parked.ended.instructions);
+    }
+  }
+}
+
+TEST_CASE("a free-run waiter's absolute deadline crossed by a reset holds in the new base")
+{
+  for(auto const form : {wait_form::deadline, wait_form::deadline_and_after})
+  {
+    CAPTURE(static_cast<int>(form));
+    auto const crossed = wait_across_resets(form, 1);
+    auto const due     = vtime{crossed.registered.ps + at_instruction(crossing_waited).ps};
+    CHECK(crossed.ended.reason == stop_reason::time);
+    CHECK(crossed.ended.resets == crossed.resets_before + 1);
+    CHECK(crossed.deadline == due);
+    CHECK(ends_at(crossed, due));
+  }
 }
 
 TEST_CASE("a waiter's after counts from the boundary that registers it")
