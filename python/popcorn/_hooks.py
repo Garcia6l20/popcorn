@@ -570,12 +570,13 @@ class Probe:
         virtual time and answers whether the first arrival's exact time is before the start
         plus `within`. The end is exclusive: a run stopped at it has not executed the
         instruction there, so an arrival exactly at the end answers False wherever the block
-        boundaries fall, even when it was counted. Parked, the start is `m.time`, and it drives
-        the run as `wait_until` does, stopping at the first event boundary or slice end after
-        the arrival or when `within` elapsed. Inside a free run, `start()` or `running()`, it
-        waits on the free run and the start is the block boundary that registers the wait, as
-        `wait_until`'s `for_`: the wake may come up to one slice after the arrival, the answer
-        does not depend on it.
+        boundaries fall, even when it was counted. A reset inside the wait, of any kind,
+        restarts `within` from the reset, parked or running, and an arrival before that reset
+        answers True. Parked, the start is `m.time`, and it drives the run as `wait_until`
+        does, stopping at the first event boundary or slice end after the arrival or when
+        `within` elapsed. Inside a free run, `start()` or `running()`, it waits on the free run
+        and the start is the block boundary that registers the wait, as `wait_until`'s `for_`:
+        the wake may come up to one slice after the arrival, the answer does not depend on it.
         Cancelling it while parked halts the run, inside a free run it drops the wait only.
 
         Returns:

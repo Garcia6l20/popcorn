@@ -2485,7 +2485,8 @@ class Machine:
                 instruction from an idle core, and by up to one translated block, under 512
                 instruction times, from a core executing code. The time is checked at block
                 entry, where the whole block is charged. A store that changes the core clock
-                rate charges the rest of its block at the new rate.
+                rate charges the rest of its block at the new rate. A reset inside the run, of
+                any kind, restarts `for_`: the run stops `for_` after the latest reset.
             stop_when: Sync predicate evaluated after each dispatched event and at
                 instruction-count slice ends, never per instruction and never at a wall-budget
                 slice end, a host stop request or a mail slice end, on the machine's thread. A
@@ -2584,8 +2585,9 @@ class Machine:
         holds there. Inside a free run, `start()` or `running()`, it runs at slice ends only,
         from the end of the slice after the one that registered the wait, as `wait_for` says:
         the time returned is up to one slice after it became true, two when it held at the
-        call. `for_` is counted from the boundary that registered the wait, and inside a free
-        run a `for_` that reaches past the end of virtual time never ends the wait. Parked, it
+        call. `for_` is counted from the boundary that registered the wait, or from the latest
+        reset after it, of any kind, parked or running, and inside a free run a `for_` that
+        reaches past the end of virtual time never ends the wait. Parked, it
         raises ConfigError. Cancelling it while parked halts the run, inside a free run it drops
         the wait only.
 
@@ -2648,6 +2650,9 @@ class Machine:
         returns a TIME stop without evaluating it there, as a parked run does, unlike a Python
         event. The returned stop's `fired` names the conditions that held at the boundary that
         ended the wait, empty for a stop that is not USER.
+
+        A reset inside the wait, of any kind, restarts `for_`, parked or running: the wait ends
+        `for_` after the latest reset.
 
         `deadline` stops waiting at that virtual time instead, a TIME stop, exclusive with
         `for_`. Already past, it returns a TIME stop at once: parked, no instruction runs.

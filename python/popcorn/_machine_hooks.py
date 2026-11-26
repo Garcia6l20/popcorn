@@ -172,7 +172,10 @@ async def probe_hit(machine: Machine, hook: _core.ProbeHook, within: VirtualDura
                 stop, "the free run, while waiting for a probe hit", error_prefix(machine)
             )
         first = hook.first_ps()
-        return first is not None and deadline is not None and first < deadline
+        first_resets = hook.first_resets()
+        if first is None or first_resets is None or deadline is None:
+            return False
+        return first_resets < stop.resets or first < deadline
     try:
         start = machine.time
     except MachineRunning as error:

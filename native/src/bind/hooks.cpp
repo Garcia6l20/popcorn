@@ -113,6 +113,11 @@ auto probe_hook::first_ps() const noexcept -> std::optional<std::uint64_t>
   return hits_->first().transform([](vtime at) { return at.ps; });
 }
 
+auto probe_hook::first_resets() const noexcept -> std::optional<std::uint64_t>
+{
+  return hits_->first_resets();
+}
+
 auto probe_hook::active() const noexcept -> bool
 {
   return hook_->active();

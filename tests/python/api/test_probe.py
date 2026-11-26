@@ -76,6 +76,43 @@ def test_a_hit_answers_the_same_parked_and_running(machines: Machines) -> None:
     assert (missing.count, missing.first_at) == (0, None)
 
 
+@pytest.mark.parametrize(
+    ("reset_at", "expected"),
+    [(VirtualTime(ms(1.6).ps), True), (VirtualTime(ms(1.2).ps), False)],
+    ids=["arrival_then_reset", "reset_then_late_arrival"],
+)
+def test_a_hit_crossed_by_a_reset_answers_the_same_parked_and_running(
+    machines: Machines, reset_at: VirtualTime, expected: bool
+) -> None:
+    def hit(running: bool) -> bool:
+        m = machines(slice_wall_budget=1.0)
+        probe = m.probe("alu_mark")
+        gate = threading.Event()
+
+        async def scenario() -> bool:
+            await m.run(for_=ms(1))
+            held = m.sample(gate.wait, at=m.time + us(1))
+            reset = m.sample(lambda: m.reset(), at=reset_at)
+            if running:
+                async with m.running():
+                    answer = asyncio.ensure_future(probe.hit(within=ms(1)))
+                    await asyncio.sleep(0)
+                    gate.set()
+                    hit = await answer
+            else:
+                gate.set()
+                hit = await probe.hit(within=ms(1))
+            await held
+            await reset
+            return hit
+
+        return run_bounded(scenario(), HANG)
+
+    assert reached(machines, "alu_mark") > VirtualTime(ms(1.2).ps)
+    assert hit(running=False) is expected
+    assert hit(running=True) is expected
+
+
 def test_a_hit_already_counted_returns_true_without_running(machines: Machines) -> None:
     m = machines()
     probe = m.probe("alu_mark")

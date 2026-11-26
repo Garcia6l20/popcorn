@@ -4,6 +4,7 @@ run goes on, and `Machine.resets` counts the resets."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Literal, cast
 
 import popcorn
@@ -169,14 +170,22 @@ def waited_across_a_reset(machines: Machines, event: str, running: bool) -> Wait
         assert stop.reason is popcorn.StopReason.TIME
         return Waited(stop.time, stop.resets)
 
+    gate = threading.Event()
+
     async def scenario() -> Waited:
         await m.run(for_=START)
+        held = m.sample(gate.wait, at=m.time + us(1))
         sampled = m.sample(request_reset, at=m.time + RESET_AT)
         if running:
             async with m.running():
-                stopped = await wait()
+                waiting = asyncio.ensure_future(wait())
+                await asyncio.sleep(0)
+                gate.set()
+                stopped = await waiting
         else:
+            gate.set()
             stopped = await wait()
+        await held
         await sampled
         return stopped
 

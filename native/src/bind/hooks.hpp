@@ -105,6 +105,11 @@ public:
       "Virtual time of the first arrival in picoseconds, None before it."}]] [[nodiscard]] auto
       first_ps() const noexcept -> std::optional<std::uint64_t>;
 
+  /** @brief Machine resets counted at the first arrival, the reset first_ps() counts from, None
+   * before it. */
+  [[= py::doc{"Machine resets counted at the first arrival, None before it."}]] [[nodiscard]] auto
+      first_resets() const noexcept -> std::optional<std::uint64_t>;
+
   /** @brief Whether the probe is still installed. */
   [[= py::doc{"Whether the probe is still installed."}]] [[nodiscard]] auto active() const noexcept
       -> bool;

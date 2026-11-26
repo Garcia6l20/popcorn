@@ -1123,11 +1123,7 @@ struct host_core
       return;
     }
     auto& goal = *slot.goal;
-    if(auto const resets = slot.engine->resets(); not goal.began)
-    {
-      goal.resets = resets;
-    }
-    else if(goal.goal.after and resets != goal.resets)
+    if(goal.goal.after and slot.engine->resets() != goal.resets)
     {
       goal.goal.until_time = goal.goal.after;
     }
@@ -1305,6 +1301,7 @@ struct host_core
       for(auto const& waiting : waiters)
       {
         waiting->register_at(now, board, resets, slice);
+        waiting->rebase(resets);
       }
     }
     slice_request request{
@@ -2166,6 +2163,7 @@ auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_futu
   auto made             = std::make_unique<detail::goal_run>();
   made->remaining       = goal.budget;
   made->left            = goal.exact;
+  made->resets          = slot.engine->resets();
   made->goal            = std::move(goal);
   auto future           = made->promise.future();
   auto driver           = made->goal.driver;

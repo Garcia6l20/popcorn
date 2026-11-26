@@ -103,17 +103,30 @@ public:
     return vtime{first_ps_.load(std::memory_order_relaxed)};
   }
 
+  /** @brief machine::resets() at the first arrival, the reset first() counts from, empty before
+   * it. */
+  [[nodiscard]] auto first_resets() const noexcept -> std::optional<std::uint64_t>
+  {
+    if(count() == 0)
+    {
+      return std::nullopt;
+    }
+    return first_resets_.load(std::memory_order_relaxed);
+  }
+
   /**
-   * @brief Counts one arrival, keeping @p at when it is the first. Called by the one thread that
-   *        runs the machine.
+   * @brief Counts one arrival, keeping @p at and @p resets when it is the first. Called by the
+   *        one thread that runs the machine.
    * @param at Virtual time of the arrival.
+   * @param resets machine::resets() at the arrival.
    */
-  void record(vtime at) noexcept
+  void record(vtime at, std::uint64_t resets) noexcept
   {
     auto const seen = count_.load(std::memory_order_relaxed);
     if(seen == 0)
     {
       first_ps_.store(at.ps, std::memory_order_relaxed);
+      first_resets_.store(resets, std::memory_order_relaxed);
     }
     count_.store(seen + 1, std::memory_order_release);
   }
@@ -121,6 +134,7 @@ public:
 private:
   std::atomic<std::uint64_t> count_{};
   std::atomic<std::uint64_t> first_ps_{};
+  std::atomic<std::uint64_t> first_resets_{};
 };
 
 /** @brief A probe added with machine::add_probe(): its owner and the arrivals it counts. */

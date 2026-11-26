@@ -318,7 +318,7 @@ auto machine::run_state::visit_site(code_site& site, address addr, bool in_block
           continue;
         }
       }
-      probe.hits->record(at);
+      probe.hits->record(at, resets);
     }
   }
   for(auto index = first; index < site.entries.size(); ++index)

@@ -151,12 +151,22 @@ public:
   using test_arch::test_arch;
 
   static constexpr std::uint32_t reset_event = 8;
+  static constexpr std::uint32_t stall_event = 9;
 
   void on_event(std::uint32_t kind, std::uint64_t payload) override
   {
     if(kind == reset_event)
     {
       attached_services().request_reset(popcorn::reset_kind::software);
+      return;
+    }
+    if(kind == stall_event)
+    {
+      stalled = true;
+      while(not released)
+      {
+        std::this_thread::sleep_for(100us);
+      }
       return;
     }
     test_arch::on_event(kind, payload);
@@ -172,8 +182,10 @@ public:
     }
   }
 
-  int           rearms{};
-  std::uint64_t rearm_after{};
+  int               rearms{};
+  std::uint64_t     rearm_after{};
+  std::atomic<bool> stalled{false};
+  std::atomic<bool> released{false};
 };
 
 constexpr std::uint64_t ps_per_instruction = 250'000;
@@ -3284,6 +3296,7 @@ TEST_CASE("a free-run waiter's predicate is asked at the first slice end after a
 {
   constexpr std::uint64_t                           registered_at = 1'000'000;
   constexpr std::uint64_t                           reset_after   = 80'000;
+  constexpr std::uint64_t                           waited        = 160'000;
   popcorn::testing::machine_fixture<resetting_arch> f{
       m33(), "alu",
       core::machine_options{.on_reset_request = core::reset_request_policy::reset_and_continue}};
@@ -3300,6 +3313,7 @@ TEST_CASE("a free-run waiter's predicate is asked at the first slice end after a
   constexpr auto none   = std::numeric_limits<std::uint64_t>::max();
   std::atomic<std::uint64_t>         first_ask{none};
   std::optional<core::waiter_handle> asked;
+  std::optional<core::waiter_handle> fired;
   {
     auto held = h.on->lock();
     h.on->start(held, 0);
@@ -3312,11 +3326,19 @@ TEST_CASE("a free-run waiter's predicate is asked at the first slice end after a
                                }
                                return false;
                              }}));
+    fired.emplace(h.on->wait(
+        held, 0,
+        {.ready = [target, before] { return target->resets() == before + 1; },
+         .after = at_instruction(waited)}));
   }
   REQUIRE(settles([&] { return first_ask.load() != none; }));
+  auto const ended = fired->future().get();
   asked->drop();
   CHECK_FALSE(h.on->halt(0).has_value());
   CHECK(first_ask.load() < at_instruction(registered_at).ps);
+  CHECK(ended.reason == stop_reason::user);
+  CHECK(ended.resets == before + 1);
+  CHECK(fired->deadline() == at_instruction(waited));
 }
 
 enum class wait_form : std::uint8_t
@@ -3458,6 +3480,82 @@ TEST_CASE("a free-run waiter's after across resets ends where a goal of the same
       CHECK(running.ended.instructions == parked.ended.instructions);
     }
   }
+}
+
+auto reset_by_mail(bool running) -> popcorn::stop
+{
+  popcorn::testing::machine_fixture<resetting_arch> f{m33(), "alu", core::machine_options{}};
+  f.set("r0", 0);
+  auto* const arch = f.module;
+  hosted      h{std::move(f.target), huge_slices};
+  std::ignore = h.run({.until_time = at_instruction(crossing_registered_at)}).get();
+  auto const                         start  = h.now();
+  auto const                         waited = at_instruction(crossing_waited);
+  auto const                         before = core::access(*h.on, 0, [&](core::machine& m) {
+    std::ignore = arch->attached_events().schedule(
+        icount{crossing_registered_at + crossing_reset_after}, resetting_arch::stall_event, 0);
+    return m.resets();
+  });
+  std::optional<core::waiter_handle> waiting;
+  std::optional<core::host_future<core::goal_result>> goal;
+  {
+    auto held = h.on->lock();
+    if(running)
+    {
+      h.on->start(held, 0);
+      waiting.emplace(h.on->wait(held, 0, {.after = waited}));
+    }
+    else
+    {
+      goal.emplace(
+          h.on->run(held, 0, {.until_time = vtime{start.ps + waited.ps}, .after = waited}));
+    }
+  }
+  REQUIRE(settles([&] { return arch->stalled.load(); }));
+  auto const reset = h.post([](core::machine& m) { m.reset(); });
+  arch->released   = true;
+  std::ignore      = reset.get();
+  auto const ended = running ? waiting->future().get() : goal->get().stopped;
+  if(running)
+  {
+    CHECK_FALSE(h.on->halt(0).has_value());
+  }
+  CHECK(ended.resets == before + 1);
+  return ended;
+}
+
+TEST_CASE("a free-run waiter's after restarts at a reset a posted body makes between slices")
+{
+  auto const waited  = at_instruction(crossing_waited);
+  auto const parked  = reset_by_mail(false);
+  auto const running = reset_by_mail(true);
+  CHECK(parked.reason == stop_reason::time);
+  CHECK(running.reason == stop_reason::time);
+  CHECK(parked.time >= waited);
+  CHECK(parked.time.ps < waited.ps + block_instructions * ps_per_instruction);
+  CHECK(running.time == parked.time);
+  CHECK(running.instructions == parked.instructions);
+}
+
+TEST_CASE("a goal's after restarts at a reset served before its first slice")
+{
+  hosted h{alu(0), huge_slices};
+  std::ignore        = h.run({.until_time = at_instruction(crossing_registered_at)}).get();
+  auto const start   = h.now();
+  auto const waited  = at_instruction(crossing_waited);
+  auto const before  = core::access(*h.on, 0, [](core::machine& m) { return m.resets(); });
+  auto [goal, reset] = [&] {
+    auto held = h.on->lock();
+    auto ran  = h.on->run(held, 0, {.until_time = vtime{start.ps + waited.ps}, .after = waited});
+    auto made = h.on->post(held, 0, [](core::machine& m) { m.reset(); });
+    return std::pair{std::move(ran), std::move(made)};
+  }();
+  std::ignore      = reset.get();
+  auto const ended = goal.get().stopped;
+  CHECK(ended.reason == stop_reason::time);
+  CHECK(ended.resets == before + 1);
+  CHECK(ended.time >= waited);
+  CHECK(ended.time.ps < waited.ps + block_instructions * ps_per_instruction);
 }
 
 TEST_CASE("a free-run waiter's absolute deadline crossed by a reset holds in the new base")

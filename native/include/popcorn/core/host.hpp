@@ -200,8 +200,9 @@ struct run_goal
   /** @brief slice_request::until_time of every slice. The goal stops with stop_reason::time
    * only once every event due at or before the exact instruction count of that time has run. */
   std::optional<vtime> until_time{};
-  /** @brief The span until_time counts from a reset: after every reset inside the goal,
-   * until_time becomes this time in the new base. Empty to keep until_time across resets. */
+  /** @brief The span until_time counts from a reset: after every reset since host::run took
+   * the goal, until_time becomes this time in the new base. Empty to keep until_time across
+   * resets. */
   std::optional<vtime> after{};
   /** @brief slice_request::stop_when of every slice, called on the host thread. */
   std::move_only_function<bool()> stop_when{};
@@ -710,8 +711,8 @@ public:
   /**
    * @brief When the waiter completes with a time stop: waiter_spec::deadline, or
    *        waiter_spec::after past the boundary that registered it or past the latest reset
-   *        after it, in the time base of the stop. Read it after future() completed, which
-   *        orders the read.
+   *        after it, in the time base of the stop. Read it after future() completed with a
+   *        stop, which orders the read.
    * @return The deadline, empty without either, or when the free run ended before a boundary
    *         registered the waiter.
    */

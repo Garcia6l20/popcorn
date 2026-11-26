@@ -35,7 +35,8 @@ hit, as a debugger's continue does. Here the second call finds no new press and 
 due sleeps to the deadline, so a sleeping firmware reaches it at once, on the first instruction
 edge at or after it: up to one core period late, 250 ns at the 4 MHz MSI reset clock. A core
 executing code stops on the first block boundary at or after the deadline, so `time` can pass
-it by less than one translated block.
+it by less than one translated block. A reset inside the run, of any kind, restarts `for_`: the
+run ends `for_` after the latest reset. The same holds for the `for_` of every wait.
 
 ## Step
 
