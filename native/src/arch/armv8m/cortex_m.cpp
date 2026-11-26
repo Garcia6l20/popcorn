@@ -34,9 +34,10 @@
  * of VSTR, VSTM or VPUSH, whose last bytes are Secure or Non-secure callable takes the SecureFault
  * with SFAR at its first such byte and writes none of its bytes. The ARMv8-M pseudocode, DDI0553B
  * E2.1.302 MemU_with_priv, writes the bytes of an unaligned store below the boundary first, and
- * silicon is inferred to do the same. Its VSTR, C2.4.483, stores a D register as two words, the
- * lower address first. A load takes the same fault and leaves its register unchanged, as on
- * silicon.
+ * silicon is inferred to do the same. Its VSTR, C2.4.483, and VSTM, C2.4.482, store a D register
+ * as two words, the lower address first, and VSTM stores its lower registers first. popcorn writes
+ * neither word of the crossing D register. A load takes the same fault and leaves its register
+ * unchanged, as on silicon.
  *
  * @group all deviation "Stop time of a time bound"
  * A run bounded in virtual time stops at the first instruction whose time is at or past the
