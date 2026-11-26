@@ -451,10 +451,14 @@ public:
 
   /**
    * @brief Opens a free run on the host thread, until halt().
+   * @param realtime Pace the run on the host's monotonic clock in slices of the default
+   *        core::pacing, so emulated time never runs ahead of wall time.
    * @throws machine_busy while a goal or a free run is active.
    * @throws machine_running from a callback or a parked section.
    */
-  [[= py::doc{"Start a free run on the machine thread, until halt()."}]] void start();
+  [[= py::doc{"Start a free run on the machine thread, until halt(). realtime paces it on the "
+              "host's monotonic clock: emulated time never runs ahead of wall time."}]] void
+      start(bool realtime);
 
   /**
    * @brief Starts a guest call as one goal: under the host mutex, @p prepare, then begin_call,
@@ -742,6 +746,11 @@ public:
   /** @brief Whether start() was called and halt() not yet. */
   [[= py::doc{"Whether start() was called and halt() not yet."}]] [[nodiscard]] auto
       session_open() const -> bool;
+
+  /** @brief Whether the free run start() opened is paced and runs: false parked, after halt()
+   * and once the run ended by itself. */
+  [[= py::doc{"Whether the free run start() opened is paced and runs."}]] [[nodiscard]] auto
+      paced() const -> bool;
 
   /**
    * @brief Runs @p body as one command on the machine: at once on this thread while parked, at

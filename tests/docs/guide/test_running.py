@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 import popcorn
@@ -67,6 +68,15 @@ async def test_a_budget_counts_instructions_not_sleep(button: popcorn.Machine) -
     assert button.executed - executed == 1_000
     assert stop.time - before > ms(10)
     # --8<-- [end:budget]
+
+
+async def test_run_on_wall_time(button: popcorn.Machine) -> None:
+    # --8<-- [start:realtime]
+    async with button.running(realtime=True):
+        started = time.monotonic()
+        await button.elapse(ms(50))
+        assert time.monotonic() - started >= 0.04
+    # --8<-- [end:realtime]
 
 
 async def test_the_stop_says_where(button: popcorn.Machine) -> None:

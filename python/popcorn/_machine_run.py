@@ -175,13 +175,18 @@ async def elapse(machine: Machine, duration: VirtualDuration) -> VirtualTime:
     return stop.time
 
 
-def start(machine: Machine) -> None:
+def start(machine: Machine, realtime: bool = False) -> None:
     machine._refuse_on_host()
     if machine._linked() is not None:
+        if realtime:
+            raise MachineBusy(
+                f"{machine._name} is a member of a linked system: pace the system with"
+                " system.running(realtime=True)"
+            )
         raise MachineBusy(
             f"{machine._name} is a member of a linked system: use the member's running()"
         )
-    machine._handle.start()
+    machine._handle.start(realtime)
     machine._last_stop = None
     machine._surfaced = None
 

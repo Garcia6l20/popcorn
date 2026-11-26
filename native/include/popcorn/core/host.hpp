@@ -819,6 +819,11 @@ public:
   [[nodiscard]] auto session_open(held_lock const& held, member_id who) const
       -> bool pre(held.holds(*this)) pre(who < members());
 
+  /** @brief Whether the free run start() opened is paced and runs: false once it ended by itself,
+   * was halted or closed, and for a member that runs a goal or is parked. */
+  [[nodiscard]] auto paced(held_lock const& held, member_id who) const
+      -> bool pre(held.holds(*this)) pre(who < members());
+
   /** @brief Member @p who, parked, for direct access under @p held.
    * @throws machine_closed once the host was abandoned: its thread frees the members. */
   [[nodiscard]] auto member(held_lock const& held, member_id who) -> machine& pre(held.holds(*this))

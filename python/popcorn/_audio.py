@@ -214,9 +214,9 @@ class AudioStream:
         Frames kept from before that reset are taken whatever their time. So with `deadline`
         or neither, the frames depend only on what the block sent, the same parked and running.
         Inside a free run `for_` counts from the boundary where the wait registered, which wall
-        time sets. A reset inside the wait restarts `for_`, parked or running: the wait ends
-        `for_` after the latest reset. A frame's `at` is its start, one frame time before its
-        end.
+        time sets. On a lone machine a reset inside the wait restarts `for_`, parked or
+        running: the wait ends `for_` after the latest reset. A frame's `at` is its start, one
+        frame time before its end.
 
         Returns:
             Up to `n` frames, fewer when `for_` elapsed, `deadline` passed or the core went

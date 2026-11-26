@@ -173,8 +173,9 @@ class HidStream:
         in one native step: later reports stay queued for the next read, even those a free run
         queued before this read resumed. So with `deadline` or neither, the reports depend only
         on what the device sent, the same parked and running. Inside a free run `for_` counts
-        from the boundary where the wait registered, which wall time sets. A reset inside the
-        wait restarts `for_`, parked or running: the wait ends `for_` after the latest reset.
+        from the boundary where the wait registered, which wall time sets. On a lone machine a
+        reset inside the wait restarts `for_`, parked or running: the wait ends `for_` after
+        the latest reset.
         The host runs every
         transaction of a frame at the frame's start, so a report taken can carry an `at` up to
         about 1 ms past that time.

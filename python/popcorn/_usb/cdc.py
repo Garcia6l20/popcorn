@@ -223,9 +223,9 @@ class CdcStream:
         stopped, in one native step: later packets stay queued for the next read, even those a
         free run received before this read resumed. So with `deadline` or neither, the bytes
         depend only on what the device sent, the same parked and running. Inside a free run
-        `for_` counts from the boundary where the wait registered, which wall time sets. A
-        reset inside the wait restarts `for_`, parked or running: the wait ends `for_` after the
-        latest reset.
+        `for_` counts from the boundary where the wait registered, which wall time sets. On a
+        lone machine a reset inside the wait restarts `for_`, parked or running: the wait ends
+        `for_` after the latest reset.
 
         Returns:
             Up to `n` bytes, fewer when `for_` elapsed, `deadline` passed or the core went

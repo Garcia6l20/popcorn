@@ -2485,8 +2485,10 @@ class Machine:
                 instruction from an idle core, and by up to one translated block, under 512
                 instruction times, from a core executing code. The time is checked at block
                 entry, where the whole block is charged. A store that changes the core clock
-                rate charges the rest of its block at the new rate. A reset inside the run, of
-                any kind, restarts `for_`: the run stops `for_` after the latest reset.
+                rate charges the rest of its block at the new rate. On a lone machine a reset
+                inside the run, of any kind, restarts `for_`: the run stops `for_` after the
+                latest reset. A member of a linked system counts `for_` in system time, and a
+                member reset does not restart it.
             stop_when: Sync predicate evaluated after each dispatched event and at
                 instruction-count slice ends, never per instruction and never at a wall-budget
                 slice end, a host stop request or a mail slice end, on the machine's thread. A
@@ -2585,11 +2587,11 @@ class Machine:
         holds there. Inside a free run, `start()` or `running()`, it runs at slice ends only,
         from the end of the slice after the one that registered the wait, as `wait_for` says:
         the time returned is up to one slice after it became true, two when it held at the
-        call. `for_` is counted from the boundary that registered the wait, or from the latest
-        reset after it, of any kind, parked or running, and inside a free run a `for_` that
-        reaches past the end of virtual time never ends the wait. Parked, it
-        raises ConfigError. Cancelling it while parked halts the run, inside a free run it drops
-        the wait only.
+        call. `for_` is counted from the boundary that registered the wait, or on a lone machine
+        from the latest reset after it, of any kind, parked or running, and inside a free run a
+        `for_` that reaches past the end of virtual time never ends the wait. Parked, it raises
+        ConfigError. Cancelling it while parked halts the run, inside a free run it drops the
+        wait only.
 
         `deadline` stops waiting at that virtual time instead, exclusive with `for_`. Already
         past, it returns at once: parked after one check of `predicate`, inside a free run with
@@ -2651,13 +2653,17 @@ class Machine:
         event. The returned stop's `fired` names the conditions that held at the boundary that
         ended the wait, empty for a stop that is not USER.
 
-        A reset inside the wait, of any kind, restarts `for_`, parked or running: the wait ends
-        `for_` after the latest reset.
+        On a lone machine a reset inside the wait, of any kind, restarts `for_`, parked or
+        running: the wait ends `for_` after the latest reset. A member of a linked system counts
+        `for_` in system time, and a member reset does not restart it.
 
         `deadline` stops waiting at that virtual time instead, a TIME stop, exclusive with
         `for_`. Already past, it returns a TIME stop at once: parked, no instruction runs.
         Inside a free run, a `for_` that reaches past the end of virtual time never ends the wait,
         only the event or a stop does. Parked, it raises ConfigError.
+        Inside a free run paced with `realtime`, a wait that ends on `for_` takes at least `for_`
+        of wall time, and one that ends on `deadline` at least the virtual time left to it at the
+        call, each minus one 10 ms slice.
 
         Raises:
             TypeError: Both `for_` and `deadline` given, or `deadline` is no `VirtualTime`.
@@ -2682,6 +2688,8 @@ class Machine:
         the wait only. Inside a free run, the stop that ended it is held: leaving `running()` or
         calling `halt()` raises it again, as after `wait_for`, also when the body caught the
         error `elapse` raised.
+        Inside a free run paced with `realtime`, it takes at least `duration` of wall time, minus
+        one 10 ms slice.
 
         Returns:
             The virtual time of the TIME stop that ended the wait.
@@ -2716,15 +2724,16 @@ class Machine:
             [], [], None, lambda raw: VirtualTime(cast(tuple[int, Any], raw)[0])
         )
 
-    def start(self) -> None:
+    def start(self, *, realtime: bool = False) -> None:
         """Run the machine on its own thread until `halt()`, a free run.
 
-        An IDLE stop sleeps until a request or a timer wakes the core. Any other stop, or an
-        exception a handler raises, ends the free run and is held: every pending and later
-        `wait_for` and stream read returns that stop or raises that exception, and `halt()`
-        raises it. The machine stays busy until `halt()`. An end no wait, `halt()` or park
-        received is reported to `sys.unraisablehook` when the machine is collected, but dropped
-        silently at interpreter exit, which closes machines without their collection.
+        Unpaced, an IDLE stop sleeps until a request or a timer wakes the core. Paced with
+        `realtime`, the core's clock follows the wall clock while nothing is due. Any stop other
+        than IDLE, or an exception a handler raises, ends the free run and is held: every
+        pending and later `wait_for` and stream read returns that stop or raises that exception,
+        and `halt()` raises it. The machine stays busy until `halt()`. An end no wait, `halt()`
+        or park received is reported to `sys.unraisablehook` when the machine is collected, but
+        dropped silently at interpreter exit, which closes machines without their collection.
 
         A free run advances while the caller blocks: a sync call, a thread join, or a C call that
         releases the GIL. Set up a peer whose connection blocks wall time, a probe or a
@@ -2740,11 +2749,22 @@ class Machine:
 
         After a RESET_REQUEST stop it first applies the reset that stop reported, as `run` does.
 
+        Args:
+            realtime: Pace the free run on wall time: emulated time never runs ahead of the
+                host's monotonic clock. The machine runs in slices of 10 ms of virtual time and
+                sleeps until the wall clock reaches each slice's end, so emulated time lags wall
+                time by up to one slice. Slower than wall time it runs flat out, and time lost
+                beyond one slice is not made up. A pty byte, a command or a wait wakes it at
+                once: input reaches the firmware without waiting for the next slice. With
+                nothing due the core's clock follows the wall clock instead of stopping IDLE.
+                Stamped input gives the same virtual results as unpaced.
+
         Raises:
-            MachineBusy: A run, step, call, wait or free run is active.
+            MachineBusy: A run, step, call, wait or free run is active, or the machine is a member
+                of a linked system.
             RuntimeError: Called from a handler, which runs on a machine's thread.
         """
-        return _machine_run.start(self)
+        return _machine_run.start(self, realtime)
 
     def halt(self) -> None:
         """Stop the free run `start()` started, at its next block boundary, and return once the
@@ -2794,7 +2814,7 @@ class Machine:
         self._handle.flush_logs()
 
     @contextlib.asynccontextmanager
-    async def running(self) -> AsyncGenerator[None]:
+    async def running(self, *, realtime: bool = False) -> AsyncGenerator[None]:
         """Run the machine on its own thread while the body awaits other things: `start()` on
         entry, `halt()` on exit.
 
@@ -2803,7 +2823,9 @@ class Machine:
         a peer whose connection blocks wall time, a probe or a handshake on a pty, while the
         machine is parked, before `start()` or `running()`. Sync reads, writes and
         stimuli raise MachineRunning: `m.read` and `m.write` access the machine, `wait_for` and
-        stream reads wait on the free run. An IDLE stop sleeps until a request wakes the core.
+        stream reads wait on the free run. Unpaced, an IDLE stop sleeps until a request wakes
+        the core. Paced with `realtime`, the core's clock follows the wall clock while nothing is
+        due.
 
         Any other stop, or an exception a handler raises, an intercept, return hook, watch,
         Python model or bus device, ends the free run at an instruction boundary. Every pending
@@ -2813,13 +2835,29 @@ class Machine:
         itself raises, a cancellation included, the body's exception wins: it propagates with a
         note naming the stop or the handler's exception.
 
+        Args:
+            realtime: Pace the free run on wall time: emulated time never runs ahead of the
+                host's monotonic clock. The machine runs in slices of 10 ms of virtual time and
+                sleeps until the wall clock reaches each slice's end, so emulated time lags wall
+                time by up to one slice. Slower than wall time it runs flat out, and time lost
+                beyond one slice is not made up. A pty byte, a command or a wait wakes it at
+                once: input reaches the firmware without waiting for the next slice. With
+                nothing due the core's clock follows the wall clock instead of stopping IDLE.
+                Stamped input gives the same virtual results as unpaced.
+
         Raises:
             MachineBusy: A run, step, call, wait or free run is active.
+            ValueError: `realtime` on a member of a linked system, before anything runs.
             EmulationError: The free run stopped for a reason other than IDLE.
             BaseException: The exception a handler of the free run raised.
         """
         system = self._linked()
         if system is not None:
+            if realtime:
+                raise ValueError(
+                    f"{self._name} is a member of a linked system: pace the system with"
+                    " system.running(realtime=True)"
+                )
             await system._open_goal(self)  # pyright: ignore[reportPrivateUsage]
             ending = system._close_open  # pyright: ignore[reportPrivateUsage]
             try:
@@ -2837,7 +2875,7 @@ class Machine:
             if stopped is not None:
                 raise stop_error(stopped, "the member's run", error_prefix(self))
             return
-        self.start()
+        self.start(realtime=realtime)
         try:
             yield
         except BaseException as error:

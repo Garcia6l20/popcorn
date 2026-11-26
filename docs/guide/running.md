@@ -35,8 +35,10 @@ hit, as a debugger's continue does. Here the second call finds no new press and 
 due sleeps to the deadline, so a sleeping firmware reaches it at once, on the first instruction
 edge at or after it: up to one core period late, 250 ns at the 4 MHz MSI reset clock. A core
 executing code stops on the first block boundary at or after the deadline, so `time` can pass
-it by less than one translated block. A reset inside the run, of any kind, restarts `for_`: the
-run ends `for_` after the latest reset. The same holds for the `for_` of every wait.
+it by less than one translated block. On a lone machine a reset inside the run, of any kind,
+restarts `for_`: the run ends `for_` after the latest reset. The same holds for the `for_` of
+every wait. A member of a linked system counts `for_` in system time, and a member reset does
+not restart it.
 
 ## Step
 
@@ -70,6 +72,32 @@ a flag, always executes.
 
 Without `budget=`, a run uses the machine's `default_budget`, None for no limit. The pytest
 plugin sets it per test, see [Testing with pytest](testing.md).
+
+## Run on wall time
+
+A free run, `start()` or `running()`, runs emulated time as fast as the core emulates. A host
+tool on a pty paces on wall time while the firmware paces on emulated time, so a tool that polls
+once per wall second can miss a firmware timeout of three emulated seconds. `realtime=True`
+paces the free run on wall time:
+
+```python
+--8<-- "guide/test_running.py:realtime"
+```
+
+`time.monotonic()` reads the clock the pacing follows, CLOCK_MONOTONIC, the clock of `asyncio`
+timeouts. The rules:
+
+- Only the free run is paced. `run`, `step`, `call` and a `wait_for` on a parked machine run
+  flat out.
+- The machine runs in slices of 10 ms of virtual time and sleeps until the wall clock reaches
+  each slice's end. Emulated time lags wall time by up to one slice and never runs ahead of it.
+- Slower than wall time, the machine runs flat out. Time lost beyond one slice is not made up.
+- A pty byte, a command or a wait wakes the machine at once, so input reaches the firmware
+  without waiting for the next slice.
+- With nothing due, the core's clock follows the wall clock instead of stopping IDLE.
+- Stamped input gives the same virtual results as an unpaced run.
+- A firmware reset under `on_reset_request="reset"` ends the running slice, and the pacing goes
+  on across it.
 
 ## Read a stop
 

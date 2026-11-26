@@ -108,7 +108,7 @@ def test_a_hit_crossed_by_a_reset_answers_the_same_parked_and_running(
 
         return run_bounded(scenario(), HANG)
 
-    assert reached(machines, "alu_mark") > VirtualTime(ms(1.2).ps)
+    assert VirtualTime(ms(1.2).ps) < reached(machines, "alu_mark") < VirtualTime(ms(1.6).ps)
     assert hit(running=False) is expected
     assert hit(running=True) is expected
 

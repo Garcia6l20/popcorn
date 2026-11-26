@@ -1974,6 +1974,12 @@ auto host::session_open(held_lock const&, member_id who) const -> bool
   return core_->members[who]->session;
 }
 
+auto host::paced(held_lock const&, member_id who) const -> bool
+{
+  auto const& slot = *core_->members[who];
+  return slot.free_run and slot.pacer.has_value();
+}
+
 auto host::member(held_lock const&, member_id who) -> machine&
 {
   if(core_->abandoned)

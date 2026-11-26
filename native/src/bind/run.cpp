@@ -448,11 +448,11 @@ auto machine_handle::failing_finish_goal(std::uint64_t budget) -> host_future_ha
       slot_};
 }
 
-void machine_handle::start()
+void machine_handle::start(bool realtime)
 {
   auto const held = lock_for_request();
   apply_reset_request(held);
-  host()->start(held, core::member_id{});
+  host()->start(held, core::member_id{}, realtime ? std::optional{core::pacing{}} : std::nullopt);
   delivered_->reset();
 }
 
@@ -787,6 +787,20 @@ auto machine_handle::session_open() const -> bool
   }
   auto const held = lock_releasing();
   return host()->session_open(held, core::member_id{});
+}
+
+auto machine_handle::paced() const -> bool
+{
+  if(host()->abandoned())
+  {
+    return false;
+  }
+  if(host()->owns_engine() and core::detail::host_locks_held > 0)
+  {
+    return false;
+  }
+  auto const held = lock_releasing();
+  return host()->paced(held, core::member_id{});
 }
 
 void machine_handle::require_boundary_caller() const
