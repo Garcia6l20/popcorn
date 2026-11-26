@@ -86,6 +86,7 @@ constexpr std::uint32_t cfsr_ibuserr   = 1u << 8;
 constexpr std::uint32_t hfsr_forced    = 1u << 30;
 constexpr std::uint16_t bkpt           = 0xbe01;
 constexpr std::uint16_t ldr_r2_r0      = 0x6802;
+constexpr std::uint16_t str_r1_r0      = 0x6001;
 
 auto pnb(std::uint32_t page) -> std::uint32_t
 {
@@ -1092,6 +1093,84 @@ TEST_CASE(
   CHECK(block(false) == 0);
   r.write("PRIV1BBR1", 0, nonsecure_priv);
   CHECK(block(false) == 0x6666'6666);
+}
+
+auto store_from(rig const& r, address at, std::uint32_t value, bool unprivileged) -> void
+{
+  r.set("control", unprivileged ? 1 : 0);
+  r.set("r0", at);
+  r.set("r1", value);
+  REQUIRE(r.run_code({str_r1_r0, bkpt}, icount{2}).reason == popcorn::stop_reason::user);
+  r.set("control", 0);
+}
+
+auto dma_write(rig const& r, std::string_view reg, std::uint32_t value) -> void
+{
+  REQUIRE(r.bus->services().write(address_of("GPDMA1", reg), 4, value, nonsecure_priv).has_value());
+}
+
+TEST_CASE(
+    "RM0456 17.4.15, 17.8.2 and 17.8.4: with TZEN = 0 unprivileged code neither sets "
+    "GPDMA_PRIVCFGR nor reads or rewrites the C0DAR of a privileged channel, so a GPDMA copy "
+    "into a PRIV1BBR1 page stays refused, and MISR hides the privileged channel")
+{
+  rig const r{false};
+  popcorn::testing::enable_clocks(
+      *r.target, {
+                     {"AHB1ENR", "GPDMA1EN"}
+  });
+  constexpr address                page6  = flash_ns + 6 * page_bytes;
+  constexpr address                target = page6 + 0x40;
+  constexpr address                source = 0x2000'1000;
+  constexpr address                own    = 0x2000'1100;
+  std::vector<std::uint32_t> const data{0x1111'1111, 0x2222'2222, 0x3333'3333, 0x4444'4444};
+  for(auto const [index, value] : std::views::enumerate(data))
+  {
+    REQUIRE(r.target->mem().write(source + 4 * static_cast<address>(index), 4, value));
+  }
+  auto const enable = bit("GPDMA1", "GPDMA_C0CR", "EN");
+  auto const arm    = [&r](address from, address to) {
+    dma_write(
+        r, "GPDMA_C0TR1",
+        2u * bit("GPDMA1", "GPDMA_C0TR1", "SDW_LOG2")
+            | 2u * bit("GPDMA1", "GPDMA_C0TR1", "DDW_LOG2")
+            | bit("GPDMA1", "GPDMA_C0TR1", "SINC")
+            | bit("GPDMA1", "GPDMA_C0TR1", "DINC"));
+    dma_write(r, "GPDMA_C0TR2", bit("GPDMA1", "GPDMA_C0TR2", "SWREQ"));
+    dma_write(r, "GPDMA_C0BR1", 16);
+    dma_write(r, "GPDMA_C0SAR", static_cast<std::uint32_t>(from));
+    dma_write(r, "GPDMA_C0DAR", static_cast<std::uint32_t>(to));
+  };
+  r.write("PRIV1BBR1", 1u << 6, nonsecure_priv);
+  r.unlock(false);
+  r.write("NSCR", pg, nonsecure_priv);
+  SUBCASE("an unprivileged PRIVCFGR store")
+  {
+    store_from(r, address_of("GPDMA1", "GPDMA_PRIVCFGR"), 1, true);
+    CHECK(r.peek("GPDMA1", "GPDMA_PRIVCFGR") == 0);
+    arm(source, target);
+    dma_write(r, "GPDMA_C0CR", enable);
+    r.settle();
+    CHECK((r.peek("NSSR") & wrperr) != 0);
+    CHECK(r.word(target) == 0xffff'ffff);
+  }
+  SUBCASE("an unprivileged C0DAR store to a privileged channel")
+  {
+    dma_write(r, "GPDMA_PRIVCFGR", 1);
+    arm(source, own);
+    store_from(r, address_of("GPDMA1", "GPDMA_C0DAR"), static_cast<std::uint32_t>(target), true);
+    CHECK(load_from(r, address_of("GPDMA1", "GPDMA_C0DAR"), false, true) == 0);
+    CHECK(r.peek("GPDMA1", "GPDMA_C0DAR") == own);
+    dma_write(r, "GPDMA_C0CR", enable | bit("GPDMA1", "GPDMA_C0CR", "TCIE"));
+    r.settle();
+    CHECK((r.peek("NSSR") & wrperr) == 0);
+    CHECK(r.word(target) == 0xffff'ffff);
+    CHECK(
+        std::vector<std::uint32_t>{r.word(own), r.word(own + 4), r.word(own + 8), r.word(own + 12)}
+        == data);
+    CHECK(load_from(r, address_of("GPDMA1", "GPDMA_MISR"), false, true) == 0);
+    CHECK(load_from(r, address_of("GPDMA1", "GPDMA_MISR"), false, false) == 1);
+  }
 }
 
 TEST_CASE(

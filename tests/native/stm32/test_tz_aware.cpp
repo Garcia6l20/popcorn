@@ -1331,6 +1331,67 @@ TEST_CASE(
   CHECK(r.read("GPDMA1", "SECCFGR", nonsecure_priv) == 0x1);
 }
 
+namespace
+{
+void privilege_without_trustzone(rig const& r, std::string_view dma)
+{
+  r.write(dma, "PRIVCFGR", 0x3, nonsecure_unpriv);
+  CHECK(r.peek(dma, "PRIVCFGR") == 0);
+  r.write(dma, "PRIVCFGR", 0x1, nonsecure_priv);
+  CHECK(r.peek(dma, "PRIVCFGR") == 0x1);
+  CHECK(r.read(dma, "PRIVCFGR", nonsecure_unpriv) == 0x1);
+
+  r.write(dma, "C0SAR", 0x2000'0000, nonsecure_priv);
+  CHECK(r.read(dma, "C0SAR", nonsecure_unpriv) == 0);
+  CHECK(r.read(dma, "C0SAR", nonsecure_priv) == 0x2000'0000);
+  r.write(dma, "C0SAR", 0x2000'0040, nonsecure_unpriv);
+  CHECK(r.peek(dma, "C0SAR") == 0x2000'0000);
+  r.write(dma, "C1SAR", 0x2000'0100, nonsecure_unpriv);
+  CHECK(r.read(dma, "C1SAR", nonsecure_unpriv) == 0x2000'0100);
+
+  r.poke(dma, "MISR", 0x3);
+  CHECK(r.read(dma, "MISR", nonsecure_unpriv) == 0x2);
+  CHECK(r.read(dma, "MISR", nonsecure_priv) == 0x3);
+
+  auto const enable = r.bit(dma, "C1CR", "EN");
+  r.write(dma, "C1DAR", 0x2000'0200, nonsecure_unpriv);
+  r.write(dma, "C1BR1", 16, nonsecure_unpriv);
+  r.write(dma, "C1CR", enable, nonsecure_unpriv);
+  REQUIRE((r.peek(dma, "C1CR") & enable) != 0);
+  REQUIRE(r.peek(dma, "C1BR1") == 16);
+  r.write(dma, "PRIVCFGR", 0x2, nonsecure_priv);
+  CHECK(r.peek(dma, "PRIVCFGR") == 0);
+}
+}
+
+TEST_CASE_TEMPLATE(
+    "RM0456 17.4.15, 17.8.2 and 17.8.4, RM0481 16.4.16, 16.8.2 and 16.8.4: under TZEN=0 GPDMA "
+    "PRIVCFGR takes privileged writes only and keeps the bit of an enabled channel, MISR hides "
+    "privileged channels from an unprivileged read, and the registers of a privileged channel "
+    "are RAZ/WI to unprivileged accesses",
+    P,
+    on_u575,
+    on_h573)
+{
+  rig const r{P{}, false};
+  popcorn::testing::enable_clocks(*r.target, {P::gpdma1});
+  privilege_without_trustzone(r, "GPDMA1");
+}
+
+TEST_CASE(
+    "RM0456 18.4.15, 18.8.2 and 18.8.4: under TZEN=0 LPDMA PRIVCFGR takes privileged writes "
+    "only and keeps the bit of an enabled channel, MISR hides privileged channels from an "
+    "unprivileged read, and the registers of a privileged channel are RAZ/WI to "
+    "unprivileged accesses")
+{
+  rig const r{false};
+  popcorn::testing::enable_clocks(
+      *r.target, {
+                     {"AHB3ENR", "LPDMA1EN"}
+  });
+  privilege_without_trustzone(r, "LPDMA1");
+}
+
 TEST_CASE_TEMPLATE(
     "RM0456 17.4.15, RM0481 16.4.16, 5.4.2: an unprivileged channel reads privileged SRAM as "
     "zeros, no event",

@@ -102,5 +102,15 @@ readbacks of the STM32U5:
 - `GPIOx_SECCFGR`, `RCC_SECCFGR`, `PWR_SECCFGR` and `SYSCFG_SECCFGR` read 0 and ignore writes.
   The GPDMA and LPDMA `RCFGLOCKR` ignore writes.
 
+Without TrustZone the STM32U5 and the STM32H5 also apply these privilege rules:
+
+- An unprivileged load of a flash page or sector with its privilege block bit set reads 0, an
+  unprivileged fetch from it is a BusFault, an unprivileged program or erase of it sets WRPERR,
+  and an unprivileged write of a privilege block register is ignored.
+- A GPDMA or LPDMA channel transfers privileged when its `PRIVCFGR` bit is set. `PRIVCFGR` takes
+  privileged writes only and keeps the bit of an enabled channel, `MISR` hides privileged
+  channels from an unprivileged read, and the registers of a privileged channel read 0 and
+  ignore writes from unprivileged code.
+
 The [trustzone example](examples.md#trustzone) runs a secure and Non-secure pair
 and lists every known deviation from the hardware.

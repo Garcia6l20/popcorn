@@ -2394,12 +2394,11 @@ static_assert(flag_matches_roles(
  * @group h5 rule "Privileged sectors, RM0481 7.6.4"
  * With TrustZone on and off, an unprivileged load of a sector with its FLASH_PRIVBBxRy bit set
  * reads zero. An unprivileged CPU or DMA store into it is dropped with WRPERR, also a store held
- * while BSY is set, and a sector, bank or mass
- * erase covering such a sector started by an unprivileged STRT write erases nothing and sets
- * WRPERR, Tables 66 and 67, whose access columns read "TZ not relevant", and 3.7.2, which keeps
- * the privileged isolation with TrustZone disabled. An unprivileged write of FLASH_PRIVBBxRy is
- * dropped, Table 69 without TrustZone and Table 68 with it. The rule needs no machine option
- * bytes.
+ * while BSY is set, and a sector, bank or mass erase covering such a sector started by an
+ * unprivileged STRT write erases nothing and sets WRPERR, Tables 66 and 67, whose access columns
+ * read "TZ not relevant", and 3.7.2, which keeps the privileged isolation with TrustZone
+ * disabled. An unprivileged write of FLASH_PRIVBBxRy is dropped, Table 69 without TrustZone and
+ * Table 68 with it. The rule needs no machine option bytes.
  *
  * @group h5 rule "OTP block lock, RM0481 7.11.29 and 7.11.30"
  * - A bit of FLASH_OTPBLR_PRG can be set while FLASH_NSCR.OPTLOCK is clear and its FLASH_OTPBLR_CUR

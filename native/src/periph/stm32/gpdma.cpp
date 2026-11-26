@@ -226,7 +226,7 @@ enum class reach_kind : std::uint8_t
 class gpdma;
 
 /**
- * @brief What a channel keeps for one transfer, never saved: the attributes of its source and
+ * @brief What a channel keeps between beats, never saved: the attributes of its source and
  *        destination beats and the firewall grant of each side.
  */
 struct transfer_cache
@@ -308,23 +308,23 @@ struct transfer_cache
  *        Secure channel reads its source with `CxTR1.SSEC`, writes its destination with
  *        `CxTR1.DSEC` and loads its linked-list items Secure. SSEC and DSEC take Secure writes
  *        to a Secure channel only, a linked-list load of a Non-secure channel keeps them, and
- *        they clear when the channel turns Non-secure. A transfer is
- *        privileged when its channel is. A refused transfer is what the bus firewall decides:
- *        a Non-secure read of Secure SRAM returns 0 and a write to it is dropped, with the
- *        firewall's event and no DTEF. A channel derives its beat attributes once per transfer
- *        and keeps a core::memory_grant per side, so beats inside an allowed MPCBB block or
- *        page skip the firewall. Both drop at the channel's start, a CxTR1 write or load, a
- *        SECCFGR or PRIVCFGR write, a reset and a restore, and the machine voids the grants at
- *        every memory policy change. Without TrustZone each beat reads `PRIVCFGR.PRIVx`, and a
- *        change, written or poked, drops both at that beat. Under TrustZone a peek or poke of
- *        `SECCFGR`, `PRIVCFGR` or `CxTR1` runs no handler, so it reaches the channel at its next
- *        transfer. A deviation: `CxTR1` takes
- *        writes while its channel is enabled, where RM0456 17.8.10 makes it read-only. Under
- *        TZEN=0 `SECCFGR`, `PRIVCFGR` and `SMISR` are storage, `RCFGLOCKR` ignores writes,
- *        RM0456 17.8.3, and every transfer is Non-secure, privileged when `PRIVCFGR.PRIVx` of
- *        its channel is set: RM0456 17.4.15 and 18.4.15 and RM0481 16.4.16 make a channel's data
- *        and linked-list transfers privileged or unprivileged by PRIVx, with TrustZone on and
- *        off.
+ *        they clear when the channel turns Non-secure. A transfer is privileged when its
+ *        channel is. A refused transfer is what the bus firewall decides: a Non-secure read of
+ *        Secure SRAM returns 0 and a write to it is dropped, with the firewall's event and no
+ *        DTEF. A channel keeps its beat attributes and a core::memory_grant per side, so beats
+ *        inside an allowed MPCBB block or page skip the firewall. It derives both again at the
+ *        next beat after its start, a CxTR1 write or load, a SECCFGR or PRIVCFGR write, a
+ *        machine poke of any GPDMA or LPDMA register, a reset and a restore, and the machine
+ *        voids the grants at every memory policy change. A deviation: `CxTR1` takes writes
+ *        while its channel is enabled, where RM0456 17.8.10 makes it read-only. Under TZEN=0
+ *        `SECCFGR` and `SMISR` are storage, `RCFGLOCKR` ignores writes, RM0456 17.8.3, and
+ *        every transfer is Non-secure.
+ *        The privilege rules hold with TrustZone on and off, RM0456 17.4.15, 17.8.2, 17.8.4,
+ *        18.4.15, 18.8.2 and 18.8.4 and RM0481 16.4.16, 16.8.2 and 16.8.4: a channel's data and
+ *        linked-list transfers are privileged when its `PRIVCFGR.PRIVx` is set, `PRIVCFGR`
+ *        takes privileged writes only and ignores the bit of an enabled channel, `MISR` hides
+ *        privileged channels from an unprivileged read, and an unprivileged access to a
+ *        register of a privileged channel is RAZ/WI.
  *        A request going high reaches the channels whose `CxTR2` selects it through a per-request
  *        mask. Every register write, a linked-list load, a reset, a restore and a poke through
  *        the machine rebuild the mask at the next request, `CxTR2` pokes included.
@@ -337,9 +337,6 @@ struct transfer_cache
  *
  * @group u5,h5 deviation
  * - `CxTR1` takes writes while its channel is enabled. RM0456 17.8.10 makes it read-only then.
- * - Without TrustZone `PRIVCFGR` takes unprivileged writes and writes while its channel is
- *   enabled, and an unprivileged access reaches the registers of a privileged channel. RM0456
- *   17.4.15 and 17.8.2 and RM0481 16.4.16 ignore such writes and read such registers as zero.
  */
 class gpdma final : public dispatch_model<gpdma, gpdma_state>,
                     public dma_controller,
@@ -412,10 +409,10 @@ private:
   [[nodiscard]] auto transfer(std::size_t ch, std::optional<field_ref> secure) const
       -> popcorn::bus_attrs;
   [[nodiscard]] auto cached(std::size_t ch) -> transfer_cache&;
-  [[nodiscard]] auto current(std::size_t ch) -> transfer_cache&;
   void               drop_caches();
   void               rebuild_routes();
   [[nodiscard]] auto busy_channels() const -> std::uint32_t;
+  [[nodiscard]] auto privilege_guard(std::uint32_t word, access_ctx const& ctx) const -> bus_guard;
   void               raise_illegal(bool raise, initiator by);
 
   dma_layout const&                                   layout_;
@@ -504,19 +501,19 @@ gpdma::gpdma(
       secure_misr_{reg(std::format("{}_SMISR", layout.ip))}, unit_{unit_named(ctx.part, desc.name)}
 {
   {
-    auto const lock_name = std::format("{}_RCFGLOCKR", layout.ip);
-    auto const always    = std::array<write_entry<gpdma>, 1>{{{lock_name, &gpdma::lock_written}}};
+    auto const lock_name      = std::format("{}_RCFGLOCKR", layout.ip);
+    auto const privilege_name = std::format("{}_PRIVCFGR", layout.ip);
+    auto const always         = std::array<write_entry<gpdma>, 2>{
+        {{lock_name, &gpdma::lock_written}, {privilege_name, &gpdma::privilege_written}}
+    };
     bind(always);
   }
   if(ctx.trustzone)
   {
-    auto const secure_name    = std::format("{}_SECCFGR", layout.ip);
-    auto const privilege_name = std::format("{}_PRIVCFGR", layout.ip);
-    auto const masked_name    = std::format("{}_SMISR", layout.ip);
-    auto const extra          = std::array<write_entry<gpdma>, 3>{
-        {{secure_name, &gpdma::security_written},
-         {privilege_name, &gpdma::privilege_written},
-         {masked_name, &gpdma::plain_written}}
+    auto const secure_name = std::format("{}_SECCFGR", layout.ip);
+    auto const masked_name = std::format("{}_SMISR", layout.ip);
+    auto const extra       = std::array<write_entry<gpdma>, 2>{
+        {{secure_name, &gpdma::security_written}, {masked_name, &gpdma::plain_written}}
     };
     bind(extra);
   }
@@ -645,6 +642,7 @@ auto gpdma::on_write(
 void gpdma::on_poked(std::uint32_t)
 {
   routes_dirty_ = true;
+  drop_caches();
 }
 
 void gpdma::on_held_write(std::uint32_t offset, access_ctx ctx)
@@ -727,17 +725,6 @@ auto gpdma::cached(std::size_t ch) -> transfer_cache&
         .valid       = true,
         .source      = transfer(ch, ch_[ch].source_secure),
         .destination = transfer(ch, ch_[ch].destination_secure)};
-  }
-  return cache;
-}
-
-auto gpdma::current(std::size_t ch) -> transfer_cache&
-{
-  auto& cache = cached(ch);
-  if(not ctx_.trustzone and cache.source.privileged != channel_privileged(ch))
-  {
-    cache = {};
-    return cached(ch);
   }
   return cache;
 }
@@ -830,7 +817,7 @@ auto gpdma::guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_
   auto const all = ~std::uint32_t{};
   if(not ctx_.trustzone)
   {
-    return word == lock_.offset ? bus_guard::both(all) : bus_guard{};
+    return privilege_guard(word, ctx);
   }
   auto const secure     = regs_.peek(secure_.offset);
   auto const privileged = regs_.peek(privilege_.offset);
@@ -879,6 +866,31 @@ auto gpdma::guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_
   if(c.source_secure and word == c.tr1.offset and ((secure >> ch & 1u) == 0 or not ctx.secure))
   {
     return bus_guard::both(c.source_secure->mask() | c.destination_secure->mask());
+  }
+  return {};
+}
+
+auto gpdma::privilege_guard(std::uint32_t word, access_ctx const& ctx) const -> bus_guard
+{
+  auto const all = ~std::uint32_t{};
+  if(word == lock_.offset)
+  {
+    return bus_guard::both(all);
+  }
+  if(word == privilege_.offset)
+  {
+    return {.wi = ctx.privileged ? busy_channels() : all};
+  }
+  auto const hidden = ctx.privileged ? 0 : regs_.peek(privilege_.offset);
+  if(word == misr_.offset)
+  {
+    return bus_guard::both(hidden);
+  }
+  auto const found =
+      std::ranges::find(channel_words_, word, &std::pair<std::uint32_t, std::uint8_t>::first);
+  if(found != channel_words_.end() and (hidden >> found->second & 1u) != 0)
+  {
+    return bus_guard::both(all);
   }
   return {};
 }
@@ -1056,7 +1068,7 @@ auto gpdma::deliver(std::size_t ch, std::uint32_t value) -> bool
   auto const bytes  = or_zero(c.byte_exchange) != 0;
   auto const halves = or_zero(c.half_exchange) != 0;
   auto const data   = exchange_destination(value, dw, bytes, halves);
-  auto&      cache  = current(ch);
+  auto&      cache  = cached(ch);
   if(not ctx_.services.write(destination, dw, data, cache.destination, cache.destination_grant))
   {
     return false;
@@ -1124,7 +1136,7 @@ void gpdma::burst(std::size_t ch)
   {
     auto const source = regs_.peek(c.sar.offset);
     check_reach(ch, reach_kind::source, source);
-    auto&      cache = current(ch);
+    auto&      cache = cached(ch);
     auto const value = ctx_.services.read(source, sw, cache.source, cache.source_grant);
     if(not value or not convert(ch, *value))
     {
