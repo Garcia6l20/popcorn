@@ -920,6 +920,103 @@ TEST_CASE(
   CHECK(after.pc == ns_code + 2);
 }
 
+TEST_CASE(
+    "popcorn takes the SecureFault of an unaligned Non-secure load or store crossing into a Secure "
+    "page before any watch sees it, with and without a memory firewall, and a stopping watch on it "
+    "stops as the fault")
+{
+  struct crossing
+  {
+    popcorn::stop_reason               reason{};
+    std::optional<popcorn::fault_kind> kind{};
+    std::uint64_t                      pc{};
+    int                                hits{};
+    std::uint32_t                      low{};
+    std::uint32_t                      high{};
+    std::uint64_t                      r1{};
+  };
+  constexpr address sau_rnr  = 0xE000'EDD8;
+  constexpr address sau_rbar = 0xE000'EDDC;
+  constexpr address sau_rlar = 0xE000'EDE0;
+  constexpr address ns_code  = code_at + 0x1800;
+  constexpr address edge     = code_at + 0x2000;
+  auto const        crossed  = [](memory_op op, bool filtered, core::watch_action action) {
+    std::shared_ptr<memory_firewall> firewall;
+    auto                             options = trustzone_options();
+    if(filtered)
+    {
+      options.models.emplace(
+          "UNMODELLED",
+          [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
+              -> std::shared_ptr<periph::model> {
+            firewall = std::make_shared<memory_firewall>(ctx);
+            return firewall;
+          });
+    }
+    arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    auto* const   engine = core::machine_internals::engine(*f.target);
+    std::uint32_t page   = 0;
+    REQUIRE(uc_ctl_get_page_size(engine, &page) == UC_ERR_OK);
+    REQUIRE(edge % page == 0);
+    auto const put = [&f](address at, std::uint32_t value, std::uint8_t size) {
+      REQUIRE(f.target->mem().write(at, size, value));
+    };
+    put(ns_code, op == memory_op::write ? store : load, 2);
+    put(ns_code + 2, bkpt, 2);
+    put(edge - 4, 0x1122'3344, 4);
+    put(edge, 0x5566'7788, 4);
+    put(sau_rnr, 0, 4);
+    put(sau_rbar, ns_code, 4);
+    put(sau_rlar, (edge - 0x20) | 1u, 4);
+    put(sau_ctrl, 1, 4);
+    int        hits  = 0;
+    auto const watch = f.target->add_watch(
+        edge - 4, 8, op == memory_op::write ? core::watch_kind::write : core::watch_kind::read,
+        [&hits, action](core::watch_hit const&) {
+          ++hits;
+          return action;
+        });
+    f.set("r0", edge - 2);
+    f.set("r1", 0xa5a5'a5a5);
+    std::uint32_t value = 0;
+    REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
+    f.set("pc", ns_code | 1u);
+    auto const result = f.run({.max_instructions = icount{4}});
+    REQUIRE(result.stopped.has_value());
+    value = 1;
+    REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
+    return crossing{
+        .reason = result.stopped->reason,
+        .kind   = result.stopped->fault ? std::optional{result.stopped->fault->kind} : std::nullopt,
+        .pc     = f.reg("pc"),
+        .hits   = hits,
+        .low    = f.word(edge - 4),
+        .high   = f.word(edge),
+        .r1     = f.reg("r1")};
+  };
+  for(auto const op : {memory_op::write, memory_op::read})
+  {
+    for(auto const action : {core::watch_action::resume, core::watch_action::stop})
+    {
+      for(auto const filtered : {false, true})
+      {
+        CAPTURE(op == memory_op::write);
+        CAPTURE(action == core::watch_action::stop);
+        CAPTURE(filtered);
+        auto const out = crossed(op, filtered, action);
+        CHECK(out.reason == stop_reason::fault);
+        CHECK(out.kind == popcorn::fault_kind::secure);
+        CHECK(out.pc == ns_code);
+        CHECK(out.hits == 0);
+        CHECK(out.low == 0x1122'3344);
+        CHECK(out.high == 0x5566'7788);
+        CHECK(out.r1 == 0xa5a5'a5a5);
+      }
+    }
+  }
+}
+
 TEST_CASE("a second firewall is refused at machine build, and install_firewall after it")
 {
   auto options = core::machine_options{};
