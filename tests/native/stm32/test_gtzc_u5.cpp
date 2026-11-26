@@ -1792,6 +1792,86 @@ TEST_CASE_TEMPLATE(
 }
 
 TEST_CASE_TEMPLATE(
+    "a Secure exception frame across a Non-secure block drops and reads as zero only the words in "
+    "that block, as a frame moved one word at a time",
+    P,
+    on_u575,
+    on_h573)
+{
+  struct outcome
+  {
+    std::array<std::uint64_t, 5> regs{};
+    std::array<std::uint32_t, 8> frame{};
+    std::uint64_t                pc{};
+    std::uint64_t                ipsr{};
+    bool                         flagged{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  auto const stacked = [](address frame, bool word_by_word) {
+    rig const r{P{}, true, {.tzen = true}, popcorn::arch::fault_policy::enter_handler};
+    popcorn::testing::enable_clocks(*r.target, {P::gtzc1_mpcbb1});
+    block_bits(r, block_2, false, true);
+    for(address at = frame; at < frame + 0x20; at += 4)
+    {
+      REQUIRE(r.target->mem().write(at, 4, 0xa5a5'a5a5));
+    }
+    auto const watch = word_by_word
+                         ? std::optional{r.target->add_watch(
+                               stack_top - 0x100, 4, core::watch_kind::write,
+                               [](core::watch_hit const&) { return core::watch_action::resume; })}
+                         : std::nullopt;
+    constexpr address svc_at = handler_at + 0x10;
+    put_code(r, loop_at, {0xdf00, bkpt});
+    put_code(r, handler_at, {bkpt});
+    put_code(r, svc_at, {bx_lr});
+    REQUIRE(r.target->mem().write(vectors_at, 4, stack_top));
+    REQUIRE(r.target->mem().write(vectors_at + 4 * 3, 4, handler_at | 1u));
+    REQUIRE(r.target->mem().write(vectors_at + 4 * 11, 4, svc_at | 1u));
+    REQUIRE(r.target->mem().write(vtor, 4, vectors_at));
+    set(r, "msp", frame + 0x20);
+    for(auto const& [index, name] : std::views::enumerate(std::array{"r0", "r1", "r2", "r3"}))
+    {
+      set(r, name, 0x1000'0000u + static_cast<std::uint32_t>(index));
+    }
+    set(r, "r12", 0x1212'1212);
+    auto const run = run_from(r, loop_at, icount{8}, icount{8});
+    CHECK(run.stopped.reason == popcorn::stop_reason::user);
+    outcome out{
+        .regs    = {get(r, "r0"), get(r, "r1"), get(r, "r2"), get(r, "r3"), get(r, "r12")},
+        .pc      = get(r, "pc"),
+        .ipsr    = get(r, "xpsr") & 0x1ff,
+        .flagged = sram_flag(r)
+    };
+    for(std::size_t i = 0; i < out.frame.size(); ++i)
+    {
+      out.frame[i] = word(r, frame + 4 * static_cast<address>(i));
+    }
+    return out;
+  };
+
+  auto const low = stacked(block_3 - 0x10, false);
+  CHECK(low == stacked(block_3 - 0x10, true));
+  CHECK(low.regs == std::array<std::uint64_t, 5>{0, 0, 0, 0, 0x1212'1212});
+  CHECK(low.pc == loop_at + 4);
+  CHECK(low.ipsr == 0);
+  CHECK(low.flagged);
+  CHECK(low.frame[0] == 0xa5a5'a5a5);
+  CHECK(low.frame[3] == 0xa5a5'a5a5);
+  CHECK(low.frame[4] == 0x1212'1212);
+  CHECK(low.frame[6] == loop_at + 2);
+
+  auto const high = stacked(block_2 - 0x10, false);
+  CHECK(high == stacked(block_2 - 0x10, true));
+  CHECK(
+      high.regs
+      == std::array<std::uint64_t, 5>{0x1000'0000, 0x1000'0001, 0x1000'0002, 0x1000'0003, 0});
+  CHECK(high.pc == handler_at + 2);
+  CHECK(high.ipsr == 3);
+  CHECK(high.flagged);
+}
+
+TEST_CASE_TEMPLATE(
     "a call in Non-secure state writes its stack arguments as Non-secure transactions",
     P,
     on_u575,

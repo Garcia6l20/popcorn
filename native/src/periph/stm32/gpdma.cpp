@@ -226,8 +226,8 @@ enum class reach_kind : std::uint8_t
 class gpdma;
 
 /**
- * @brief What a channel keeps for one transfer under TrustZone, never saved: the attributes of
- *        its source and destination beats and the firewall grant of each side.
+ * @brief What a channel keeps for one transfer, never saved: the attributes of its source and
+ *        destination beats and the firewall grant of each side.
  */
 struct transfer_cache
 {
@@ -315,8 +315,10 @@ struct transfer_cache
  *        and keeps a core::memory_grant per side, so beats inside an allowed MPCBB block or
  *        page skip the firewall. Both drop at the channel's start, a CxTR1 write or load, a
  *        SECCFGR or PRIVCFGR write, a reset and a restore, and the machine voids the grants at
- *        every memory policy change. A peek or poke of `SECCFGR`, `PRIVCFGR` or `CxTR1` runs
- *        no handler, so it reaches the channel at its next transfer. A deviation: `CxTR1` takes
+ *        every memory policy change. Without TrustZone each beat reads `PRIVCFGR.PRIVx`, and a
+ *        change, written or poked, drops both at that beat. Under TrustZone a peek or poke of
+ *        `SECCFGR`, `PRIVCFGR` or `CxTR1` runs no handler, so it reaches the channel at its next
+ *        transfer. A deviation: `CxTR1` takes
  *        writes while its channel is enabled, where RM0456 17.8.10 makes it read-only. Under
  *        TZEN=0 `SECCFGR`, `PRIVCFGR` and `SMISR` are storage, `RCFGLOCKR` ignores writes,
  *        RM0456 17.8.3, and every transfer is Non-secure, privileged when `PRIVCFGR.PRIVx` of
@@ -410,6 +412,7 @@ private:
   [[nodiscard]] auto transfer(std::size_t ch, std::optional<field_ref> secure) const
       -> popcorn::bus_attrs;
   [[nodiscard]] auto cached(std::size_t ch) -> transfer_cache&;
+  [[nodiscard]] auto current(std::size_t ch) -> transfer_cache&;
   void               drop_caches();
   void               rebuild_routes();
   [[nodiscard]] auto busy_channels() const -> std::uint32_t;
@@ -728,6 +731,17 @@ auto gpdma::cached(std::size_t ch) -> transfer_cache&
   return cache;
 }
 
+auto gpdma::current(std::size_t ch) -> transfer_cache&
+{
+  auto& cache = cached(ch);
+  if(not ctx_.trustzone and cache.source.privileged != channel_privileged(ch))
+  {
+    cache = {};
+    return cached(ch);
+  }
+  return cache;
+}
+
 void gpdma::security_written(std::uint32_t old, std::uint32_t)
 {
   drop_caches();
@@ -1042,15 +1056,8 @@ auto gpdma::deliver(std::size_t ch, std::uint32_t value) -> bool
   auto const bytes  = or_zero(c.byte_exchange) != 0;
   auto const halves = or_zero(c.half_exchange) != 0;
   auto const data   = exchange_destination(value, dw, bytes, halves);
-  if(ctx_.trustzone)
-  {
-    auto& cache = cached(ch);
-    if(not ctx_.services.write(destination, dw, data, cache.destination, cache.destination_grant))
-    {
-      return false;
-    }
-  }
-  else if(not ctx_.services.write(destination, dw, data, transfer(ch, c.destination_secure)))
+  auto&      cache  = current(ch);
+  if(not ctx_.services.write(destination, dw, data, cache.destination, cache.destination_grant))
   {
     return false;
   }
@@ -1117,9 +1124,8 @@ void gpdma::burst(std::size_t ch)
   {
     auto const source = regs_.peek(c.sar.offset);
     check_reach(ch, reach_kind::source, source);
-    auto const value =
-        ctx_.trustzone ? ctx_.services.read(source, sw, cached(ch).source, cached(ch).source_grant)
-                       : ctx_.services.read(source, sw, transfer(ch, c.source_secure));
+    auto&      cache = current(ch);
+    auto const value = ctx_.services.read(source, sw, cache.source, cache.source_grant);
     if(not value or not convert(ch, *value))
     {
       finish(ch, data_error);

@@ -113,6 +113,28 @@ template <typename Region>
   return store_elsewhere(region, addr, size);
 }
 
+/**
+ * @brief Where the bus accesses of a block split by block_access_size() leave @p grant: past
+ *        the last granted byte when that is the block end or 4-byte aligned, since no access
+ *        then straddles it, else after the current access of @p size bytes.
+ * @param grant Grant that holds the access at @p done.
+ * @param addr First address of the block.
+ * @param done Offset of the current access in the block.
+ * @param end Offset of the end of the run being split.
+ * @param size Size of the current access.
+ */
+auto granted_end(
+    memory_grant const& grant,
+    address             addr,
+    std::size_t         done,
+    std::size_t         end,
+    std::uint8_t        size) noexcept -> std::size_t
+{
+  auto const stop =
+      static_cast<std::size_t>(std::min<std::uint64_t>(end, std::uint64_t{grant.last} + 1u - addr));
+  return stop == end or (std::uint64_t{addr} + stop) % 4u == 0 ? stop : done + size;
+}
+
 template <typename Region>
 auto read_run(Region const& region, address at, bus_attrs attrs) noexcept -> std::size_t
 {
@@ -452,15 +474,16 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
   std::size_t done = 0;
   while(done < out.size())
   {
-    auto const        at     = static_cast<address>(addr + done);
-    auto const* const region = mapped_region::find(memory_, at, 1);
-    auto const        limit  = region == nullptr ? 0 : read_run(*region, at, attrs);
-    auto const        misses = [&] {
+    auto const        at              = static_cast<address>(addr + done);
+    auto const* const region          = mapped_region::find(memory_, at, 1);
+    auto const        limit           = region == nullptr ? 0 : read_run(*region, at, attrs);
+    auto const        hits_controller = [&] {
       auto const first = region->offset + (at - region->desc->start);
       auto const bytes = std::min(out.size() - done, limit);
-      return by != initiator::dma
-          or run_->controller_runs.empty()
-          or not run_->controller_block_hit(region->buffer.get(), first, first + bytes - 1);
+      return run_->controller_block_hit(region->buffer.get(), first, first + bytes - 1);
+    };
+    auto const misses = [&] {
+      return by != initiator::dma or run_->controller_runs.empty() or not hits_controller();
     };
     if(limit != 0
        and (unfiltered_debugger(attrs) or (run_->watches.empty() and not run_->filters_host(attrs) and misses())))
@@ -468,6 +491,38 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
       auto const run = std::min(out.size() - done, limit);
       std::memcpy(out.data() + done, region->host(at), run);
       done += run;
+      continue;
+    }
+    if(limit != 0
+       and run_->watches.empty()
+       and (not reports_reads(attrs) or run_->controller_runs.empty() or not hits_controller()))
+    {
+      auto const end   = done + std::min(out.size() - done, limit);
+      auto&      grant = run_->block_grant_for(attrs, arch::memory_op::read);
+      while(done < end)
+      {
+        auto const piece = static_cast<address>(addr + done);
+        auto const size  = block_access_size(piece, end - done);
+        if(not run_->granted(grant, piece, size))
+        {
+          switch(run_->check_memory(piece, size, attrs, arch::memory_op::read))
+          {
+            case periph::bus_verdict::allow:
+              grant = run_->grant(*region->desc, piece, size, attrs, arch::memory_op::read);
+              break;
+            case periph::bus_verdict::read_zero_write_ignore:
+              grant = {};
+              std::memset(out.data() + done, 0, size);
+              done += size;
+              continue;
+            case periph::bus_verdict::bus_error:
+              return std::unexpected(block_error{.error = bus_error::denied, .at = piece});
+          }
+        }
+        auto const next = granted_end(grant, addr, done, end, size);
+        std::memcpy(out.data() + done, region->host(piece), next - done);
+        done = next;
+      }
       continue;
     }
     auto const size  = block_access_size(at, out.size() - done);
@@ -524,30 +579,38 @@ auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_at
       auto        first = at;
       std::size_t dirty = 0;
       auto const  flush = [&] { region->host_wrote(*run_, first, std::exchange(dirty, 0)); };
+      auto&       grant = run_->block_grant_for(attrs, arch::memory_op::write);
       try
       {
         while(done < end)
         {
           auto const piece = static_cast<address>(addr + done);
           auto const size  = block_access_size(piece, end - done);
-          switch(run_->check_memory(piece, size, attrs, arch::memory_op::write))
+          if(not run_->granted(grant, piece, size))
           {
-            case periph::bus_verdict::allow:
-              if(dirty == 0)
-              {
-                first = piece;
-              }
-              std::memcpy(region->host(piece), in.data() + done, size);
-              dirty += size;
-              break;
-            case periph::bus_verdict::read_zero_write_ignore:
-              flush();
-              break;
-            case periph::bus_verdict::bus_error:
-              flush();
-              return std::unexpected(block_error{.error = bus_error::denied, .at = piece});
+            switch(run_->check_memory(piece, size, attrs, arch::memory_op::write))
+            {
+              case periph::bus_verdict::allow:
+                grant = run_->grant(*region->desc, piece, size, attrs, arch::memory_op::write);
+                break;
+              case periph::bus_verdict::read_zero_write_ignore:
+                flush();
+                grant = {};
+                done += size;
+                continue;
+              case periph::bus_verdict::bus_error:
+                flush();
+                return std::unexpected(block_error{.error = bus_error::denied, .at = piece});
+            }
           }
-          done += size;
+          auto const next = granted_end(grant, addr, done, end, size);
+          if(dirty == 0)
+          {
+            first = piece;
+          }
+          std::memcpy(region->host(piece), in.data() + done, next - done);
+          dirty += next - done;
+          done = next;
         }
       }
       catch(...)

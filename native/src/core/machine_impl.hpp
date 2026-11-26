@@ -1505,6 +1505,32 @@ struct machine::run_state
    * every memory_policy_changed, restore and reset. */
   std::uint64_t memory_generation{1};
 
+  /** @brief The grant machine::do_read_block or machine::do_write_block kept from its last
+   * block, with the attributes of that block. */
+  struct block_grant
+  {
+    /** @brief Attributes of the block the grant was made for. */
+    bus_attrs attrs{};
+    /** @brief The grant. */
+    memory_grant grant{};
+  };
+  /** @brief Block grants, the read one then the write one. */
+  std::array<block_grant, 2> block_grants{};
+
+  /**
+   * @brief The grant a block access with @p attrs and @p op starts from: the one the last block
+   *        of that operation kept, or none when it had other attributes.
+   */
+  [[nodiscard]] auto block_grant_for(bus_attrs attrs, arch::memory_op op) noexcept -> memory_grant&
+  {
+    auto& kept = block_grants[op == arch::memory_op::write ? 1 : 0];
+    if(kept.attrs != attrs)
+    {
+      kept = {.attrs = attrs};
+    }
+    return kept.grant;
+  }
+
   /** @brief Whether @p grant is current and holds every byte of the access. */
   [[nodiscard]] auto
       granted(memory_grant const& grant, address addr, std::uint8_t size) const noexcept -> bool

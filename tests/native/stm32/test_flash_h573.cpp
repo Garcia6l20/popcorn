@@ -957,6 +957,14 @@ void gpdma_write(rig const& r, std::string_view reg, std::uint32_t value)
   REQUIRE(r.f.target->mem().write(unit.base + found->offset, 4, value).has_value());
 }
 
+auto gpdma_read(rig const& r, std::string_view reg) -> std::uint32_t
+{
+  auto const& unit  = r.f.target->peripheral("GPDMA1").description();
+  auto const* found = popcorn::find_register(unit, reg);
+  REQUIRE(found != nullptr);
+  return r.word(unit.base + found->offset);
+}
+
 void gpdma_copy(rig const& r, address from, address to, std::uint32_t bytes)
 {
   auto const bit = [&r](std::string_view reg, std::string_view name) {
@@ -1109,6 +1117,63 @@ TEST_CASE(
     CHECK(other.status("WRPERR") == 1);
     CHECK(other.words(sector3, 4) == erased(4));
   }
+}
+
+TEST_CASE(
+    "RM0481 16.4.16 and 7.6.4 Table 66: with TZEN 0xC3 an unprivileged GPDMA channel reading "
+    "across into a FLASH_PRIVBBxRy sector reads its beats there as zero and its other beats as "
+    "data, and a PRIVCFGR change mid-transfer applies from the next beat")
+{
+  constexpr address sector3 = h573_privileged_sector;
+  constexpr address before  = sector3 - 16;
+  rig               r;
+  auto const        buffer = sym(firmware, "words");
+  auto const        data   = pattern(8);
+  for(std::size_t i = 0; i < data.size(); ++i)
+  {
+    REQUIRE(r.f.target->mem().write(before + 4 * static_cast<address>(i), 4, data[i]).has_value());
+  }
+  auto const clear = [&r, buffer] {
+    for(address at = buffer; at < buffer + 32; at += 4)
+    {
+      REQUIRE(r.f.target->mem().write(at, 4, 0xeeee'eeee).has_value());
+    }
+  };
+  r.write("FLASH_PRIVBB2R1", 1u << 3);
+
+  clear();
+  gpdma_copy(r, before, buffer, 32);
+  r.run_for(500 * us);
+  CHECK(r.words(buffer, 4) == std::vector<std::uint32_t>(data.begin(), data.begin() + 4));
+  CHECK(r.words(buffer + 16, 4) == std::vector<std::uint32_t>(4, 0));
+
+  clear();
+  gpdma_write(r, "GPDMA_PRIVCFGR", 1);
+  gpdma_copy(r, before, buffer, 32);
+  r.run_for(500 * us);
+  CHECK(r.words(buffer, 8) == data);
+
+  clear();
+  gpdma_write(r, "GPDMA_PRIVCFGR", 0);
+  gpdma_copy(r, sector3, buffer, 16);
+  std::uint32_t left = 16;
+  for(int step = 0; step < 10'000 and left == 16; ++step)
+  {
+    r.run_for(us / 100);
+    left = gpdma_read(r, "GPDMA_C0BR1") & 0xffffu;
+  }
+  REQUIRE(left < 16);
+  REQUIRE(left > 0);
+  gpdma_write(r, "GPDMA_PRIVCFGR", 1);
+  r.run_for(500 * us);
+  auto const zeros = (16 - left) / 4;
+  auto const moved = r.words(buffer, 4);
+  CHECK(
+      std::vector<std::uint32_t>(moved.begin(), moved.begin() + zeros)
+      == std::vector<std::uint32_t>(zeros, 0));
+  CHECK(
+      std::vector<std::uint32_t>(moved.begin() + zeros, moved.end())
+      == std::vector<std::uint32_t>(data.begin() + 4 + zeros, data.end()));
 }
 
 TEST_CASE(

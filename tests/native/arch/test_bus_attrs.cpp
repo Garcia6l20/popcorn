@@ -16,11 +16,13 @@
 #include <unicorn/unicorn.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -618,6 +620,143 @@ TEST_CASE(
         reads.front().attrs
         == bus_attrs{
             .by = initiator::cpu, .secure = not one.secure_background, .privileged = true});
+  }
+}
+
+namespace
+{
+class memory_firewall final : public popcorn::testing::inert_model, public periph::bus_firewall
+{
+public:
+  explicit memory_firewall(periph::model_context& ctx)
+  {
+    ctx.install_firewall(*this);
+  }
+
+  auto check_peripheral(std::size_t, bus_attrs, memory_op) -> bus_verdict override
+  {
+    return bus_verdict::allow;
+  }
+  [[nodiscard]] auto filters_memory() const -> bool override
+  {
+    return true;
+  }
+  auto check_memory(address at, std::uint8_t size, bus_attrs, memory_op op) -> bus_verdict override
+  {
+    return op == refused_op and at <= refused_at and at + size > refused_at ? refused
+                                                                            : bus_verdict::allow;
+  }
+  auto allowed_extent(address at, std::uint8_t, bus_attrs, memory_op)
+      -> periph::memory_extent override
+  {
+    return at < refused_at ? periph::memory_extent{.first = 0, .last = refused_at - 1u}
+                           : periph::memory_extent{.first = refused_at + 1u, .last = ~address{}};
+  }
+
+  address     refused_at = 0xffff'fff0;
+  memory_op   refused_op = memory_op::write;
+  bus_verdict refused    = bus_verdict::allow;
+};
+
+struct frame_outcome
+{
+  popcorn::stop_reason         reason{};
+  std::uint32_t                cfsr{};
+  std::array<std::uint32_t, 8> frame{};
+  std::array<std::uint64_t, 5> regs{};
+  std::uint64_t                ipsr{};
+
+  auto operator==(frame_outcome const&) const -> bool = default;
+};
+
+auto frame_moved(memory_op op, bus_verdict verdict, bool word_by_word) -> frame_outcome
+{
+  constexpr address                frame = code_at + 0x4000 - 0x20;
+  std::shared_ptr<memory_firewall> firewall;
+  core::machine_options            options;
+  options.models.emplace(
+      "UNMODELLED",
+      [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
+          -> std::shared_ptr<periph::model> {
+        firewall = std::make_shared<memory_firewall>(ctx);
+        return firewall;
+      });
+  arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  auto const watch = word_by_word
+                       ? std::optional{f.target->add_watch(
+                             code_at + 0x8000, 4, core::watch_kind::write,
+                             [](core::watch_hit const&) { return core::watch_action::resume; })}
+                       : std::nullopt;
+  for(address at = frame; at < frame + 0x20; at += 4)
+  {
+    REQUIRE(f.target->mem().write(at, 4, 0xa5a5'a5a5));
+  }
+  REQUIRE(f.target->mem().write(code_at, 2, svc));
+  REQUIRE(f.target->mem().write(code_at + 2, 2, bkpt));
+  REQUIRE(f.target->mem().write(code_at + 0x10, 2, bx_lr));
+  for(auto const& [index, name] : std::views::enumerate(std::array{"r0", "r1", "r2", "r3"}))
+  {
+    f.set(name, 0x1000'0000u + static_cast<std::uint32_t>(index));
+  }
+  f.set("r12", 0x1212'1212);
+  f.set("msp", frame + 0x20);
+  f.set("pc", code_at | 1u);
+  firewall->refused_at = frame + 0x10;
+  firewall->refused_op = op;
+  firewall->refused    = op == memory_op::write ? verdict : bus_verdict::allow;
+  auto result          = f.run({.max_instructions = icount{2}});
+  if(op == memory_op::read)
+  {
+    REQUIRE((f.reg("xpsr") & 0x1ffu) == 11);
+    f.set("r12", 0x7777'7777);
+    firewall->refused = verdict;
+    f.set("msp", frame);
+    f.set("lr", exc_return_thread_msp);
+    f.set("pc", (code_at + 0x10) | 1u);
+    result = f.run({.max_instructions = icount{2}});
+  }
+  frame_outcome out{
+      .reason = result.stopped ? result.stopped->reason : stop_reason::user,
+      .cfsr   = f.word(cfsr),
+      .regs   = {f.reg("r0"), f.reg("r1"), f.reg("r2"), f.reg("r3"), f.reg("r12")},
+      .ipsr   = f.reg("xpsr") & 0x1ffu
+  };
+  firewall->refused = bus_verdict::allow;
+  for(std::size_t i = 0; i < out.frame.size(); ++i)
+  {
+    out.frame[i] = f.word(frame + 4 * static_cast<address>(i));
+  }
+  return out;
+}
+}
+
+TEST_CASE(
+    "a stacked or unstacked frame word the memory firewall refuses is a stacking or unstacking "
+    "BusFault and one it ignores is dropped or reads as zero, as a frame moved one word at a time")
+{
+  constexpr std::uint32_t cfsr_unstkerr = 1u << 11;
+  constexpr std::uint32_t cfsr_stkerr   = 1u << 12;
+  for(auto const op : {memory_op::write, memory_op::read})
+  {
+    CAPTURE(op == memory_op::write);
+    auto const refused = frame_moved(op, bus_verdict::bus_error, false);
+    CHECK(refused == frame_moved(op, bus_verdict::bus_error, true));
+    CHECK(refused.reason == stop_reason::fault);
+    CHECK((refused.cfsr & (op == memory_op::write ? cfsr_stkerr : cfsr_unstkerr)) != 0);
+    auto const ignored = frame_moved(op, bus_verdict::read_zero_write_ignore, false);
+    CHECK(ignored == frame_moved(op, bus_verdict::read_zero_write_ignore, true));
+    CHECK((ignored.cfsr & (cfsr_stkerr | cfsr_unstkerr)) == 0);
+    CHECK(ignored.frame[3] == 0x1000'0003);
+    CHECK(ignored.frame[4] == (op == memory_op::write ? 0xa5a5'a5a5 : 0x1212'1212));
+    CHECK(ignored.frame[5] != 0xa5a5'a5a5);
+    if(op == memory_op::read)
+    {
+      CHECK(
+          ignored.regs
+          == std::array<std::uint64_t, 5>{0x1000'0000, 0x1000'0001, 0x1000'0002, 0x1000'0003, 0});
+      CHECK(ignored.ipsr == 0);
+    }
   }
 }
 

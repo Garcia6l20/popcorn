@@ -20,10 +20,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <format>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -997,6 +999,99 @@ TEST_CASE(
   CHECK(r.word(page6 + 0x48) == 0xffff'ffff);
   r.write("PRIV1BBR1", 0, nonsecure_priv);
   CHECK(load_from(r, page6 + 0x20, false, true) == 0xffff'ffff);
+}
+
+TEST_CASE(
+    "RM0456 Table 73: with TZEN = 0 an unprivileged exception return from a frame across a "
+    "PRIV1BBR1 page reads its words in that page as 0 and the others as data, as a frame moved "
+    "one word at a time")
+{
+  struct outcome
+  {
+    popcorn::stop_reason         reason{};
+    std::array<std::uint64_t, 5> regs{};
+    std::uint64_t                pc{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  constexpr address page6     = flash_ns + 6 * page_bytes;
+  constexpr address ret_at    = code_at + 0x40;
+  auto const        unstacked = [](address frame, bool word_by_word) {
+    rig const  r{false};
+    auto const watch = word_by_word
+                         ? std::optional{r.target->add_watch(
+                               stack_top + 0x800, 4, core::watch_kind::write,
+                               [](core::watch_hit const&) { return core::watch_action::resume; })}
+                         : std::nullopt;
+    std::array<std::uint32_t, 8> const words{0x1000'0000, 0x1000'0001, 0x1000'0002, 0x1000'0003,
+                                             0x1212'1212, 0x1e1e,      ret_at,      0x0100'0000};
+    for(std::size_t i = 0; i < words.size(); ++i)
+    {
+      REQUIRE(r.target->mem().write(frame + 4 * static_cast<address>(i), 4, words[i]));
+    }
+    r.write("PRIV1BBR1", 1u << 6, nonsecure_priv);
+    constexpr address svc_at = handler_at + 0x10;
+    r.put(code_at, {0xdf00, bkpt});
+    r.put(ret_at, {bkpt});
+    r.put(svc_at, {0xf380, 0x8809, 0x4770});
+    REQUIRE(r.target->mem().write(vectors_at, 4, stack_top));
+    REQUIRE(r.target->mem().write(vectors_at + 4 * 11, 4, svc_at | 1u));
+    REQUIRE(r.target->mem().write(vtor, 4, vectors_at));
+    r.set("msp", stack_top);
+    r.set("psp", stack_top - 0x200);
+    r.set("control", 3);
+    r.set("r0", frame);
+    r.set("r12", 0x7777'7777);
+    r.set("pc", code_at | 1u);
+    auto const result = r.target->run_slice({.max_instructions = icount{8}});
+    REQUIRE(result.stopped.has_value());
+    return outcome{
+        .reason = result.stopped->reason,
+        .regs   = {r.get("r0"), r.get("r1"), r.get("r2"), r.get("r3"), r.get("r12")},
+        .pc     = r.get("pc")
+    };
+  };
+
+  auto const low = unstacked(page6 + page_bytes - 0x10, false);
+  CHECK(low == unstacked(page6 + page_bytes - 0x10, true));
+  CHECK(low.reason == popcorn::stop_reason::user);
+  CHECK(low.regs == std::array<std::uint64_t, 5>{0, 0, 0, 0, 0x1212'1212});
+  CHECK(low.pc == ret_at + 2);
+
+  auto const high = unstacked(page6 - 0x10, false);
+  CHECK(high == unstacked(page6 - 0x10, true));
+  CHECK(high.reason == popcorn::stop_reason::fault);
+  CHECK(
+      high.regs
+      == std::array<std::uint64_t, 5>{0x1000'0000, 0x1000'0001, 0x1000'0002, 0x1000'0003, 0});
+}
+
+TEST_CASE(
+    "RM0456 Table 73: with TZEN = 0 a CPU block read of a PRIV1BBR1 page reads 0 when "
+    "unprivileged after a privileged one read its data, and once the bit is set after an "
+    "unprivileged one read its data")
+{
+  rig const         r{false};
+  constexpr address page6 = flash_ns + 6 * page_bytes;
+  REQUIRE(r.target->mem().write(page6 + 0x20, 4, 0x6666'6666));
+  auto&      bus   = r.bus->services();
+  auto const block = [&bus](bool privileged) {
+    std::array<std::byte, 8> out{};
+    REQUIRE(bus.read_block(
+                   page6 + 0x1c, out,
+                   bus_attrs{.by = initiator::cpu, .secure = false, .privileged = privileged})
+                .has_value());
+    std::uint32_t second = 0;
+    std::memcpy(&second, out.data() + 4, 4);
+    return second;
+  };
+  CHECK(block(false) == 0x6666'6666);
+  r.write("PRIV1BBR1", 1u << 6, nonsecure_priv);
+  CHECK(block(false) == 0);
+  CHECK(block(true) == 0x6666'6666);
+  CHECK(block(false) == 0);
+  r.write("PRIV1BBR1", 0, nonsecure_priv);
+  CHECK(block(false) == 0x6666'6666);
 }
 
 TEST_CASE(

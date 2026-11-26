@@ -177,7 +177,8 @@ struct POPCORN_API bus_firewall
    * @brief The addresses around an access check_memory() just allowed over which every access
    *        with the same attributes and operation is allowed too, with no event, until the next
    *        core::machine_services::memory_policy_changed. A host bus master keeps it in a
-   *        core::memory_grant to skip check_memory() for later accesses. Called when
+   *        core::memory_grant to skip check_memory() for later accesses, and a block read or
+   *        write, exception stacking included, skips it for the rest of the block. Called when
    *        filters_memory() is true or the machine holds a window declared with `data_view`.
    * @param at Bus address of the allowed access.
    * @param size Its size in bytes.

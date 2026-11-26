@@ -12,12 +12,14 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -58,14 +60,15 @@ public:
   {
     return filtering;
   }
-  auto check_memory(address at, std::uint8_t, bus_attrs, memory_op) -> bus_verdict override
+  auto check_memory(address at, std::uint8_t size, bus_attrs, memory_op) -> bus_verdict override
   {
     ++checks;
-    if(at >= refused_first and at <= refused_last and throws)
+    auto const hit = at <= refused_last and at + size - 1u >= refused_first;
+    if(hit and throws)
     {
       throw popcorn::model_error{"FIREWALL", "", 0};
     }
-    return at >= refused_first and at <= refused_last ? refused : verdict;
+    return hit ? refused : verdict;
   }
   auto allowed_extent(address at, std::uint8_t size, bus_attrs, memory_op)
       -> periph::memory_extent override
@@ -74,8 +77,17 @@ public:
     {
       return {.first = at, .last = at + size - 1u};
     }
-    auto const first = at & ~(extent - 1u);
-    return {.first = first, .last = first + extent - 1u};
+    auto first = at & ~(extent - 1u);
+    auto last  = first + extent - 1u;
+    if(refused_first <= refused_last and at < refused_first)
+    {
+      last = std::min(last, refused_first - 1u);
+    }
+    if(refused_first <= refused_last and at > refused_last)
+    {
+      first = std::max(first, refused_last + 1u);
+    }
+    return {.first = first, .last = last};
   }
 
   core::machine_services& services;
@@ -258,7 +270,8 @@ TEST_CASE(
     r.firewall->refused_first = sram + 0x20c;
     r.firewall->refused_last  = sram + 0x213;
     r.firewall->refused       = bus_verdict::read_zero_write_ignore;
-    auto const before         = counted();
+    services(r).memory_policy_changed();
+    auto const before = counted();
     REQUIRE(bus.write_block(sram + 0x200, in, dma).has_value());
     CHECK(counted().removes_direct - before.removes_direct == 2);
     CHECK(counted().remove_calls_direct - before.remove_calls_direct == 2);
@@ -274,8 +287,9 @@ TEST_CASE(
     r.firewall->refused_first = sram + 0x214;
     r.firewall->refused_last  = sram + 0x217;
     r.firewall->refused       = bus_verdict::bus_error;
-    auto const before         = counted();
-    auto const done           = bus.write_block(sram + 0x200, in, dma);
+    services(r).memory_policy_changed();
+    auto const before = counted();
+    auto const done   = bus.write_block(sram + 0x200, in, dma);
     REQUIRE_FALSE(done.has_value());
     CHECK(done.error().at == sram + 0x214);
     CHECK(done.error().error == popcorn::bus_error::denied);
@@ -291,7 +305,8 @@ TEST_CASE(
     r.firewall->refused_first = sram + 0x208;
     r.firewall->refused_last  = sram + 0x20b;
     r.firewall->throws        = true;
-    auto const before         = counted();
+    services(r).memory_policy_changed();
+    auto const before = counted();
     CHECK_THROWS_AS(
         static_cast<void>(bus.write_block(sram + 0x200, in, dma)), popcorn::model_error);
     CHECK(counted().removes_direct - before.removes_direct == 1);
@@ -302,7 +317,8 @@ TEST_CASE(
     r.firewall->refused_first = sram + 0x200;
     r.firewall->refused_last  = sram + 0x203;
     r.firewall->refused       = bus_verdict::bus_error;
-    auto const before         = counted();
+    services(r).memory_policy_changed();
+    auto const before = counted();
     CHECK_FALSE(bus.write_block(sram + 0x200, in, dma).has_value());
     CHECK(counted().removes_direct == before.removes_direct);
   }
@@ -335,6 +351,7 @@ TEST_CASE("code a filtered block write replaces after a refused word runs as the
   r.firewall->refused_first = sram + 0x20c;
   r.firewall->refused_last  = sram + 0x20f;
   r.firewall->refused       = bus_verdict::read_zero_write_ignore;
+  services(r).memory_policy_changed();
   REQUIRE(bus.write_block(sram + 0x200, block, dma).has_value());
   r.firewall->refused = bus_verdict::allow;
   CHECK(run() == 2);
@@ -380,7 +397,136 @@ TEST_CASE("a filtered DMA block write into ROM is refused or ignored and leaves 
   r.firewall->refused_first = at;
   r.firewall->refused_last  = at + 7;
   r.firewall->refused       = bus_verdict::read_zero_write_ignore;
+  services(r).memory_policy_changed();
   CHECK(bus.write_block(at, in, dma).has_value());
   r.firewall->refused = bus_verdict::allow;
   CHECK(r.f->target->mem().read(at, 4) == old);
+}
+
+TEST_CASE(
+    "a filtered block read or write asks the firewall once per allowed extent, reads zero and "
+    "drops the words it ignores and stops at a bus error, as one word at a time under a watch")
+{
+  struct outcome
+  {
+    std::expected<void, core::block_error> done;
+    std::vector<std::byte>                 bytes;
+    std::size_t                            checks{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  constexpr address      first = sram + 0x200;
+  std::vector<std::byte> in(32);
+  for(std::size_t i = 0; i < in.size(); ++i)
+  {
+    in[i] = static_cast<std::byte>(i + 1);
+  }
+  std::vector<std::byte> const old(32, std::byte{0xee});
+  auto const run = [&](bus_attrs attrs, bool write, bool word_by_word, bus_verdict refused,
+                       address refused_first, address refused_last) {
+    auto const r   = booted(true);
+    auto&      bus = services(r);
+    REQUIRE(r.f->target->mem().write_block(first, write ? old : in).has_value());
+    auto const watch = word_by_word
+                         ? std::optional{r.f->target->add_watch(
+                               sram + 0x1000, 4, core::watch_kind::write,
+                               [](core::watch_hit const&) { return core::watch_action::resume; })}
+                         : std::nullopt;
+    r.firewall->refused_first = refused_first;
+    r.firewall->refused_last  = refused_last;
+    r.firewall->refused       = refused;
+    outcome out{.done = {}, .bytes = old};
+    out.done = write ? bus.write_block(first, in, attrs) : bus.read_block(first, out.bytes, attrs);
+    out.checks          = r.firewall->checks;
+    r.firewall->refused = bus_verdict::allow;
+    if(write)
+    {
+      REQUIRE(r.f->target->mem().read_block(first, out.bytes).has_value());
+    }
+    return out;
+  };
+  auto const span_of = [](std::vector<std::byte> const& from, std::size_t begin, std::size_t end) {
+    return std::vector<std::byte>(from.begin() + begin, from.begin() + end);
+  };
+  for(auto const attrs : {
+          dma, bus_attrs{.by = initiator::cpu, .secure = false, .privileged = false}
+  })
+  {
+    auto const cpu = attrs.by == initiator::cpu;
+    CAPTURE(cpu);
+    for(auto const write : {false, true})
+    {
+      CAPTURE(write);
+      auto const all = run(attrs, write, false, bus_verdict::allow, 1, 0);
+      CHECK(all.done.has_value());
+      CHECK(all.bytes == in);
+      CHECK(all.checks == 1);
+      auto const all_words = run(attrs, write, true, bus_verdict::allow, 1, 0);
+      CHECK(all_words.checks == 8);
+      CHECK(all_words.done == all.done);
+      CHECK(all_words.bytes == all.bytes);
+
+      auto const ignored =
+          run(attrs, write, false, bus_verdict::read_zero_write_ignore, first + 0xc, first + 0x13);
+      CHECK(ignored.done.has_value());
+      CHECK(span_of(ignored.bytes, 0, 12) == span_of(in, 0, 12));
+      CHECK(
+          span_of(ignored.bytes, 12, 20)
+          == (write ? span_of(old, 12, 20) : std::vector<std::byte>(8)));
+      CHECK(span_of(ignored.bytes, 20, 32) == span_of(in, 20, 32));
+      CHECK(ignored.checks == 4);
+      auto const ignored_words =
+          run(attrs, write, true, bus_verdict::read_zero_write_ignore, first + 0xc, first + 0x13);
+      CHECK(ignored_words.done == ignored.done);
+      CHECK(ignored_words.bytes == ignored.bytes);
+
+      auto const halfway =
+          run(attrs, write, false, bus_verdict::read_zero_write_ignore, first + 0xe, first + 0x13);
+      CHECK(halfway.bytes == ignored.bytes);
+      CHECK(halfway.checks == 4);
+      auto const halfway_words =
+          run(attrs, write, true, bus_verdict::read_zero_write_ignore, first + 0xe, first + 0x13);
+      CHECK(halfway_words.done == halfway.done);
+      CHECK(halfway_words.bytes == halfway.bytes);
+
+      auto const refused =
+          run(attrs, write, false, bus_verdict::bus_error, first + 0x14, first + 0x17);
+      REQUIRE_FALSE(refused.done.has_value());
+      CHECK(refused.done.error() == core::block_error{popcorn::bus_error::denied, first + 0x14});
+      CHECK(span_of(refused.bytes, 0, 20) == span_of(in, 0, 20));
+      CHECK(span_of(refused.bytes, 20, 32) == span_of(old, 20, 32));
+      CHECK(refused.checks == 2);
+      auto const refused_words =
+          run(attrs, write, true, bus_verdict::bus_error, first + 0x14, first + 0x17);
+      CHECK(refused_words.done == refused.done);
+      CHECK(refused_words.bytes == refused.bytes);
+    }
+  }
+}
+
+TEST_CASE(
+    "a block read or write keeps its grant for the next block with the same attributes until a "
+    "memory policy change, and asks again for other attributes")
+{
+  auto const                      r   = booted(true);
+  auto&                           bus = services(r);
+  std::array<std::byte, 16>       out{};
+  std::array<std::byte, 16> const in{};
+  auto const cpu          = bus_attrs{.by = initiator::cpu, .secure = false, .privileged = true};
+  auto const unprivileged = bus_attrs{.by = initiator::cpu, .secure = false, .privileged = false};
+  REQUIRE(bus.read_block(sram + 0x100, out, cpu).has_value());
+  REQUIRE(bus.read_block(sram + 0x180, out, cpu).has_value());
+  REQUIRE(bus.write_block(sram + 0x100, in, cpu).has_value());
+  REQUIRE(bus.write_block(sram + 0x180, in, cpu).has_value());
+  CHECK(r.firewall->checks == 2);
+  REQUIRE(bus.read_block(sram + 0x100, out, unprivileged).has_value());
+  REQUIRE(bus.write_block(sram + 0x100, in, unprivileged).has_value());
+  CHECK(r.firewall->checks == 4);
+  REQUIRE(bus.read_block(sram + 0x100, out, unprivileged).has_value());
+  REQUIRE(bus.write_block(sram + 0x100, in, unprivileged).has_value());
+  CHECK(r.firewall->checks == 4);
+  services(r).memory_policy_changed();
+  REQUIRE(bus.read_block(sram + 0x100, out, unprivileged).has_value());
+  REQUIRE(bus.write_block(sram + 0x100, in, unprivileged).has_value());
+  CHECK(r.firewall->checks == 6);
 }
