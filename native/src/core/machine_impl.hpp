@@ -1675,8 +1675,9 @@ struct machine::run_state
   /**
    * @brief Hands a store into a read-only region to the model of its controller, a 64-bit store
    *        as two 4-byte stores, low address first, the second skipped after a bus error. A
-   *        store another master made and the model took is reported to the watches: CPU stores
-   *        reach them through the engine's write hook.
+   *        store the model took is reported to the watches, after the model call, when another
+   *        master made it or it reached a window. A CPU store into a region without a window
+   *        reaches the watches through the engine's write hook, before the model call.
    * @param region Region holding every byte of the store, its controller set.
    * @param addr Address of the store.
    * @param size Store size in bytes, 1, 2, 4 or 8.
@@ -1999,12 +2000,12 @@ struct machine::run_state
   [[nodiscard]] auto store_attrs(address addr) const -> bus_attrs;
 
   /**
-   * @brief The firewall's verdict on a CPU store to a window the engine maps without write, which
-   *        reaches on_bad_access before the bus filter: asked only when the window is open at the
-   *        state the engine serves and reaches the store, as the host store paths ask it after
-   *        the window gate. A read-zero verdict reports the store to the watches, unless the
-   *        engine's write hooks already reported it, for a store mapped_region::guest_store_runs
-   *        lets complete.
+   * @brief The firewall's verdict on an unaligned CPU store to a window the engine maps without
+   *        write. The engine judges an aligned store before its protection fault, an unaligned
+   *        one only byte by byte after it, so on_bad_access asks here once for the whole store, as
+   *        the host store paths do: only when the window is open at the state the engine serves
+   *        and reaches the store. A read-zero verdict reports the store to the watches and the
+   *        trace sinks.
    * @return The verdict, `allow` for a closed or out-of-extent window, which stays unmapped.
    */
   [[nodiscard, gnu::cold, gnu::noinline]] auto window_store_verdict(
@@ -2329,6 +2330,17 @@ struct machine::run_state
       std::uint32_t          value,
       bool                   write,
       initiator              by);
+
+  /**
+   * @brief Records a CPU access of memory to the trace sinks that take `mem` records, as their
+   *        engine hook does: for an access the bus filter served or a routed window store the
+   *        owner took, which no hook reports. Does nothing while no sink takes `mem` records.
+   * @param addr Guest address.
+   * @param size Bytes.
+   * @param value Value read or written.
+   * @param write Whether the access is a store.
+   */
+  void trace_memory(address addr, std::uint8_t size, std::uint32_t value, bool write);
 
   /**
    * @brief Tracks loops at a block starting at @p addr: at a backward branch within 256 bytes,

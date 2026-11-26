@@ -6,6 +6,7 @@
 #include <popcorn/core/services.hpp>
 #include <popcorn/core/snapshot.hpp>
 #include <popcorn/core/window.hpp>
+#include <popcorn/periph/firewall.hpp>
 #include <popcorn/periph/model.hpp>
 
 #include <doctest/doctest.h>
@@ -877,6 +878,91 @@ auto routed_window() -> core::window_request
   return {
       .name = "W0", .start = window_base, .size = 0x1'0000, .store = core::window_store::routed};
 }
+}
+
+namespace
+{
+class refusing_firewall final : public periph::bus_firewall
+{
+public:
+  explicit refusing_firewall(address denied) : denied_{denied}
+  {}
+
+  auto check_peripheral(std::size_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> periph::bus_verdict override
+  {
+    return periph::bus_verdict::allow;
+  }
+
+  [[nodiscard]] auto filters_memory() const -> bool override
+  {
+    return true;
+  }
+
+  auto memory_page(
+      address page,
+      std::uint32_t,
+      address,
+      popcorn::bus_attrs,
+      popcorn::arch::memory_op) -> periph::page_verdict override
+  {
+    return {.filter_data = page >= (denied_ & ~address{0xfff}) and page <= denied_};
+  }
+
+  auto check_memory(address at, std::uint8_t, popcorn::bus_attrs, popcorn::arch::memory_op op)
+      -> periph::bus_verdict override
+  {
+    return op == popcorn::arch::memory_op::write and at == denied_ ? periph::bus_verdict::bus_error
+                                                                   : periph::bus_verdict::allow;
+  }
+
+private:
+  address denied_;
+};
+
+auto booted_refusing(address denied, std::shared_ptr<refusing_firewall>& firewall) -> machine_under
+{
+  machine_under         out;
+  core::machine_options options;
+  options.faults = fault_policy::stop;
+  options.models.emplace(
+      "TESTDEV",
+      [&out, &firewall, denied](periph::model_context& ctx, popcorn::peripheral_desc const&)
+          -> std::shared_ptr<periph::model> {
+        out.model = std::make_shared<store_model>(ctx);
+        out.model->windows.push_back(&ctx.declare_window(routed_window()));
+        firewall = std::make_shared<refusing_firewall>(denied);
+        ctx.install_firewall(*firewall);
+        return out.model;
+      });
+  auto desc = m33_with([](popcorn::part_description& d) { d.regions[0].controller = "TESTDEV"; });
+  out.f     = std::make_unique<arch_fixture>(std::move(desc), "rom_store", std::move(options));
+  REQUIRE(out.f->run_to_stop().reason == stop_reason::user);
+  return out;
+}
+}
+
+TEST_CASE(
+    "popcorn takes a precise BusFault, CFSR and BFAR, for a store to a routed window the "
+    "firewall refuses under a stopping write watch, B3.27")
+{
+  std::shared_ptr<refusing_firewall> firewall;
+  auto                               m = booted_refusing(window_base + 0x40, firewall);
+  m.model->windows[0]->set_state({.mode = core::window_mode::open});
+  int        hits  = 0;
+  auto const watch = m.f->target->add_watch(
+      window_base + 0x40, 4, core::watch_kind::write, [&hits](core::watch_hit const&) {
+        ++hits;
+        return core::watch_action::stop;
+      });
+  auto const stopped = store(m, "str_entry", window_base + 0x40, 1);
+  CHECK(stopped.reason == stop_reason::fault);
+  REQUIRE(stopped.fault.has_value());
+  CHECK(stopped.fault->kind == popcorn::fault_kind::bus);
+  CHECK(stopped.fault->status == 0x8200);
+  CHECK(stopped.fault->fault_address == window_base + 0x40);
+  CHECK(hits == 0);
+  CHECK(m.model->stores.empty());
 }
 
 TEST_CASE(

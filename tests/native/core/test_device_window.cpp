@@ -3195,124 +3195,299 @@ TEST_CASE(
   }
 }
 
+namespace
+{
+enum class store_target : std::uint8_t
+{
+  sram,
+  direct,
+  routed,
+  unwritable,
+};
+
+constexpr popcorn::address filtered_sram = 0x2000'8040;
+
+struct store_rig
+{
+  rig                                      f;
+  popcorn::address                         at;
+  std::vector<core::watch_hit>             hits{};
+  std::vector<popcorn::core::trace_record> records{};
+  std::optional<core::hook_handle>         watch{};
+  std::optional<core::hook_handle>         sink{};
+
+  store_rig(store_target target, bool live, core::watch_action action = core::watch_action::resume)
+      : f{{{.name       = "W0",
+            .start      = base,
+            .size       = 0x1'0000,
+            .store      = target == store_target::routed ? core::window_store::routed
+                                                         : core::window_store::direct,
+            .executable = true}},
+          live,
+          {},
+          true,
+          true},
+        at{target == store_target::sram ? filtered_sram : base + 0x40}
+  {
+    auto& firewall     = f.gater->firewall;
+    firewall.page_from = filtered_sram & ~0xfffu;
+    firewall.page      = {.filter_data = true};
+    f.window().set_state(
+        {.mode = core::window_mode::open, .write = target != store_target::unwritable});
+    REQUIRE(f.target->mem().write(at, 4, 0xaaaa'aaaa).has_value());
+    REQUIRE(f.target->mem().write(at + 4, 4, 0xbbbb'bbbb).has_value());
+    watch = f.target->add_watch(
+        at, 8, core::watch_kind::access, [this, action](core::watch_hit const& hit) {
+          hits.push_back(hit);
+          return action;
+        });
+    sink = f.target->add_trace_sink(
+        {
+            popcorn::core::trace_kind::mem
+    },
+        [this](std::span<popcorn::core::trace_record const> batch) {
+          records.insert(records.end(), batch.begin(), batch.end());
+        },
+        {{.name = "code", .start = sram_code, .size = 0x40}});
+  }
+
+  void refuse(popcorn::address first, popcorn::address end, popcorn::periph::bus_verdict verdict)
+  {
+    auto& firewall       = f.gater->firewall;
+    firewall.deny_first  = first;
+    firewall.deny_end    = end;
+    firewall.deny_reads  = true;
+    firewall.deny_writes = true;
+    firewall.verdict     = verdict;
+  }
+
+  auto store(std::uint16_t insn, popcorn::address to, std::uint32_t value) -> popcorn::stop
+  {
+    f.put16(sram_code, {insn, 0xbe00});
+    f.set("r1", to);
+    f.set("r2", value);
+    return f.run_from(sram_code);
+  }
+
+  [[nodiscard]] auto traced(popcorn::address from, bool write) const -> std::ptrdiff_t
+  {
+    return std::ranges::count_if(records, [&](auto const& record) {
+      return record.payload[1] >= from
+         and record.payload[1] < from + 8
+         and ((record.flags & popcorn::core::trace_write_flag) != 0) == write;
+    });
+  }
+};
+}
+
 TEST_CASE(
-    "popcorn asks the firewall about a CPU store to a routed or unwritable window as about a DMA "
-    "store, before the route or the refusal")
+    "popcorn reports a CPU store to a watched word as a DMA store, once when allowed or read-zero, "
+    "never when refused with a bus error or by the owner, on SRAM and every window kind")
 {
   using popcorn::periph::bus_verdict;
+  using enum store_target;
   struct leg
   {
-    std::string_view   name;
-    core::window_store store;
-    bool               write;
-    bus_verdict        verdict;
-    bool               cpu_done;
-    bool               dma_done;
-    int                calls;
-    int                cpu_hits;
-    int                dma_hits;
+    store_target target;
+    bus_verdict  verdict;
+    bool         owner_refuses{};
   };
-  using enum core::window_store;
-  using enum bus_verdict;
-  auto const legs = std::to_array<leg>({
-      {.name     = "routed, read-zero",
-       .store    = routed,
-       .write    = true,
-       .verdict  = read_zero_write_ignore,
-       .cpu_done = true,
-       .dma_done = true,
-       .calls    = 0,
-       .cpu_hits = 1,
-       .dma_hits = 1},
-      {.name     = "routed, bus error, the engine's write hook reports the store before the fault",
-       .store    = routed,
-       .write    = true,
-       .verdict  = bus_error,
-       .cpu_done = false,
-       .dma_done = false,
-       .calls    = 0,
-       .cpu_hits = 1,
-       .dma_hits = 0},
-      {.name     = "routed, allowed",
-       .store    = routed,
-       .write    = true,
-       .verdict  = allow,
-       .cpu_done = true,
-       .dma_done = true,
-       .calls    = 1,
-       .cpu_hits = 1,
-       .dma_hits = 1},
-      {.name     = "unwritable, read-zero",
-       .store    = direct,
-       .write    = false,
-       .verdict  = read_zero_write_ignore,
-       .cpu_done = true,
-       .dma_done = true,
-       .calls    = 0,
-       .cpu_hits = 1,
-       .dma_hits = 1},
-      {.name     = "unwritable, bus error",
-       .store    = direct,
-       .write    = false,
-       .verdict  = bus_error,
-       .cpu_done = false,
-       .dma_done = false,
-       .calls    = 0,
-       .cpu_hits = 0,
-       .dma_hits = 0},
-      {.name     = "unwritable, allowed",
-       .store    = direct,
-       .write    = false,
-       .verdict  = allow,
-       .cpu_done = false,
-       .dma_done = false,
-       .calls    = 0,
-       .cpu_hits = 0,
-       .dma_hits = 0},
-  });
+  std::vector<leg> legs;
+  for(auto const target : {sram, direct, routed, unwritable})
+  {
+    for(auto const verdict :
+        {bus_verdict::allow, bus_verdict::read_zero_write_ignore, bus_verdict::bus_error})
+    {
+      legs.push_back({target, verdict});
+    }
+  }
+  legs.push_back({routed, bus_verdict::allow, true});
   for(bool const live : {false, true})
   {
     CAPTURE(live);
     for(auto const& one : legs)
     {
-      CAPTURE(one.name);
-      auto declared  = view_window();
-      declared.store = one.store;
-      rig   f{{declared}, live, {}, true};
-      auto& firewall       = f.gater->firewall;
-      auto& services       = core::machine_internals::services(*f.target);
-      firewall.page_from   = base;
-      firewall.page        = {.filter_data = true};
-      firewall.deny_first  = base;
-      firewall.deny_end    = base + 0x1000;
-      firewall.deny_writes = one.verdict != bus_verdict::allow;
-      firewall.verdict     = one.verdict;
-      REQUIRE(f.target->mem().write(base + 0x40, 4, 0xaaaa'aaaa).has_value());
-      f.window().set_state({.mode = core::window_mode::open, .write = one.write});
-      int        hits  = 0;
-      auto const watch = f.target->add_watch(
-          base + 0x40, 4, core::watch_kind::write, [&hits](core::watch_hit const&) {
-            ++hits;
-            return core::watch_action::resume;
-          });
-      f.put16(sram_code, {0x600a, 0xbe00});
-      f.set("r1", base + 0x40);
-      f.set("r2", 0x1234'5678);
-      auto const cpu = f.run_from(sram_code).reason;
-      CHECK((cpu == popcorn::stop_reason::user) == one.cpu_done);
-      CHECK(hits == one.cpu_hits);
-      hits = 0;
+      CAPTURE(static_cast<int>(one.target));
+      CAPTURE(one.verdict);
+      CAPTURE(one.owner_refuses);
+      store_rig r{one.target, live};
+      auto&     firewall = r.f.gater->firewall;
+      auto&     services = core::machine_internals::services(*r.f.target);
+      r.refuse(r.at, r.at + 4, one.verdict);
+      if(one.owner_refuses)
+      {
+        r.f.gater->store_error = popcorn::bus_error::denied;
+      }
+      auto const done     = one.verdict == bus_verdict::read_zero_write_ignore
+                         or (one.verdict == bus_verdict::allow
+                             and one.target != unwritable
+                             and not one.owner_refuses);
+      auto const reported = done;
+      auto const lands =
+          one.verdict == bus_verdict::allow and (one.target == sram or one.target == direct);
+      auto const calls      = one.target == routed and one.verdict == bus_verdict::allow ? 1 : 0;
+      firewall.memory_calls = 0;
+      auto const cpu        = r.store(0x600a, r.at, 0x1234'5678);
+      CHECK((cpu.reason == popcorn::stop_reason::user) == done);
       CHECK(firewall.memory_calls == 1);
-      CHECK(f.gater->memory_writes == one.calls);
-      CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
-      firewall.memory_calls  = 0;
-      f.gater->memory_writes = 0;
-      auto const dma         = services.write(base + 0x40, 4, 0x1234'5678, dma_attrs);
-      CHECK(dma.has_value() == one.dma_done);
-      CHECK(hits == one.dma_hits);
+      CHECK(r.f.gater->memory_writes == calls);
+      CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
+      REQUIRE(r.hits.size() == (reported ? 1u : 0u));
+      if(reported)
+      {
+        CHECK(r.hits[0].value == 0x1234'5678);
+        CHECK(r.hits[0].by == popcorn::initiator::cpu);
+        CHECK(r.hits[0].pc == sram_code);
+      }
+      CHECK(r.traced(r.at, true) == (reported ? 1 : 0));
+
+      REQUIRE(r.f.target->mem().write(r.at, 4, 0xaaaa'aaaa).has_value());
+      r.hits.clear();
+      firewall.memory_calls    = 0;
+      r.f.gater->memory_writes = 0;
+      auto const dma           = services.write(r.at, 4, 0x1234'5678, dma_attrs);
+      CHECK(dma.has_value() == done);
       CHECK(firewall.memory_calls == 1);
-      CHECK(f.gater->memory_writes == one.calls);
-      CHECK(f.target->mem().read(base + 0x40, 4).value() == 0xaaaa'aaaa);
+      CHECK(r.f.gater->memory_writes == calls);
+      CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
+      REQUIRE(r.hits.size() == (reported ? 1u : 0u));
+      if(reported)
+      {
+        CHECK(r.hits[0].value == 0x1234'5678);
+        CHECK(r.hits[0].by == popcorn::initiator::dma);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn takes the BusFault of a store the firewall refuses with a bus error under a "
+    "stopping write watch, on SRAM and a routed window")
+{
+  for(bool const live : {false, true})
+  {
+    for(auto const target : {store_target::sram, store_target::routed})
+    {
+      CAPTURE(live);
+      CAPTURE(static_cast<int>(target));
+      store_rig r{target, live, core::watch_action::stop};
+      r.refuse(r.at, r.at + 4, popcorn::periph::bus_verdict::bus_error);
+      auto const stopped = r.store(0x600a, r.at, 0x1234'5678);
+      CHECK(stopped.reason == popcorn::stop_reason::fault);
+      REQUIRE(stopped.fault.has_value());
+      CHECK(stopped.where.pc == sram_code);
+      CHECK(r.hits.empty());
+      CHECK(r.f.gater->memory_writes == 0);
+      CHECK(r.f.target->mem().read(r.at, 4).value() == 0xaaaa'aaaa);
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn traces a CPU load and store the firewall reads as zero, and none it refuses "
+    "with a bus error")
+{
+  using popcorn::periph::bus_verdict;
+  for(bool const live : {false, true})
+  {
+    for(auto const verdict : {bus_verdict::read_zero_write_ignore, bus_verdict::bus_error})
+    {
+      CAPTURE(live);
+      CAPTURE(verdict);
+      store_rig r{store_target::sram, live};
+      r.refuse(r.at, r.at + 4, verdict);
+      auto const zero = verdict == bus_verdict::read_zero_write_ignore;
+      std::ignore     = r.store(0x600a, r.at, 0x1234'5678);
+      std::ignore     = r.store(0x680a, r.at, 0);
+      CHECK(r.traced(r.at, true) == (zero ? 1 : 0));
+      CHECK(r.traced(r.at, false) == (zero ? 1 : 0));
+      if(zero)
+      {
+        auto const load = std::ranges::find_if(r.records, [&](auto const& record) {
+          return record.payload[1] == r.at
+             and (record.flags & popcorn::core::trace_write_flag) == 0;
+        });
+        REQUIRE(load != r.records.end());
+        CHECK(load->payload[2] == 0);
+        auto const stored = std::ranges::find_if(r.records, [&](auto const& record) {
+          return record.payload[1] == r.at
+             and (record.flags & popcorn::core::trace_write_flag) != 0;
+        });
+        REQUIRE(stored != r.records.end());
+        CHECK(stored->payload[2] == 0x1234'5678);
+        CHECK(stored->payload[0] == sram_code);
+        CHECK(load->payload[0] == sram_code);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "popcorn reports the read-zero bytes of an unaligned CPU store one by one and no whole "
+    "store, the whole store once when every byte is allowed")
+{
+  using popcorn::periph::bus_verdict;
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    store_rig r{store_target::sram, live};
+    REQUIRE(r.store(0x600a, r.at + 2, 0x1122'3344).reason == popcorn::stop_reason::user);
+    REQUIRE(r.hits.size() == 1);
+    CHECK(r.hits[0].addr == r.at + 2);
+    CHECK(r.hits[0].size == 4);
+    CHECK(r.f.target->mem().read(r.at, 4).value() == 0x3344'aaaa);
+    CHECK(r.f.target->mem().read(r.at + 4, 4).value() == 0xbbbb'1122);
+
+    store_rig refused{store_target::sram, live};
+    refused.refuse(refused.at + 3, refused.at + 4, bus_verdict::read_zero_write_ignore);
+    REQUIRE(
+        refused.store(0x600a, refused.at + 2, 0x1122'3344).reason == popcorn::stop_reason::user);
+    REQUIRE(refused.hits.size() == 1);
+    CHECK(refused.hits[0].addr == refused.at + 3);
+    CHECK(refused.hits[0].size == 1);
+    CHECK(refused.hits[0].value == 0x33);
+    CHECK(refused.f.target->mem().read(refused.at, 4).value() == 0xaa44'aaaa);
+    CHECK(refused.f.target->mem().read(refused.at + 4, 4).value() == 0xbbbb'1122);
+  }
+}
+
+TEST_CASE(
+    "popcorn asks the firewall once about an unaligned CPU store to a routed window before the "
+    "route, which takes the whole store")
+{
+  using popcorn::periph::bus_verdict;
+  for(bool const live : {false, true})
+  {
+    for(auto const verdict :
+        {bus_verdict::allow, bus_verdict::read_zero_write_ignore, bus_verdict::bus_error})
+    {
+      CAPTURE(live);
+      CAPTURE(verdict);
+      store_rig r{store_target::routed, live};
+      auto&     firewall = r.f.gater->firewall;
+      r.refuse(r.at, r.at + 8, verdict);
+      auto const done       = verdict != bus_verdict::bus_error;
+      firewall.memory_calls = 0;
+      auto const cpu        = r.store(0x600a, r.at + 2, 0x1122'3344);
+      CHECK((cpu.reason == popcorn::stop_reason::user) == done);
+      CHECK(firewall.memory_calls == 1);
+      REQUIRE(firewall.memory_attrs.size() >= 1);
+      CHECK(firewall.memory_attrs.back().at == r.at + 2);
+      auto const routed = verdict == bus_verdict::allow;
+      REQUIRE(r.f.gater->stores.size() == (routed ? 1u : 0u));
+      if(routed)
+      {
+        CHECK(r.f.gater->stores[0].addr == r.at + 2);
+        CHECK(r.f.gater->stores[0].size == 4);
+        CHECK(r.f.gater->stores[0].value == 0x1122'3344);
+      }
+      REQUIRE(r.hits.size() == (done ? 1u : 0u));
+      if(done)
+      {
+        CHECK(r.hits[0].addr == r.at + 2);
+        CHECK(r.hits[0].size == 4);
+      }
+      CHECK(r.traced(r.at, true) == (done ? 1 : 0));
     }
   }
 }

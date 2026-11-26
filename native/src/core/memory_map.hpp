@@ -337,9 +337,10 @@ struct machine::mapped_region
       -> bool pre(contains(addr, size));
 
   /**
-   * @brief Whether a guest store to the region completes, as a watch or a trace sink reports it,
-   *        by the state the engine mapping serves. A store the window refuses or cannot reach
-   *        faults and is not reported.
+   * @brief Whether a guest store to the region completes in its bytes, so the engine's write
+   *        hooks report it to a watch or a trace sink, by the state the engine mapping serves. A
+   *        store the window refuses or cannot reach faults and is not reported. A routed store is
+   *        reported by the machine once the owner took it.
    * @param addr First guest address.
    * @param size Bytes, 1 to 4.
    */

@@ -99,6 +99,49 @@ auto constant_read(uc_engine*, std::uint64_t, unsigned, void*) noexcept -> std::
 void ignore_write(uc_engine*, std::uint64_t, unsigned, std::uint64_t, void*) noexcept
 {}
 
+void ignore_hooked_write(uc_engine*, uc_mem_type, std::uint64_t, int, std::int64_t, void*) noexcept
+{}
+
+auto filter_store_page(
+    uc_engine*,
+    std::uint64_t page,
+    std::uint64_t,
+    uc_mem_attrs,
+    uc_mem_type,
+    void*) noexcept -> unsigned
+{
+  return page >= (sram_data & ~std::uint64_t{0xfff}) and page < sram_data + 0x1000
+           ? unsigned{UC_BUS_FILTER_DATA}
+           : 0u;
+}
+
+auto allow_access(
+    uc_engine*,
+    std::uint64_t,
+    unsigned,
+    uc_mem_attrs,
+    uc_mem_type,
+    std::uint64_t*,
+    void*) noexcept -> int
+{
+  return UC_BUS_ALLOW;
+}
+
+void hook_stores(uc_engine* engine)
+{
+  uc_hook hook{};
+  check(
+      uc_hook_add(
+          engine, &hook, UC_HOOK_MEM_WRITE, reinterpret_cast<void*>(&ignore_hooked_write), nullptr,
+          sram_data, sram_data + 3),
+      "write hook");
+}
+
+void filter_stores(uc_engine* engine)
+{
+  check(uc_ctl_bus_filter(engine, &filter_store_page, &allow_access, nullptr), "bus filter");
+}
+
 auto raw_engine() -> core::engine_handle
 {
   auto handle = core::open_engine(
@@ -396,6 +439,26 @@ auto main(int argc, char** argv) -> int
              });
        }                                                                                                    },
       {"store-no-hook",           [] { return raw_loop("store_entry", "store_done", sram_data); }           },
+      {"store-write-hook",
+       [] {
+         return raw_loop(
+             "store_entry", "store_done", sram_data,
+             [](uc_engine* engine, core::exact_pc_hook&) { hook_stores(engine); });
+       }                                                                                                    },
+      {"store-filter",
+       [] {
+         return raw_loop(
+             "store_entry", "store_done", sram_data,
+             [](uc_engine* engine, core::exact_pc_hook&) { filter_stores(engine); });
+       }                                                                                                    },
+      {"store-filter-write-hook",
+       [] {
+         return raw_loop(
+             "store_entry", "store_done", sram_data, [](uc_engine* engine, core::exact_pc_hook&) {
+               filter_stores(engine);
+               hook_stores(engine);
+             });
+       }                                                                                                    },
       {"store-exact-pc",
        [acquire] { return raw_loop("store_entry", "store_done", sram_data, acquire); }                      },
       {"store-released",

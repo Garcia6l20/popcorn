@@ -819,10 +819,10 @@ auto machine::run_state::window_store_verdict(
       handler_scope const scope{in_handler};
       return firewall->check_memory(addr, size, store_attrs(addr), arch::memory_op::write);
     });
-    if(verdict == periph::bus_verdict::read_zero_write_ignore
-       and not region.guest_store_runs(addr, size))
+    if(verdict == periph::bus_verdict::read_zero_write_ignore)
     {
       note_watched(addr, size, value, true, initiator::cpu);
+      trace_memory(addr, size, value, true);
     }
     return false;
   });
@@ -868,12 +868,19 @@ auto machine::run_state::on_bus_access(
       return UC_BUS_RAZ_WI;
     }
   }
-  if(verdict == periph::bus_verdict::read_zero_write_ignore and type != UC_MEM_WRITE)
+  if(verdict == periph::bus_verdict::read_zero_write_ignore)
   {
-    *value = 0;
+    auto const write = type == UC_MEM_WRITE;
+    if(not write)
+    {
+      *value = 0;
+    }
     run.guarded([&] {
-      run.note_watched(
-          static_cast<address>(addr), static_cast<std::uint8_t>(size), 0, false, initiator::cpu);
+      auto const at    = static_cast<address>(addr);
+      auto const bytes = static_cast<std::uint8_t>(size);
+      auto const seen  = static_cast<std::uint32_t>(*value) & size_mask(size);
+      run.note_watched(at, bytes, seen, write, initiator::cpu);
+      run.trace_memory(at, bytes, seen, write);
       return false;
     });
   }
@@ -1102,7 +1109,7 @@ auto machine::run_state::dispatch_controller_write(
     done = word(addr + 4, 4, static_cast<std::uint32_t>(value >> 32));
   }
   after_model(hz);
-  if(done and by != initiator::cpu)
+  if(done and (by != initiator::cpu or region.gate))
   {
     note_watched(addr, size, static_cast<std::uint32_t>(value), true, by);
   }

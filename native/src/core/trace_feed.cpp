@@ -590,14 +590,27 @@ void machine::run_state::on_sink_access(
     {
       seen = 0;
     }
-    auto const pc = run.arch->pc();
-    run.emit(
-        {
-            .kind = trace_kind::mem, .flags = mem_flags(bytes, write), .payload = {pc, at, seen}
-    },
-        pc, false);
+    run.trace_memory(at, bytes, seen, write);
     return false;
   });
+}
+
+void machine::run_state::trace_memory(
+    address       addr,
+    std::uint8_t  size,
+    std::uint32_t value,
+    bool          write)
+{
+  if(not sink_mem_active)
+  {
+    return;
+  }
+  auto const pc = arch->pc();
+  emit(
+      {
+          .kind = trace_kind::mem, .flags = mem_flags(size, write), .payload = {pc, addr, value}
+  },
+      pc, false);
 }
 
 auto machine::add_trace_sink(

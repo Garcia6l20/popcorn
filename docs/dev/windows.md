@@ -64,9 +64,17 @@ For a CPU, DMA or filtered debugger data access the machine asks, in order:
    `write`: `direct` writes the bytes, `routed` calls the owner's `on_memory_write`, `fault` and
    `write` clear refuse the store.
 
-The engine and the host paths follow the same order, also for a CPU store to a window the engine
-maps without write, which reaches the core through the engine's protection fault. The firewall
-comes before the view as MPCWM1 comes before OTFDEC in RM0481 Figure 1.
+The engine and the host paths follow the same order. The engine asks the firewall before its
+write hooks and before the protection fault of a window it maps without write, for a store as for
+a load, so a routed or unwritable window's store is judged first. An unaligned store reaches the
+protection fault whole, before the engine judges its bytes: the machine then asks the firewall
+once for the whole store, as the host paths do. The firewall comes before the view as MPCWM1
+comes before OTFDEC in RM0481 Figure 1.
+
+Watches and trace sinks see the same accesses on every path. An access the firewall refuses with
+a bus error reaches neither. A read-zero access reaches both, with 0 for a load and the written
+value for a store. A routed store reaches them once the owner's `on_memory_write` took it, and a
+store the owner refuses reaches neither.
 
 For an instruction fetch, a closed or out-of-extent page faults with no firewall call. An open page
 is judged by the firewall's `memory_page` when the engine maps it, so a fetch the firewall refuses

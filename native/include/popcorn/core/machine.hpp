@@ -805,7 +805,11 @@ public:
    *        every address that maps the watched bytes: the memory region and its aliases, the
    *        peripheral window and its alias windows. An access that overlaps the range hits it,
    *        whichever address it starts at. watch_hit::addr is the address accessed. While any
-   *        watch exists, every guest load and store pays for a memory hook.
+   *        watch exists, every guest load and store pays for a memory hook. The CPU and DMA
+   *        report the same accesses: an access the bus firewall refuses with
+   *        periph::bus_verdict::bus_error hits no watch, one it reads as zero hits with 0 for a
+   *        load and the written value for a store, and a store routed to a window's owner hits
+   *        once the owner took it.
    * @param at First watched address.
    * @param size Watched bytes, at least 1.
    * @param kind Accesses reported.

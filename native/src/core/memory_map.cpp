@@ -501,7 +501,7 @@ auto machine::mapped_region::guest_store_runs(address addr, std::uint8_t size) c
       break;
   }
   return view.write
-     and gate->store != window_store::fault
+     and gate->store == window_store::direct
      and window_gate::reaches(view, desc->size, addr - desc->start, size);
 }
 

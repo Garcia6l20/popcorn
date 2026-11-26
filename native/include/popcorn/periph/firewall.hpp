@@ -17,7 +17,9 @@ namespace popcorn::periph
  *        write. `bus_error` fails the access with bus_error::denied: for a CPU access a precise
  *        BusFault at the instruction, the access not done, with the access address in BFAR, a
  *        transfer error for a DMA access, the error itself for a debugger access. A model's own
- *        bus error stays an imprecise BusFault at the next block boundary.
+ *        bus error stays an imprecise BusFault at the next block boundary. For memory the same
+ *        holds: a read-zero access reaches the watches and the trace sinks, a refused one
+ *        reaches neither.
  */
 enum class[[= reflex::derive{reflex::Format}]] bus_verdict : std::uint8_t
 {
@@ -152,7 +154,8 @@ struct POPCORN_API bus_firewall
    *        data, a host access by the CPU or DMA initiator, or a filtered debugger access.
    *        Called when filters_memory() is true or the machine holds a window declared with
    *        `data_view`. The default allows every access.
-   * @param at Bus address, aligned to @p size.
+   * @param at Bus address, aligned to @p size, except for an unaligned CPU store to a window the
+   *        engine maps without write, asked once for the whole store.
    * @param size Access size in bytes, 1, 2 or 4.
    * @param attrs Attributes of the transaction, the same on every path for the same access.
    *        `secure` is false for every access on a machine without TrustZone, as

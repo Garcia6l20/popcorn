@@ -803,7 +803,10 @@ auto machine::run_state::on_bad_access(
     auto const* const region = mapped_region::find(
         run.owner.memory_, static_cast<address>(addr), static_cast<std::size_t>(size));
     auto verdict = periph::bus_verdict::allow;
-    if(region != nullptr and region->gate and run.memory_filter) [[unlikely]]
+    if(region != nullptr
+       and region->gate
+       and run.memory_filter
+       and (addr & static_cast<std::uint64_t>(size - 1)) != 0) [[unlikely]]
     {
       verdict = run.window_store_verdict(
           *region, static_cast<address>(addr), static_cast<std::uint8_t>(size),
@@ -826,6 +829,12 @@ auto machine::run_state::on_bad_access(
         if(not done)
         {
           run.record_bus_fault(static_cast<address>(addr), arch::memory_op::write);
+        }
+        else if(region->gate)
+        {
+          run.trace_memory(
+              static_cast<address>(addr), static_cast<std::uint8_t>(size),
+              static_cast<std::uint32_t>(value), true);
         }
         return false;
       });
