@@ -4,6 +4,7 @@
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/member_link.hpp>
 #include <popcorn/core/types.hpp>
+#include <popcorn/core/wall_pacer.hpp>
 #include <popcorn/core/window_barrier.hpp>
 #include <popcorn/export.hpp>
 
@@ -158,7 +159,10 @@ private:
  *        is held and it advances to the system's decision after each barrier.
  *
  *        Lock order: the system mutex first, taken only by threads that are not host threads,
- *        then at most one host mutex at a time. Host threads never take it.
+ *        then at most one host mutex at a time. Host threads never take it. The wall pacer of a
+ *        paced resume takes no mutex: resume() sets it up while paused, and only the barrier
+ *        completion writes its anchor, while every other member blocks in the barrier, so the
+ *        barrier orders that write before every member's read in the next window.
  */
 class POPCORN_API system
 {
@@ -177,16 +181,22 @@ public:
    * @param before_sleep Called on a member's host thread with its index right before it asks
    *        its host to sleep on IDLE inside open goals, holding nothing, for tests that wake it
    *        in that window. A throw fails the member with that error, the member wakes the
-   *        others and the system pauses on it.
+   *        others and the system pauses on it. The sleep of a paced resume waiting for the wall
+   *        clock does not call it.
+   * @param wall_now The wall clock of paced resumes, read on the members' host threads, also
+   *        concurrently, and in the barrier completion: it takes no lock and does not throw.
+   *        Empty for std::chrono::steady_clock::now. The members' hosts read their own clock,
+   *        host_hooks::wall_now, which must be the same one.
    * @throws machine_busy when a member is busy.
    */
   system(
-      std::vector<member_ref>                    members,
-      std::vector<std::shared_ptr<member_link>>  links,
-      slice_bounds                               bounds         = {},
-      std::move_only_function<void(std::size_t)> before_arrival = {},
-      std::move_only_function<void(std::size_t)> before_sleep   = {}) pre(not members.empty())
-      pre(not links.empty());
+      std::vector<member_ref>                                                members,
+      std::vector<std::shared_ptr<member_link>>                              links,
+      slice_bounds                                                           bounds         = {},
+      std::move_only_function<void(std::size_t)>                             before_arrival = {},
+      std::move_only_function<void(std::size_t)>                             before_sleep   = {},
+      std::move_only_function<std::chrono::steady_clock::time_point() const> wall_now       = {})
+      pre(not members.empty()) pre(not links.empty());
 
   /** @brief Closes, waits for every member to park and for the last pause's callbacks to
    *         return, then unlinks the hosts. Not on a host thread, holding no host mutex. In a
@@ -234,7 +244,19 @@ public:
    *        drains the wires up to its point before it is decided, so an error a wire dates before
    *        the delivered entry comes first. A member stop delivered without a member goal leaves
    *        it undecided as a goal's stop does.
+   * @param paced Paces this resume against the wall clock. The system's position is its last
+   *        completed barrier. A paced resume anchors the wall clock at the pending barrier,
+   *        except after a paced resume with no load() since, whose anchor it keeps. Each member
+   *        runs the window ending at barrier B only once the wall clock allows B. Until then it
+   *        sleeps until the wall clock allows B plus one pacing::slice, or until a command, a
+   *        stamp, a watched descriptor or wake() wakes it. A pause request is taken at the
+   *        barrier of the next window the wall clock allows. Each barrier completion drops the
+   *        lag beyond one pacing::slice. A member ends a window ahead of the wall clock by at
+   *        most the block or idle step it takes across the barrier, and system time lags the
+   *        wall clock by at most one pacing::slice plus Q plus the host time of one window.
+   *        Empty for a resume as fast as the members emulate, which also drops the anchor.
    * @return Completes once every member parked, from the last host thread to park.
+   * @throws std::invalid_argument when @p paced has a pacing::slice of 0 or less.
    * @throws std::logic_error before start(), while a resume is in flight, with an undecided
    *         member, after finish(), or after an error pause stopped the system.
    * @throws emulation_error when a member was reset behind the system's back since the last
@@ -242,8 +264,14 @@ public:
    * @throws machine_closed after close(), or once a member's host refused a goal, which ends
    *         the system: the members already started park and the pause completes closed.
    */
-  auto resume(held_system const& held, std::optional<sys_time> system_until = {})
-      -> host_future<pause> pre(held.holds(*this));
+  auto resume(
+      held_system const&      held,
+      std::optional<sys_time> system_until = {},
+      std::optional<pacing>   paced        = {}) -> host_future<pause> pre(held.holds(*this));
+
+  /** @brief Whether the resume in flight is paced: false while paused, also after a paced
+   * resume completed. */
+  [[nodiscard]] auto paced(held_system const& held) const -> bool pre(held.holds(*this));
 
   /**
    * @brief Gives member @p member a goal while paused. It starts at the member's position: a

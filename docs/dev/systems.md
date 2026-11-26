@@ -156,6 +156,38 @@ stop conditions, so input that lands during the move is taken at the IDLE point 
 resumes, and a stop or an error raised on the way is recorded at that point. The IDLE decision
 stands: the members' quiet state fixed it before the move.
 
+## Pacing on wall time
+
+`system::resume` takes an optional `pacing`. A paced resume makes system time follow the wall
+clock, on a `wall_pacer` held by the system, with a slice `S` of `pacing::slice`, 10 ms by
+default.
+
+- The system's position is its last completed barrier, the same for every member. A member's
+  own clock stands while its core sleeps quiescent, so it does not measure the system's
+  progress.
+- A paced resume anchors the wall clock at the pending barrier. The next paced resume keeps the
+  anchor, so wall time spent paused counts. An unpaced resume or a `load` drops it.
+- Each member gates every window before it runs it, quiescent or not: the window ending at
+  barrier `B` runs only once the wall clock allows `B`. Otherwise the member sleeps in
+  `host_state::pace_wait` until the wall clock allows `B` plus one slice, so it runs about
+  `S / Q` windows in a row and then sleeps once. `before_sleep` is not called for that sleep.
+- A member woken early, by a command, a stamp, a watched descriptor or a wake, gates again at
+  once. When the window may run, it runs it and wakes the other members to gate too, so a pty
+  byte is taken within one window. When it may not, the member sleeps until the wall clock
+  allows `B`. A pause request wakes every member the same way and is taken at the next barrier
+  the wall clock allows.
+- The barrier completion drops the lag beyond one slice: it moves the anchor so the wall clock
+  allows at most the completed barrier plus one slice. It reads the clock and never sleeps.
+- No member is capped inside a window. With `Q` above `S` a window runs only once the wall
+  clock passed its end, so system time lags the wall clock by at most `S + Q` plus the host
+  time of one window, and a member passes the barrier by at most the block or idle step that
+  crosses it.
+- The anchor takes no mutex. `resume` sets it while every member is parked, and only the
+  barrier completion writes it afterwards, while every other member blocks in the barrier, so
+  the barrier orders that write before the reads of the next window.
+- The clock is a `system` constructor argument, empty for `steady_clock::now`. Tests pass a fake
+  clock there and the same one to every member host through `host_hooks::wall_now`.
+
 ## Locks
 
 The system has one mutex. Only threads that are not host threads take it, and a thread holding

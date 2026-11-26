@@ -32,6 +32,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -4014,4 +4015,359 @@ TEST_CASE(
     return std::pair{at_pause, later};
   };
   CHECK(after(true) == after(false));
+}
+
+namespace
+{
+using wall_time = std::chrono::steady_clock::time_point;
+
+constexpr std::int64_t   pace_ps   = 10 * ms_ps;
+constexpr std::uint32_t  tick_kind = 11;
+constexpr std::uint64_t  tick_each = 4'000;
+constexpr core::sys_time paced_end{50 * ms_ps};
+
+class ticking_arch final : public popcorn::testing::test_arch
+{
+public:
+  using test_arch::test_arch;
+
+  void on_event(std::uint32_t kind, std::uint64_t payload) override
+  {
+    test_arch::on_event(kind, payload);
+    if(kind == tick_kind)
+    {
+      std::ignore = attached_events().schedule(
+          icount{attached_clock().now().value + tick_each}, tick_kind, payload + 1);
+    }
+  }
+};
+
+auto settles(std::function_ref<bool()> reached) -> bool
+{
+  auto const until = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+  while(not reached())
+  {
+    if(std::chrono::steady_clock::now() > until)
+    {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds{100});
+  }
+  return true;
+}
+
+struct paced_rig
+{
+  std::atomic<std::int64_t>                          wall_ns{0};
+  std::atomic<std::uint64_t>                         reads{0};
+  std::atomic<std::int64_t>                          barrier{0};
+  std::atomic<int>                                   sleeps{0};
+  std::array<int, 2>                                 input{-1, -1};
+  std::int64_t                                       q;
+  std::vector<ticking_arch*>                         modules{};
+  rig                                                r{};
+  std::vector<core::host_future<core::goal_reached>> goals{};
+  core::host_future<core::pause>                     pending{};
+
+  explicit paced_rig(std::int64_t latency, bool busy = false) : q{latency}
+  {
+    REQUIRE(::pipe2(input.data(), O_NONBLOCK | O_CLOEXEC) == 0);
+    for(std::size_t index = 0; index < 2; ++index)
+    {
+      auto const                                      runs = busy and index == 0;
+      popcorn::testing::machine_fixture<ticking_arch> f{
+          m33(), runs ? "alu" : "idle", core::machine_options{}};
+      f.set("pc", sym(runs ? "alu" : "idle", runs ? "alu_entry" : "idle_forever"));
+      f.set("r0", 0);
+      std::ignore = f.module->attached_events().schedule(
+          icount{f.target->virtual_clock().now().value + tick_each}, tick_kind, 0);
+      modules.push_back(f.module);
+      std::vector<std::unique_ptr<core::machine>> machines;
+      machines.push_back(std::move(f.target));
+      r.members.push_back(
+          {.on = std::make_shared<core::host>(
+               std::move(machines), core::slice_bounds{},
+               core::host_hooks{
+                   .boundary = [this](core::member_id) { drain_input(); },
+                   .wall_now = [this] { return now(); }}),
+           .name = runs ? "runner" : "sleeper"});
+    }
+    r.links.push_back(std::make_shared<fake_link>(0, 1, latency));
+    r.links[0]->on_drain = [this](std::int64_t at) { barrier.store(std::max(barrier.load(), at)); };
+    r.sys                = std::make_unique<core::system>(
+        r.members, std::vector<std::shared_ptr<core::member_link>>{r.links[0]},
+        core::slice_bounds{}, std::move_only_function<void(std::size_t)>{},
+        [this](std::size_t) { ++sleeps; },
+        [this] {
+          ++reads;
+          return now();
+        });
+    auto const                  held = r.sys->lock();
+    std::vector<core::sys_time> offsets(2);
+    r.sys->start(held, offsets);
+    for(std::size_t index = 0; index < 2; ++index)
+    {
+      goals.push_back(
+          r.sys->post_goal(held, index, {.until = popcorn::address{0x0800'0001}, .open = true}));
+    }
+  }
+
+  paced_rig(paced_rig const&)                    = delete;
+  auto operator=(paced_rig const&) -> paced_rig& = delete;
+
+  ~paced_rig()
+  {
+    r.sys.reset();
+    ::close(input[0]);
+    ::close(input[1]);
+  }
+
+  [[nodiscard]] auto now() const -> wall_time
+  {
+    return wall_time{std::chrono::nanoseconds{wall_ns.load()}};
+  }
+
+  void drain_input() const
+  {
+    char byte{};
+    while(::read(input[0], &byte, 1) == 1)
+    {
+    }
+  }
+
+  void resume(std::optional<core::sys_time> until = {}, bool paced = true)
+  {
+    auto const held = r.sys->lock();
+    pending = r.sys->resume(held, until, paced ? std::optional{core::pacing{}} : std::nullopt);
+  }
+
+  [[nodiscard]] auto paced() const -> bool
+  {
+    auto const held = r.sys->lock();
+    return r.sys->paced(held);
+  }
+
+  [[nodiscard]] auto settled() const -> bool
+  {
+    return settles([this] {
+      return pending.done() or std::ranges::all_of(r.members, [](core::member_ref const& one) {
+               return one.on->state(0) == core::host_state::pace_wait;
+             });
+    });
+  }
+
+  void advance(std::int64_t ps)
+  {
+    wall_ns.fetch_add(ps / 1'000);
+  }
+
+  void step(std::int64_t ps)
+  {
+    auto const before = reads.load();
+    advance(ps);
+    r.sys->wake();
+    REQUIRE(settles([&] { return pending.done() or reads.load() >= before + 2; }));
+    REQUIRE(settled());
+  }
+
+  void reaches(std::int64_t at)
+  {
+    REQUIRE(settles([&] { return barrier.load() >= at; }));
+    REQUIRE(settled());
+    CHECK(barrier.load() == at);
+  }
+
+  auto halt() -> core::pause
+  {
+    r.sys->request_pause();
+    for(int tries = 0; tries < 100'000 and not pending.wait_for(std::chrono::milliseconds{1});
+        ++tries)
+    {
+      advance(q);
+      r.sys->wake();
+    }
+    return bounded_get(pending);
+  }
+};
+}
+
+TEST_CASE("a paced system on a frozen wall clock runs one window, an unpaced one runs on")
+{
+  paced_rig p{20 * us_ps};
+  {
+    auto const held = p.r.sys->lock();
+    CHECK_THROWS_AS(
+        std::ignore = p.r.sys->resume(held, {}, core::pacing{.slice = {}}), std::invalid_argument);
+  }
+  CHECK_FALSE(p.paced());
+  p.resume();
+  p.reaches(p.q);
+  CHECK(p.paced());
+  auto const stopped = p.halt();
+  CHECK(stopped.reason == core::pause_reason::requested);
+  CHECK(stopped.at.ps <= p.q + pace_ps + p.q);
+  CHECK(stopped.windows <= static_cast<std::uint64_t>((pace_ps + p.q) / p.q));
+  CHECK_FALSE(p.paced());
+  p.resume({}, false);
+  CHECK_FALSE(p.paced());
+  REQUIRE(settles([&] { return p.barrier.load() > stopped.at.ps + pace_ps + p.q; }));
+  p.r.sys->request_pause();
+  CHECK(bounded_get(p.pending).reason == core::pause_reason::requested);
+  CHECK(p.sleeps.load() == 0);
+}
+
+TEST_CASE("each slice of wall time moves a paced system's last barrier by one slice")
+{
+  for(auto const busy : {false, true})
+  {
+    CAPTURE(busy);
+    paced_rig p{20 * us_ps, busy};
+    p.resume();
+    p.reaches(p.q);
+    for(std::int64_t k = 1; k <= 10; ++k)
+    {
+      p.step(pace_ps);
+      p.reaches(p.q + k * pace_ps);
+    }
+    CHECK(p.sleeps.load() == 0);
+    CHECK(p.halt().reason == core::pause_reason::requested);
+  }
+}
+
+TEST_CASE("a paced system with a quantum above the slice runs a window once the wall reaches it")
+{
+  paced_rig p{50 * ms_ps};
+  p.resume();
+  p.reaches(p.q);
+  for(std::int64_t k = 1; k <= 12; ++k)
+  {
+    p.step(pace_ps);
+    p.reaches(p.q * (1 + k * pace_ps / p.q));
+  }
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a paced system drops the wall time it lags beyond one slice")
+{
+  paced_rig p{20 * us_ps};
+  p.resume();
+  p.reaches(p.q);
+  p.step(10 * pace_ps);
+  p.reaches(2 * p.q + pace_ps);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a descriptor waking one paced member wakes the others to run the window the wall allows")
+{
+  paced_rig  p{20 * us_ps};
+  auto const id = p.r.members[0].on->watch(0, p.input[0], [] { return false; });
+  p.resume();
+  p.reaches(p.q);
+  p.advance(p.q);
+  char const byte = 'x';
+  REQUIRE(::write(p.input[1], &byte, 1) == 1);
+  p.reaches(2 * p.q);
+  p.r.members[0].on->unwatch(id);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a pause requested on a paced system is taken once the wall reaches the next barrier")
+{
+  paced_rig p{20 * us_ps};
+  p.resume();
+  p.reaches(p.q);
+  auto const before = p.reads.load();
+  p.r.sys->request_pause();
+  REQUIRE(settles([&] { return p.reads.load() >= before + 2; }));
+  REQUIRE(p.settled());
+  p.advance(p.q);
+  auto const stopped = bounded_get(p.pending);
+  CHECK(stopped.reason == core::pause_reason::requested);
+  CHECK(stopped.at.ps == 2 * p.q);
+  p.advance(5 * pace_ps);
+  p.resume();
+  p.reaches(2 * p.q + pace_ps);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a paced member the wall clock holds back sleeps until it allows one slice more")
+{
+  paced_rig p{20 * us_ps};
+  p.resume();
+  p.reaches(p.q);
+  p.advance(pace_ps / 2);
+  std::this_thread::sleep_for(std::chrono::milliseconds{30});
+  CHECK(p.barrier.load() == p.q);
+  p.advance(pace_ps / 2 + p.q);
+  p.reaches(2 * p.q + pace_ps);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a paced resume after a load anchors the wall clock at the loaded pending barrier")
+{
+  std::vector<std::byte> state;
+  core::sys_time         loaded{};
+  {
+    paced_rig ahead{20 * us_ps};
+    ahead.resume(paced_end, false);
+    REQUIRE(bounded_get(ahead.pending).reason == core::pause_reason::system_time);
+    auto const held = ahead.r.sys->lock();
+    ahead.r.sys->withdraw(held, 0);
+    ahead.r.sys->withdraw(held, 1);
+    ahead.r.sys->save(held, state);
+    loaded = ahead.r.sys->pending_barrier(held);
+  }
+  paced_rig p{20 * us_ps};
+  p.resume();
+  p.reaches(p.q);
+  REQUIRE(p.halt().reason == core::pause_reason::requested);
+  {
+    auto const held = p.r.sys->lock();
+    p.r.sys->withdraw(held, 0);
+    p.r.sys->withdraw(held, 1);
+    p.r.sys->load(held, state);
+  }
+  for(std::size_t index = 0; index < 2; ++index)
+  {
+    p.goals.push_back(p.r.goal(index, {.until = popcorn::address{0x0800'0001}, .open = true}));
+  }
+  p.resume();
+  p.reaches(loaded.ps);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("paced system runs give the unpaced run's results at any quantum and wall schedule")
+{
+  std::optional<std::vector<std::uint64_t>> reference;
+  for(auto const q : {20 * us_ps, ms_ps})
+  {
+    for(auto const step :
+        {std::optional<std::int64_t>{}, std::optional{pace_ps / 3}, std::optional{2 * pace_ps}})
+    {
+      CAPTURE(q);
+      CAPTURE(step.value_or(0));
+      paced_rig p{q};
+      p.resume(paced_end, step.has_value());
+      while(step and not p.pending.done())
+      {
+        p.step(*step);
+      }
+      auto const stopped = bounded_get(p.pending);
+      REQUIRE(stopped.reason == core::pause_reason::system_time);
+      auto dump = p.r.dump();
+      for(auto const* module : p.modules)
+      {
+        REQUIRE(module->event_log.size() == 49);
+        for(auto const& [logged, at] : std::views::zip(module->event_log, module->event_times))
+        {
+          dump.insert(dump.end(), {logged.kind, logged.payload, logged.at.value, at.ps});
+        }
+      }
+      if(reference)
+      {
+        CHECK(dump == *reference);
+      }
+      reference = dump;
+    }
+  }
 }

@@ -59,6 +59,8 @@ auto left(std::optional<icount> const& total, std::uint64_t done) -> std::option
   return icount{total->value - std::min(total->value, done)};
 }
 
+constexpr auto no_window = std::numeric_limits<std::uint64_t>::max();
+
 enum class phase : std::uint8_t
 {
   begin,
@@ -195,13 +197,16 @@ struct system::impl
     }
   };
 
+  using wall_clock = std::move_only_function<wall_pacer::time_point() const>;
+
   impl(
       system const*                              owner,
       std::vector<member_ref>                    members,
       std::vector<std::shared_ptr<member_link>>  wires,
       slice_bounds                               slicing,
       std::move_only_function<void(std::size_t)> hook,
-      std::move_only_function<void(std::size_t)> sleep_hook);
+      std::move_only_function<void(std::size_t)> sleep_hook,
+      wall_clock                                 clock);
 
   [[nodiscard]] auto deliverable(entry const& head) const noexcept -> bool;
   [[nodiscard]] auto parks(slot const& one) const noexcept -> bool;
@@ -223,6 +228,7 @@ struct system::impl
   auto               load_links(std::span<std::byte const> in, bool keep) -> saved_system;
   void               wake_all(std::optional<std::size_t> except = {}) noexcept;
   [[nodiscard]] auto in_flight() const noexcept -> bool;
+  [[nodiscard]] auto wall_now() const -> wall_pacer::time_point;
 
   system const*                              owner;
   std::vector<slot>                          slots;
@@ -232,6 +238,8 @@ struct system::impl
   slice_bounds                               bounds;
   std::move_only_function<void(std::size_t)> before_arrival;
   std::move_only_function<void(std::size_t)> before_sleep;
+  wall_clock                                 clock;
+  std::optional<wall_pacer>                  pacer{};
   std::mutex                                 mutex;
   std::mutex                                 finishing;
   std::uint64_t                              window{};
@@ -266,7 +274,10 @@ public:
 
   void restart() noexcept
   {
-    phase_ = phase::begin;
+    phase_      = phase::begin;
+    gated_      = no_window;
+    pacing_     = false;
+    woke_early_ = false;
     if(sys_.measuring)
     {
       left_ = std::chrono::steady_clock::now();
@@ -293,6 +304,10 @@ public:
           }
           continue;
         case phase::run:
+          if(not gate_open())
+          {
+            return std::nullopt;
+          }
           if(auto request = running(target, stamp))
           {
             return request;
@@ -504,10 +519,48 @@ public:
 
   auto sleep_requested() noexcept -> bool override
   {
-    return sleeping_ and not aborted_.load(std::memory_order_acquire);
+    return (sleeping_ or pacing_) and not aborted_.load(std::memory_order_acquire);
+  }
+
+  [[nodiscard]] auto sleep_deadline() const noexcept
+      -> std::optional<wall_pacer::time_point> override
+  {
+    return pacing_ ? std::optional{pace_until_} : std::nullopt;
+  }
+
+  void woke_early() noexcept override
+  {
+    woke_early_ = true;
   }
 
 private:
+  [[nodiscard]] auto gate_open() -> bool
+  {
+    auto const early = std::exchange(woke_early_, false);
+    if(std::exchange(pacing_, false) and sys_.measuring)
+    {
+      left_ = std::chrono::steady_clock::now();
+    }
+    if(not sys_.pacer or gated_ == sys_.window)
+    {
+      return true;
+    }
+    auto const& pacer = *sys_.pacer;
+    auto const  end   = sys_.pending.ps;
+    if(pacer.allowed(sys_.wall_now()) >= end)
+    {
+      gated_ = sys_.window;
+      if(early)
+      {
+        sys_.wake_all(index_);
+      }
+      return true;
+    }
+    pacing_     = true;
+    pace_until_ = pacer.at(early ? end : std::saturating_add(end, pacer.slice_ps()));
+    return false;
+  }
+
   [[nodiscard]] auto moves_on(machine const& target, sys_time to) -> bool
   {
     auto const at      = position(target);
@@ -923,6 +976,10 @@ private:
   sys_time                catch_bound_{};
   bool                    catch_exact_{};
   std::atomic<bool>       aborted_{false};
+  std::uint64_t           gated_{no_window};
+  bool                    pacing_{};
+  bool                    woke_early_{};
+  wall_pacer::time_point  pace_until_{};
 
   std::chrono::steady_clock::time_point left_{};
 };
@@ -933,9 +990,10 @@ system::impl::impl(
     std::vector<std::shared_ptr<member_link>>  wires,
     slice_bounds                               slicing,
     std::move_only_function<void(std::size_t)> hook,
-    std::move_only_function<void(std::size_t)> sleep_hook)
+    std::move_only_function<void(std::size_t)> sleep_hook,
+    wall_clock                                 clock)
     : owner{owner}, links{std::move(wires)}, barrier{members.size()}, bounds{slicing},
-      before_arrival{std::move(hook)}, before_sleep{std::move(sleep_hook)}
+      before_arrival{std::move(hook)}, before_sleep{std::move(sleep_hook)}, clock{std::move(clock)}
 {
   q = sys_time{std::numeric_limits<std::int64_t>::max()};
   for(auto const& link : links)
@@ -991,6 +1049,11 @@ system::impl::impl(
 auto system::impl::in_flight() const noexcept -> bool
 {
   return future.valid() and not future.done();
+}
+
+auto system::impl::wall_now() const -> wall_pacer::time_point
+{
+  return clock ? clock() : std::chrono::steady_clock::now();
 }
 
 void system::impl::wake_all(std::optional<std::size_t> except) noexcept
@@ -1205,6 +1268,10 @@ void system::impl::account() noexcept
 void system::impl::complete_a() noexcept
 {
   account();
+  if(pacer)
+  {
+    std::ignore = pacer->drop_debt(wall_now(), pending.ps);
+  }
   woke.store(false);
   merge_found();
   for(auto& one : slots)
@@ -1453,14 +1520,21 @@ auto held_system::holds(system const& of) const noexcept -> bool
 }
 
 system::system(
-    std::vector<member_ref>                    members,
-    std::vector<std::shared_ptr<member_link>>  links,
-    slice_bounds                               bounds,
-    std::move_only_function<void(std::size_t)> before_arrival,
-    std::move_only_function<void(std::size_t)> before_sleep)
-    : impl_{std::in_place,          this,   std::move(members),
-            std::move(links),       bounds, std::move(before_arrival),
-            std::move(before_sleep)}
+    std::vector<member_ref>                                                members,
+    std::vector<std::shared_ptr<member_link>>                              links,
+    slice_bounds                                                           bounds,
+    std::move_only_function<void(std::size_t)>                             before_arrival,
+    std::move_only_function<void(std::size_t)>                             before_sleep,
+    std::move_only_function<std::chrono::steady_clock::time_point() const> wall_now)
+    : impl_{
+          std::in_place,
+          this,
+          std::move(members),
+          std::move(links),
+          bounds,
+          std::move(before_arrival),
+          std::move(before_sleep),
+          std::move(wall_now)}
 {}
 
 system::~system()
@@ -1624,9 +1698,16 @@ void system::finish(held_system const&)
   self.finished = true;
 }
 
-auto system::resume(held_system const&, std::optional<sys_time> system_until) -> host_future<pause>
+auto system::resume(
+    held_system const&,
+    std::optional<sys_time> system_until,
+    std::optional<pacing>   paced) -> host_future<pause>
 {
   auto& self = *impl_;
+  if(paced and paced->slice <= std::chrono::nanoseconds::zero())
+  {
+    throw std::invalid_argument("a pacing slice above 0");
+  }
   if(self.closed.load() or self.host_closed.load())
   {
     throw machine_closed("the system was closed");
@@ -1656,6 +1737,18 @@ auto system::resume(held_system const&, std::optional<sys_time> system_until) ->
       throw emulation_error(
           std::format("member {} was reset behind the system's back", one.ref.name));
     }
+  }
+  if(not paced)
+  {
+    self.pacer.reset();
+  }
+  else if(not self.pacer or self.pacer->slice_ps() != wall_pacer{*paced}.slice_ps())
+  {
+    self.pacer.emplace(*paced);
+  }
+  if(self.pacer and not self.pacer->anchored())
+  {
+    self.pacer->anchor(self.wall_now(), self.pending.ps);
   }
   self.pause_requested.store(false);
   self.until   = system_until;
@@ -1834,6 +1927,7 @@ void system::load(held_system const&, std::span<std::byte const> in)
     one.undecided = false;
   }
   self.held.clear();
+  self.pacer.reset();
   self.stopped    = false;
   self.window     = state.window;
   self.pending    = state.pending;
@@ -1897,6 +1991,11 @@ void system::measure_work(held_system const&, bool on)
   auto& self = *impl_;
   self.require_paused();
   self.measuring = on;
+}
+
+auto system::paced(held_system const&) const -> bool
+{
+  return impl_->pacer and impl_->in_flight();
 }
 
 auto system::quantum() const noexcept -> sys_time
