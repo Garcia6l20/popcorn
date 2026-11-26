@@ -3,6 +3,7 @@
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/types.hpp>
+#include <popcorn/core/wall_pacer.hpp>
 #include <popcorn/export.hpp>
 
 #include <reflex/enum.hpp>
@@ -99,8 +100,10 @@ using watch_id = std::uint64_t;
  * @brief State of a hosted machine. parked: no goal and no free run, or a free run whose end is
  *        held, callers touch the machine directly under the host mutex. running: the host thread
  *        runs the machine, callers post commands. idle_wait: a free run idles with nothing due,
- *        the host thread sleeps until a request. stopping: the host closed, the machine stays
- *        reachable by direct access and nothing runs it.
+ *        the host thread sleeps until a request. pace_wait: a paced free run waits for the wall
+ *        clock, the host thread sleeps until the run's wake instant, a request or a watched
+ *        descriptor. stopping: the host closed, the machine stays reachable by direct access and
+ *        nothing runs it.
  */
 enum class[[= reflex::derive{reflex::Format}]] host_state : std::uint8_t
 {
@@ -108,6 +111,7 @@ enum class[[= reflex::derive{reflex::Format}]] host_state : std::uint8_t
   running,
   idle_wait,
   stopping,
+  pace_wait,
 };
 
 /** @brief Bounds of every slice the host runs, how often it serves its mailbox. */
@@ -373,6 +377,10 @@ struct host_hooks
    * exception that ends its free run, before it parks holding it. It may replace the exception
    * with the one to hold. Must not throw. Empty for none. */
   std::move_only_function<void(member_id, std::exception_ptr&)> held{};
+  /** @brief The wall clock of paced free runs, the host's only clock read. Called on the host
+   * thread under the host mutex: it takes no lock and does not throw. Empty for
+   * std::chrono::steady_clock::now. */
+  std::move_only_function<std::chrono::steady_clock::time_point()> wall_now{};
 };
 
 class host;
@@ -892,10 +900,17 @@ public:
    * @brief Opens a free-run session: slices with no bound but waiter deadlines until halt(). An
    *        idle core sleeps until a request. A stop other than idle, a waiter's time or user stop,
    *        or a handler exception ends the run and is held until halt().
+   * @param paced Paces the run against host_hooks::wall_now: emulated board time never runs
+   *        ahead of the wall clock and lags it by at most one pacing::slice plus one slice's
+   *        execution. Each slice runs to the board time the wall clock allows, and between
+   *        slices the member sleeps in host_state::pace_wait. A wake runs a slice at once up to
+   *        that board time. An idle core's clock follows the wall clock instead of standing.
+   *        Empty for a run as fast as the core emulates.
    * @throws machine_busy when the member is busy or linked.
    * @throws machine_closed after close().
    */
-  void start(held_lock const& held, member_id who) pre(held.holds(*this)) pre(who < members());
+  void start(held_lock const& held, member_id who, std::optional<pacing> paced = {})
+      pre(held.holds(*this)) pre(who < members());
 
   /**
    * @brief Marks member @p who as a member of a linked system, or no longer one. While linked,
@@ -1071,9 +1086,10 @@ public:
   [[nodiscard]] auto owns_engine() const noexcept -> bool;
 
   /**
-   * @brief Wakes member @p who from host_state::idle_wait, or makes its next wait return at once,
-   *        with no command. Any thread holding no other host mutex, takes this host's mutex
-   *        briefly.
+   * @brief Wakes member @p who from host_state::idle_wait or host_state::pace_wait, or makes its
+   *        next wait return at once, with no command. A paced free run then runs a slice up to the
+   *        board time the wall clock allows. Any thread holding no other host mutex, takes this
+   *        host's mutex briefly.
    * @throws machine_forked in a process forked from the one that built the host.
    */
   void wake(member_id who) pre(who < members());
@@ -1090,9 +1106,9 @@ public:
 
   /**
    * @brief Wakes member @p who when @p fd turns readable, or writable while @p wants_write
-   *        returns true, as long as its free run sleeps idle. A parked member is not polled:
-   *        nothing reads for it. A running one is served at its next boundary anyway. Safe from
-   *        any thread, with or without a host mutex.
+   *        returns true, as long as its free run sleeps idle or waits for the wall clock. A
+   *        parked member is not polled: nothing reads for it. A running one is served at its next
+   *        boundary anyway. Safe from any thread, with or without a host mutex.
    * @param who Member woken.
    * @param fd Descriptor polled. Closing it after unwatch() returned is safe: a poll in
    *        progress holds its own reference to the file and is woken by unwatch().

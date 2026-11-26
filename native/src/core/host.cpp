@@ -11,7 +11,9 @@
 #include <array>
 #include <bit>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <format>
 #include <limits>
@@ -210,6 +212,9 @@ struct member_slot
   std::atomic<bool> const*  link_released{};
   bool                      system_held = false;
   driver_cell               driver{};
+  std::optional<wall_pacer> pacer{};
+  bool                      pace_woken = false;
+  wall_pacer::time_point    pace_wake{};
 
   void push_stamp(stamped made)
   {
@@ -586,6 +591,14 @@ struct host_core
       std::vector<turn_plan> plans(members.size());
       auto                   any     = false;
       auto const             pruning = drops.exchange(false, std::memory_order_acquire);
+      std::optional<wall_pacer::time_point> now{};
+      auto const                            paced_now = [this, &now] {
+        if(not now)
+        {
+          now = wall_now();
+        }
+        return *now;
+      };
       for(auto const& [slot, plan] : std::views::zip(members, plans))
       {
         if(not slot->with_host)
@@ -600,10 +613,19 @@ struct host_core
               std::make_move_iterator(gone.begin()), std::make_move_iterator(gone.end()));
           slot->waiters.erase(gone.begin(), gone.end());
         }
-        plan.mail   = std::exchange(slot->mail, {});
-        plan.cancel = slot->cancel_requested and slot->goal;
-        plan.halt   = slot->halt_requested;
-        if(std::exchange(slot->woken, false) and slot->state == host_state::idle_wait)
+        plan.mail       = std::exchange(slot->mail, {});
+        plan.cancel     = slot->cancel_requested and slot->goal;
+        plan.halt       = slot->halt_requested;
+        auto const woke = std::exchange(slot->woken, false);
+        if(woke and slot->state == host_state::idle_wait)
+        {
+          slot->state = host_state::running;
+        }
+        if(woke and slot->pacer)
+        {
+          slot->pace_woken = true;
+        }
+        if(slot->state == host_state::pace_wait and (woke or slot->pace_wake <= paced_now()))
         {
           slot->state = host_state::running;
         }
@@ -629,35 +651,65 @@ struct host_core
       {
         return plans;
       }
-      sleep(lock);
+      sleep(lock, now);
     }
   }
 
   /**
-   * @brief Polls @p polled, the eventfd first, until one is ready.
+   * @brief Polls @p polled, the eventfd first, until one is ready, or until @p limit passed. A
+   *        signal ends a limited poll, so the caller recomputes the limit from the clock.
    * @return 0, or the errno when the watched descriptors could not be polled: the eventfd alone
-   *         was polled for poll_retry instead, and every watched member is to be woken so its
-   *         pump reads what arrived. Wakes are then late by up to poll_retry, never lost.
+   *         was polled for poll_retry, or for @p limit when shorter, instead, and every watched
+   *         member is to be woken so its pump reads what arrived. Wakes are then late by up to
+   *         poll_retry, never lost.
    */
-  static auto poll_all(std::vector<pollfd>& polled) -> int
+  static auto poll_all(std::vector<pollfd>& polled, std::optional<std::chrono::nanoseconds> limit)
+      -> int
   {
-    while(::poll(polled.data(), polled.size(), -1) < 0)
+    if(not limit)
     {
-      auto const failure = errno;
-      if(failure == EINTR)
+      while(::poll(polled.data(), polled.size(), -1) < 0)
       {
-        continue;
+        auto const failure = errno;
+        if(failure == EINTR)
+        {
+          continue;
+        }
+        for(auto& entry : polled)
+        {
+          entry.revents = 0;
+        }
+        while(::poll(polled.data(), 1, poll_retry_ms) < 0 and errno == EINTR)
+        {
+        }
+        return failure;
       }
-      for(auto& entry : polled)
-      {
-        entry.revents = 0;
-      }
-      while(::poll(polled.data(), 1, poll_retry_ms) < 0 and errno == EINTR)
-      {
-      }
-      return failure;
+      return 0;
     }
-    return 0;
+    auto const     whole = std::chrono::duration_cast<std::chrono::seconds>(*limit);
+    timespec const span{.tv_sec = whole.count(), .tv_nsec = (*limit - whole).count()};
+    if(::ppoll(polled.data(), polled.size(), &span, nullptr) >= 0)
+    {
+      return 0;
+    }
+    auto const failure = errno;
+    for(auto& entry : polled)
+    {
+      entry.revents = 0;
+    }
+    if(failure == EINTR)
+    {
+      return 0;
+    }
+    auto const limit_ms = std::chrono::ceil<std::chrono::milliseconds>(*limit).count();
+    std::ignore =
+        ::poll(polled.data(), 1, static_cast<int>(std::min<std::int64_t>(limit_ms, poll_retry_ms)));
+    return failure;
+  }
+
+  [[nodiscard]] auto wall_now() -> wall_pacer::time_point
+  {
+    return hooks.wall_now ? hooks.wall_now() : std::chrono::steady_clock::now();
   }
 
   void warn_poll_failed(int failure, std::span<member_id const> watched)
@@ -684,8 +736,21 @@ struct host_core
     }
   }
 
-  void sleep(std::unique_lock<host_mutex>& lock)
+  /** @brief Sleeps until a wake, a ready watched descriptor or the earliest wake instant of a
+   *         host_state::pace_wait member, @p now the wall instant take_turn() read, empty when no
+   *         member paces. */
+  void sleep(std::unique_lock<host_mutex>& lock, std::optional<wall_pacer::time_point> now)
   {
+    std::optional<std::chrono::nanoseconds> limit{};
+    for(auto const& slot : members)
+    {
+      if(slot->with_host and slot->state == host_state::pace_wait)
+      {
+        auto const left = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            slot->pace_wake - now.value_or(slot->pace_wake));
+        limit = std::min(limit.value_or(left), left);
+      }
+    }
     std::vector<pollfd> polled{
         {.fd = wake.get(), .events = POLLIN, .revents = 0}
     };
@@ -694,7 +759,9 @@ struct host_core
     std::unique_lock       watching{watch_mutex};
     for(auto& watched : watches)
     {
-      if(watched.broken or members[watched.who]->state != host_state::idle_wait)
+      auto const asleep = members[watched.who]->state == host_state::idle_wait
+                       or members[watched.who]->state == host_state::pace_wait;
+      if(watched.broken or not asleep)
       {
         continue;
       }
@@ -709,7 +776,7 @@ struct host_core
     watching.unlock();
     sleeping = true;
     lock.unlock();
-    auto const failure = poll_all(polled);
+    auto const failure = poll_all(polled, limit);
     auto const failed  = failure != 0;
     if(failed)
     {
@@ -1135,11 +1202,54 @@ struct host_core
     }
   }
 
+  /**
+   * @brief Asks the pacer of @p slot whether the next slice runs, at board time read as the
+   *        engine owner and the wall clock read under the mutex.
+   * @param unhold Whether the slice was to give the core back, kept for the next slice when
+   *        none runs.
+   * @param run_to Set to the local time the slice runs to.
+   * @return Whether a slice runs. Otherwise the member waits in host_state::pace_wait, or stays
+   *         running when a wake came in meanwhile.
+   */
+  auto pace(member_slot& slot, bool unhold, std::optional<vtime>& run_to) -> bool
+  {
+    vtime board{};
+    vtime local{};
+    {
+      owner_scope const owning{this};
+      auto const&       clock = slot.engine->virtual_clock();
+      board                   = clock.board_time();
+      local                   = clock.time();
+    }
+    constexpr auto         most = std::uint64_t{std::numeric_limits<std::int64_t>::max()};
+    std::scoped_lock const lock{mutex};
+    auto const             decided = slot.pacer->plan(
+        wall_now(), static_cast<std::int64_t>(std::min(board.ps, most)),
+        std::exchange(slot.pace_woken, false));
+    if(not decided.run_to_ps)
+    {
+      if(not slot.woken)
+      {
+        slot.state     = host_state::pace_wait;
+        slot.pace_wake = decided.wake_at;
+      }
+      slot.system_held = slot.system_held or unhold;
+      return false;
+    }
+    run_to = vtime{static_cast<std::uint64_t>(*decided.run_to_ps) - (board.ps - local.ps)};
+    return true;
+  }
+
   void free_slice(member_slot& slot, waiter_list waiters, bool unhold, deferred& done)
   {
     accept_stamps(slot);
     apply_due(slot);
     std::erase_if(waiters, [](auto const& waiting) { return not waiting->live(); });
+    std::optional<vtime> paced_to{};
+    if(slot.pacer and not pace(slot, unhold, paced_to))
+    {
+      return;
+    }
     std::vector<std::pair<std::shared_ptr<waiter>, stop>> resolved;
     auto const                                            slice = ++slot.free_slices;
     vtime                                                 registered{};
@@ -1170,6 +1280,11 @@ struct host_core
       }
     }
     add_stamp(request, next_stamp(slot));
+    if(paced_to and (not request.until_time or *paced_to < *request.until_time))
+    {
+      request.until_time    = paced_to;
+      request.internal_stop = true;
+    }
     if(not conditions->empty())
     {
       request.stop_when = [conditions, engine = slot.engine.get()] {
@@ -1195,6 +1310,11 @@ struct host_core
       }
       at_boundary(slot);
       result = slot.engine->run_slice(request);
+      if(paced_to and machine_internals::exact_time(*slot.engine) < *paced_to)
+      {
+        std::scoped_lock const lock{mutex};
+        slot.pace_woken = true;
+      }
     }
     catch(...)
     {
@@ -2012,7 +2132,7 @@ auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_futu
   return future;
 }
 
-void host::start(held_lock const& held, member_id who)
+void host::start(held_lock const& held, member_id who, std::optional<pacing> paced)
 {
   auto& slot = *core_->members[who];
   if(core_->closed)
@@ -2028,6 +2148,12 @@ void host::start(held_lock const& held, member_id who)
     throw machine_busy("the machine is a member of a linked system");
   }
   ++slot.sessions;
+  slot.pacer.reset();
+  if(paced)
+  {
+    slot.pacer.emplace(*paced);
+  }
+  slot.pace_woken       = false;
   slot.session          = true;
   slot.free_run         = true;
   slot.halt_requested   = false;

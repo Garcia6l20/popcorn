@@ -141,6 +141,11 @@ The run state carries the executed and jumped instructions of earlier wall-depen
 ends of a slice with a `stop_when` into the next slice's `max_instructions` count, so the
 instruction-count end falls at the same instruction whatever the wall budget.
 
+A reset applied inside a slice under `reset_request_policy::reset_and_continue` ends a slice that
+has an `until_time`, with no stop, as a mail end does: `until_time` counts in the time base of the
+last reset, so the caller plans the next slice in the new one. A slice without `until_time` runs
+on across the reset.
+
 ## Host stamps
 
 A host stamp, `host::post` with a time, runs on the host thread between slices, after every

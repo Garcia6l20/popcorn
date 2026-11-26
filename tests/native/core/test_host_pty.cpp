@@ -318,3 +318,65 @@ TEST_CASE("a tool's open and close wake a member sleeping idle through the watch
   std::unique_lock lock{ptys->mutex};
   std::ignore = pty::remove_bridge(*ptys, lock, bridge.get());
 }
+
+TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the wall position")
+{
+  constexpr std::uint64_t    half_slice_ps = 5'000'000'000;
+  constexpr std::uint64_t    period_ps     = 250'000;
+  auto                       ptys          = std::make_shared<pty::pty_bridges>();
+  std::atomic<std::uint64_t> received{0};
+  auto                       bridge =
+      std::make_shared<pty::pty_bridge>("USART1", std::make_unique<counting_link>(received));
+  {
+    std::unique_lock lock{ptys->mutex};
+    pty::add_bridge(*ptys, lock, bridge);
+  }
+  std::atomic<std::int64_t>                   wall_ns{1'000'000'000'000};
+  auto                                        engine = idle_forever();
+  auto const                                  start  = engine->virtual_clock().board_time();
+  std::vector<std::unique_ptr<core::machine>> members;
+  members.push_back(std::move(engine));
+  core::host on{
+      std::move(members),
+      {},
+      {.boundary =
+           [weak = std::weak_ptr{ptys}](core::member_id) {
+             if(auto const alive = weak.lock())
+             {
+               std::ignore = pty::pump_all(*alive);
+             }
+           }, .wall_now =
+           [&wall_ns] {
+             return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{wall_ns.load()}};
+           }}
+  };
+  auto const watched = on.watch(0, bridge->master(), [wants = bridge->wants_write_flag()] {
+    return wants->load(std::memory_order_relaxed);
+  });
+  {
+    auto held = on.lock();
+    on.start(held, 0, core::pacing{});
+  }
+  REQUIRE(settles([&] { return on.state(0) == core::host_state::pace_wait; }));
+  wall_ns.fetch_add(5'000'000);
+  auto const client = ::open(bridge->path().c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+  REQUIRE(client >= 0);
+  REQUIRE(::write(client, "x", 1) == 1);
+  CHECK(settles([&] { return received.load() > 0; }));
+  REQUIRE(settles([&] { return on.state(0) == core::host_state::pace_wait; }));
+  popcorn::vtime reached{};
+  {
+    auto held   = on.lock();
+    auto posted = on.post(
+        held, 0, [&reached](core::machine& m) { reached = m.virtual_clock().board_time(); });
+    held.unlock();
+    std::ignore = posted.get();
+  }
+  CHECK(reached.ps >= start.ps + half_slice_ps);
+  CHECK(reached.ps <= start.ps + half_slice_ps + period_ps);
+  ::close(client);
+  on.unwatch(watched);
+  std::ignore = on.halt(0);
+  std::unique_lock lock{ptys->mutex};
+  std::ignore = pty::remove_bridge(*ptys, lock, bridge.get());
+}

@@ -7,13 +7,16 @@ the lock rules that keep Python and the core from deadlocking.
 
 A machine lives in a `core::host`, declared in `native/include/popcorn/core/host.hpp`. The host
 starts its thread at the first `run` or `start`, so a machine that is only accessed while parked
-never gets one. A hosted machine is in one of four states:
+never gets one. A hosted machine is in one of five states:
 
 - `parked`: no goal and no free run. Callers hold the host mutex and touch the machine directly.
 - `running`: the host thread runs slices without the mutex. Callers post commands, served at the
   next block boundary: `machine::interrupt` sets the mail bit, then asks the engine to end its
   run at the next block start, never inside a block.
 - `idle_wait`: a free run idles with nothing due, and the thread sleeps until a request.
+- `pace_wait`: a paced free run waits for the wall clock. The thread sleeps until the run's wake
+  instant, a request or a watched descriptor, and a wake runs a slice at once up to the board
+  time the wall clock allows.
 - `stopping`: the host closed. The machine stays reachable and nothing runs it.
 
 The host thread takes its mutex only to change state and pop mail. It never holds it while it

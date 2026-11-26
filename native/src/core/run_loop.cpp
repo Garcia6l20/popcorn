@@ -1612,6 +1612,14 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
   for(;;)
   {
     drain_stale_code();
+    auto const resets_at_turn = resets;
+    auto const reset_end      = [&]() -> std::optional<slice_end> {
+      if(request.until_time and resets != resets_at_turn)
+      {
+        return slice_end{.wall_dependent = true};
+      }
+      return std::nullopt;
+    };
     if(auto end = handle_requests())
     {
       return finish(request, std::move(*end));
@@ -1621,6 +1629,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
       return finish(request, std::move(*end));
     }
     if(auto end = handle_requests())
+    {
+      return finish(request, std::move(*end));
+    }
+    if(auto end = reset_end())
     {
       return finish(request, std::move(*end));
     }
@@ -1753,6 +1765,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     }
     if(resets != resets_before)
     {
+      if(auto end = reset_end())
+      {
+        return finish(request, std::move(*end));
+      }
       continue;
     }
     if(auto end = trap_after(err))
