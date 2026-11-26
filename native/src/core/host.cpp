@@ -393,6 +393,13 @@ auto remaining_after(std::optional<icount> bound, icount ran) -> std::optional<i
 }
 }
 
+enum class pace_step : std::uint8_t
+{
+  run,
+  wait,
+  woken_wait,
+};
+
 enum class fate : std::uint8_t
 {
   undecided,
@@ -1208,10 +1215,11 @@ struct host_core
    * @param unhold Whether the slice was to give the core back, kept for the next slice when
    *        none runs.
    * @param run_to Set to the local time the slice runs to.
-   * @return Whether a slice runs. Otherwise the member waits in host_state::pace_wait, or stays
-   *         running when a wake came in meanwhile.
+   * @return pace_step::run when a slice runs. Otherwise the member waits in
+   *         host_state::pace_wait, or stays running when a wake came in meanwhile, and
+   *         pace_step::woken_wait says a wake asked for this plan.
    */
-  auto pace(member_slot& slot, bool unhold, std::optional<vtime>& run_to) -> bool
+  auto pace(member_slot& slot, bool unhold, std::optional<vtime>& run_to) -> pace_step
   {
     vtime board{};
     vtime local{};
@@ -1223,9 +1231,9 @@ struct host_core
     }
     constexpr auto         most = std::uint64_t{std::numeric_limits<std::int64_t>::max()};
     std::scoped_lock const lock{mutex};
-    auto const             decided = slot.pacer->plan(
-        wall_now(), static_cast<std::int64_t>(std::min(board.ps, most)),
-        std::exchange(slot.pace_woken, false));
+    auto const             woken = std::exchange(slot.pace_woken, false);
+    auto const             decided =
+        slot.pacer->plan(wall_now(), static_cast<std::int64_t>(std::min(board.ps, most)), woken);
     if(not decided.run_to_ps)
     {
       if(not slot.woken)
@@ -1234,10 +1242,10 @@ struct host_core
         slot.pace_wake = decided.wake_at;
       }
       slot.system_held = slot.system_held or unhold;
-      return false;
+      return woken ? pace_step::woken_wait : pace_step::wait;
     }
     run_to = vtime{static_cast<std::uint64_t>(*decided.run_to_ps) - (board.ps - local.ps)};
-    return true;
+    return pace_step::run;
   }
 
   void free_slice(member_slot& slot, waiter_list waiters, bool unhold, deferred& done)
@@ -1246,8 +1254,21 @@ struct host_core
     apply_due(slot);
     std::erase_if(waiters, [](auto const& waiting) { return not waiting->live(); });
     std::optional<vtime> paced_to{};
-    if(slot.pacer and not pace(slot, unhold, paced_to))
+    if(auto const step = slot.pacer ? pace(slot, unhold, paced_to) : pace_step::run;
+       step != pace_step::run)
     {
+      if(step == pace_step::woken_wait)
+      {
+        try
+        {
+          owner_scope const owning{this};
+          at_boundary(slot);
+        }
+        catch(...)
+        {
+          end_free_run(slot, held_end{std::current_exception()}, done);
+        }
+      }
       return;
     }
     std::vector<std::pair<std::shared_ptr<waiter>, stop>> resolved;
@@ -2146,6 +2167,10 @@ void host::start(held_lock const& held, member_id who, std::optional<pacing> pac
   if(detail::linked(slot))
   {
     throw machine_busy("the machine is a member of a linked system");
+  }
+  if(paced and paced->slice <= std::chrono::nanoseconds::zero())
+  {
+    throw std::invalid_argument("a paced free run needs a pacing::slice above 0");
   }
   ++slot.sessions;
   slot.pacer.reset();

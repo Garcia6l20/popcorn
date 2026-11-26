@@ -17,11 +17,12 @@ struct pacing
 };
 
 /**
- * @brief Keeps an emulated position at or behind the wall clock. The anchor pairs a wall instant
- *        with a position, and the position the wall clock allows at a wall instant is the
- *        anchor's position plus the wall time elapsed since the anchor. The pacer reads no clock:
- *        every call takes the wall instant. Positions are picoseconds, and the arithmetic
- *        saturates at the bounds of std::int64_t.
+ * @brief Plans an emulated position that follows the wall clock: every position it runs to is at
+ *        or behind the one the wall clock allows. The anchor pairs a wall instant with a
+ *        position, and the position the wall clock allows at a wall instant is the anchor's
+ *        position plus the wall time elapsed since the anchor. The pacer reads no clock: every
+ *        call takes the wall instant. Positions are picoseconds, and the arithmetic saturates at
+ *        the bounds of std::int64_t.
  */
 class wall_pacer
 {
@@ -59,8 +60,8 @@ public:
     return anchored_;
   }
 
-  /** @brief The position the wall clock allows at @p now. Needs an anchor. */
-  [[nodiscard]] auto allowed(time_point now) const noexcept -> std::int64_t
+  /** @brief The position the wall clock allows at @p now. */
+  [[nodiscard]] auto allowed(time_point now) const noexcept -> std::int64_t pre(anchored())
   {
     auto const elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - wall0_).count();
     return std::saturating_add(base_, std::saturating_mul<std::int64_t>(elapsed, ps_per_ns));
@@ -68,11 +69,10 @@ public:
 
   /**
    * @brief Moves the anchor to @p now and @p position_ps plus one slice when the wall clock
-   *        allows more than that at @p now: the lag beyond one slice is dropped. Needs an
-   *        anchor.
+   *        allows more than that at @p now: the lag beyond one slice is dropped.
    * @return The emulated time dropped in picoseconds, 0 when the lag is at most one slice.
    */
-  auto drop_debt(time_point now, std::int64_t position_ps) noexcept -> std::int64_t
+  auto drop_debt(time_point now, std::int64_t position_ps) noexcept -> std::int64_t pre(anchored())
   {
     auto const kept  = std::saturating_add(position_ps, slice_ps_);
     auto const ahead = allowed(now);
@@ -112,9 +112,9 @@ public:
 
   /**
    * @brief The wall instant at which the allowed position reaches @p position_ps, rounded up to
-   *        the clock's tick so the position is reached at that instant. Needs an anchor.
+   *        the clock's tick so the position is reached at that instant.
    */
-  [[nodiscard]] auto at(std::int64_t position_ps) const noexcept -> time_point
+  [[nodiscard]] auto at(std::int64_t position_ps) const noexcept -> time_point pre(anchored())
   {
     auto const ahead = std::saturating_sub(position_ps, base_);
     auto       ns    = ahead / ps_per_ns;

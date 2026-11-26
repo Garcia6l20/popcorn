@@ -900,12 +900,14 @@ public:
    * @brief Opens a free-run session: slices with no bound but waiter deadlines until halt(). An
    *        idle core sleeps until a request. A stop other than idle, a waiter's time or user stop,
    *        or a handler exception ends the run and is held until halt().
-   * @param paced Paces the run against host_hooks::wall_now: emulated board time never runs
-   *        ahead of the wall clock and lags it by at most one pacing::slice plus one slice's
-   *        execution. Each slice runs to the board time the wall clock allows, and between
-   *        slices the member sleeps in host_state::pace_wait. A wake runs a slice at once up to
-   *        that board time. An idle core's clock follows the wall clock instead of standing.
-   *        Empty for a run as fast as the core emulates.
+   * @param paced Paces the run against host_hooks::wall_now. Each slice runs to the board time
+   *        the wall clock allows, and between slices the member sleeps in
+   *        host_state::pace_wait. A wake runs a slice at once to that board time. Board time
+   *        ends a slice ahead of the wall clock by at most the block or the idle jump that
+   *        crosses the bound, one core period for a jump, and lags it by at most one
+   *        pacing::slice plus one slice's execution. An idle core's clock follows the wall clock
+   *        instead of standing. Empty for a run as fast as the core emulates.
+   * @throws std::invalid_argument when @p paced has a pacing::slice of 0 or less.
    * @throws machine_busy when the member is busy or linked.
    * @throws machine_closed after close().
    */

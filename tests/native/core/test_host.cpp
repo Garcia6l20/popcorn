@@ -4636,15 +4636,54 @@ extern "C" void count_signal(int)
 {
   signals_taken.fetch_add(1, std::memory_order_relaxed);
 }
+
+struct signal_source
+{
+  struct sigaction  saved{};
+  std::atomic<bool> firing{true};
+  std::thread       source{};
+
+  signal_source()
+  {
+    struct sigaction taken{};
+    taken.sa_handler = count_signal;
+    ::sigemptyset(&taken.sa_mask);
+    REQUIRE(::sigaction(SIGUSR2, &taken, &saved) == 0);
+  }
+
+  signal_source(signal_source const&)                    = delete;
+  auto operator=(signal_source const&) -> signal_source& = delete;
+
+  void fire(pthread_t target)
+  {
+    source = std::thread{[this, target] {
+      while(firing.load())
+      {
+        ::pthread_kill(target, SIGUSR2);
+        std::this_thread::sleep_for(1ms);
+      }
+    }};
+  }
+
+  void stop()
+  {
+    firing.store(false);
+    if(source.joinable())
+    {
+      source.join();
+    }
+  }
+
+  ~signal_source()
+  {
+    stop();
+    ::sigaction(SIGUSR2, &saved, nullptr);
+  }
+};
 }
 
 TEST_CASE("a paced member woken by its wall instant leaves its wait under a steady signal source")
 {
-  struct sigaction taken{};
-  struct sigaction saved{};
-  taken.sa_handler = count_signal;
-  ::sigemptyset(&taken.sa_mask);
-  REQUIRE(::sigaction(SIGUSR2, &taken, &saved) == 0);
   std::atomic<pthread_t>     host_thread{};
   fake_wall                  wall{};
   std::atomic<std::uint64_t> boundaries{0};
@@ -4654,25 +4693,17 @@ TEST_CASE("a paced member woken by its wall instant leaves its wait under a stea
       {.thread_started = [&host_thread] { host_thread = pthread_self(); },
        .boundary       = [&boundaries](core::member_id) { ++boundaries; },
        .wall_now       = wall.hook()});
+  signal_source signals;
   h.start(core::pacing{});
   REQUIRE(pacing_waits(h));
-  std::atomic<bool> firing{true};
-  std::thread       source{[&] {
-    while(firing.load())
-    {
-      ::pthread_kill(host_thread.load(), SIGUSR2);
-      std::this_thread::sleep_for(1ms);
-    }
-  }};
+  signals.fire(host_thread.load());
   REQUIRE(settles([] { return signals_taken.load() > 20; }));
   auto const before = boundaries.load();
   wall.advance(pace_s + pace_s / 10);
   auto const left = settles([&] { return boundaries.load() > before; });
-  firing.store(false);
-  source.join();
+  signals.stop();
   CHECK(left);
   CHECK_FALSE(h.on->halt(0).has_value());
-  REQUIRE(::sigaction(SIGUSR2, &saved, nullptr) == 0);
 }
 
 namespace
@@ -4790,5 +4821,234 @@ TEST_CASE("a goal's stop predicate holding from a reset on is asked at the next 
     CHECK(got.stopped.reason == stop_reason::user);
     CHECK(got.stopped.resets == before + 1);
     CHECK(got.stopped.instructions == icount{799'998});
+  }
+}
+
+namespace
+{
+struct waiter_outcome
+{
+  stop_reason    reason{};
+  vtime          time{};
+  vtime          deadline{};
+  address        pc{};
+  std::string    symbol{};
+  std::uint32_t  offset{};
+  std::ptrdiff_t time_records{};
+};
+
+auto time_stop_records(hosted const& h) -> std::ptrdiff_t
+{
+  return core::access(*h.on, 0, [](core::machine& m) {
+    return std::ranges::count_if(m.trace().records(), [](core::trace_record const& record) {
+      return record.kind == core::trace_kind::stop
+         and record.aux == static_cast<std::uint16_t>(std::to_underlying(stop_reason::time));
+    });
+  });
+}
+
+auto waited(std::optional<std::chrono::nanoseconds> advance) -> waiter_outcome
+{
+  paced_rig  rig{idle_forever()};
+  auto const before = time_stop_records(rig.h);
+  rig.h.start(advance ? std::optional{core::pacing{}} : std::nullopt);
+  if(advance)
+  {
+    REQUIRE(pacing_waits(rig.h));
+  }
+  auto const waiting = rig.h.wait({.after = vtime{static_cast<std::uint64_t>(slice_ps / 2)}});
+  if(advance)
+  {
+    rig.wall.advance(*advance);
+    rig.h.on->wake(0);
+  }
+  auto const ended = waiting.future().get();
+  CHECK_FALSE(rig.h.on->halt(0).has_value());
+  REQUIRE(waiting.deadline().has_value());
+  return {
+      .reason       = ended.reason,
+      .time         = ended.time,
+      .deadline     = *waiting.deadline(),
+      .pc           = ended.where.pc,
+      .symbol       = std::string{ended.where.symbol},
+      .offset       = ended.where.offset,
+      .time_records = time_stop_records(rig.h) - before,
+  };
+}
+}
+
+TEST_CASE("a paced waiter's deadline at or before the wall position stops as it does unpaced")
+{
+  auto const unpaced = waited(std::nullopt);
+  REQUIRE(unpaced.reason == stop_reason::time);
+  CHECK(unpaced.time_records == 1);
+  CHECK_FALSE(unpaced.symbol.empty());
+  for(auto const advance : {std::chrono::nanoseconds{pace_s}, std::chrono::nanoseconds{pace_s / 2}})
+  {
+    CAPTURE(advance.count());
+    auto const paced = waited(advance);
+    CHECK(paced.reason == stop_reason::time);
+    CHECK(paced.time >= paced.deadline);
+    CHECK(paced.time.ps < paced.deadline.ps + ps_per_instruction);
+    CHECK(paced.time_records == unpaced.time_records);
+    CHECK(paced.pc == unpaced.pc);
+    CHECK(paced.symbol == unpaced.symbol);
+    CHECK(paced.offset == unpaced.offset);
+  }
+}
+
+TEST_CASE("a paced free run with a pacing slice of 0 or less is refused before it starts")
+{
+  paced_rig rig{idle_forever()};
+  for(auto const slice : {std::chrono::nanoseconds{0}, std::chrono::nanoseconds{-1'000'000}})
+  {
+    CAPTURE(slice.count());
+    CHECK_THROWS_AS(rig.h.start(core::pacing{.slice = slice}), std::invalid_argument);
+    CHECK(rig.h.on->state(0) == core::host_state::parked);
+    auto held = rig.h.on->lock();
+    CHECK_FALSE(rig.h.on->busy(held, 0));
+  }
+  rig.h.start(core::pacing{});
+  CHECK(pacing_waits(rig.h));
+  CHECK_FALSE(rig.h.on->halt(0).has_value());
+}
+
+namespace
+{
+class ticking_resetting_arch final : public popcorn::testing::test_arch
+{
+public:
+  using test_arch::test_arch;
+
+  static constexpr std::uint32_t tick_event = 11;
+  static constexpr std::uint64_t period     = 1'000;
+  static constexpr std::uint64_t reset_tick = 30;
+  static constexpr address       counter_at = 0x2001'0000;
+
+  std::uint64_t ticks = 0;
+  bool          armed = false;
+
+  void reset(address reset_vector) override
+  {
+    test_arch::reset(reset_vector);
+    if(armed)
+    {
+      std::ignore = attached_events().schedule(icount{period}, tick_event, 0);
+    }
+  }
+
+  void on_event(std::uint32_t kind, std::uint64_t payload) override
+  {
+    if(kind == tick_event)
+    {
+      ++ticks;
+      std::ignore = attached_services().write(
+          counter_at, 4, static_cast<std::uint32_t>(ticks), popcorn::initiator::debugger);
+      if(ticks == reset_tick)
+      {
+        attached_services().request_reset(popcorn::reset_kind::software);
+      }
+      std::ignore =
+          attached_events().schedule(icount{attached_clock().now().value + period}, tick_event, 0);
+      return;
+    }
+    test_arch::on_event(kind, payload);
+  }
+};
+
+struct reset_outcome
+{
+  stop_reason                     reason{};
+  icount                          instructions{};
+  vtime                           time{};
+  std::uint64_t                   resets{};
+  address                         pc{};
+  vtime                           board{};
+  std::uint32_t                   counter{};
+  std::vector<core::trace_record> ring{};
+  std::vector<core::trace_record> sunk{};
+
+  friend auto operator==(reset_outcome const&, reset_outcome const&) -> bool = default;
+};
+
+auto reset_run(std::optional<std::chrono::nanoseconds> step) -> reset_outcome
+{
+  popcorn::testing::machine_fixture<ticking_resetting_arch> f{m33(), "alu", resetting()};
+  f.set("r0", 0);
+  f.module->armed   = true;
+  auto* const arch  = f.module;
+  auto const  start = f.target->virtual_clock().board_time();
+  f.target->set_loop_handler(
+      [arch](std::uint64_t) { arch->attached_services().request_stop(stop_reason::user, "end"); });
+  f.target->arm_loop(start.ps + 3 * static_cast<std::uint64_t>(slice_ps));
+  std::ignore = f.module->attached_events().schedule(
+      icount{f.module->attached_clock().now().value + ticking_resetting_arch::period},
+      ticking_resetting_arch::tick_event, 0);
+  auto       sunk = std::make_shared<std::vector<core::trace_record>>();
+  auto const sink = f.target->add_trace_sink(
+      core::trace_kinds::all(),
+      [sunk](std::span<core::trace_record const> records) { sunk->append_range(records); });
+  paced_rig rig{std::move(f.target)};
+  rig.h.start(step ? std::optional{core::pacing{}} : std::nullopt);
+  std::chrono::nanoseconds elapsed{};
+  for(int turn = 0; turn < 2'000 and rig.h.on->state(0) != core::host_state::parked; ++turn)
+  {
+    if(step)
+    {
+      rig.wall.advance(*step);
+      elapsed += *step;
+      rig.h.on->wake(0);
+    }
+    std::ignore = settles([&] {
+      auto const state = rig.h.on->state(0);
+      return state == core::host_state::parked or (step and state == core::host_state::pace_wait);
+    });
+    if(step and rig.h.on->state(0) == core::host_state::pace_wait)
+    {
+      CHECK(
+          board_of(rig.h).ps
+          <= start.ps + static_cast<std::uint64_t>(elapsed.count()) * 1'000 + block_ps);
+    }
+  }
+  auto const end = rig.h.on->halt(0);
+  REQUIRE(end.has_value());
+  REQUIRE(std::holds_alternative<popcorn::stop>(*end));
+  auto const& stopped = std::get<popcorn::stop>(*end);
+  return core::access(*rig.h.on, 0, [&](core::machine& m) {
+    return reset_outcome{
+        .reason       = stopped.reason,
+        .instructions = stopped.instructions,
+        .time         = stopped.time,
+        .resets       = stopped.resets,
+        .pc           = stopped.where.pc,
+        .board        = m.virtual_clock().board_time(),
+        .counter      = *m.mem().read(ticking_resetting_arch::counter_at, 4),
+        .ring         = m.trace().records(),
+        .sunk         = *sunk,
+    };
+  });
+}
+}
+
+TEST_CASE(
+    "a paced free run across a reset gives the outputs of an unpaced one on any wall schedule")
+{
+  auto const unpaced = reset_run(std::nullopt);
+  REQUIRE(unpaced.reason == stop_reason::user);
+  CHECK(unpaced.resets >= 2);
+  CHECK(unpaced.counter > ticking_resetting_arch::reset_tick);
+  auto const thirds  = reset_run(pace_s / 3);
+  auto const doubles = reset_run(2 * pace_s);
+  for(auto const* paced : {&thirds, &doubles})
+  {
+    CHECK(paced->reason == unpaced.reason);
+    CHECK(paced->instructions == unpaced.instructions);
+    CHECK(paced->time == unpaced.time);
+    CHECK(paced->resets == unpaced.resets);
+    CHECK(paced->pc == unpaced.pc);
+    CHECK(paced->board == unpaced.board);
+    CHECK(paced->counter == unpaced.counter);
+    CHECK(paced->ring == unpaced.ring);
+    CHECK(paced->sunk == unpaced.sunk);
   }
 }

@@ -374,6 +374,9 @@ TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the w
   }
   CHECK(reached.ps >= start.ps + half_slice_ps);
   CHECK(reached.ps <= start.ps + half_slice_ps + period_ps);
+  REQUIRE(::write(client, "z", 1) == 1);
+  CHECK(settles([&] { return received.load() == 2; }));
+  CHECK(settles([&] { return on.state(0) == core::host_state::pace_wait; }));
   ::close(client);
   on.unwatch(watched);
   std::ignore = on.halt(0);
