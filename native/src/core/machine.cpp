@@ -36,7 +36,8 @@ void check_trustzone(part_description const& description, machine_options const&
   {
     throw config_error(description.part, 0, "idau", "no IDAU ranges without trustzone");
   }
-  std::uint64_t after = 0;
+  constexpr std::uint64_t idau_granule = 0x400;
+  std::uint64_t           after        = 0;
   for(auto const& [index, range] : std::views::enumerate(options.idau))
   {
     if(range.start >= range.end or range.end > std::uint64_t{1} << 32 or range.start < after)
@@ -45,6 +46,14 @@ void check_trustzone(part_description const& description, machine_options const&
           description.part, 0, std::format("idau[{}]", index),
           std::format(
               "a range with start below end, sorted and not overlapping, not {:#010x} to {:#010x}",
+              range.start, range.end));
+    }
+    if(range.start % idau_granule != 0 or range.end % idau_granule != 0)
+    {
+      throw config_error(
+          description.part, 0, std::format("idau[{}]", index),
+          std::format(
+              "a range with start and end on a 1 KB boundary, not {:#010x} to {:#010x}",
               range.start, range.end));
     }
     after = range.end;

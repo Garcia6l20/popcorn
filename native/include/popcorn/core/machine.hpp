@@ -110,7 +110,8 @@ struct machine_options
   /** @brief IDAU of the part, used while trustzone is set. Passed to the arch module in
    * `arch::arch_context::idau`. The machine refuses with config_error keyed `idau` ranges
    * without trustzone, and keyed `idau[i]` a range whose start is not below its end or below
-   * the end of the range before it. */
+   * the end of the range before it, or whose start or end is not a multiple of 1 KB, the
+   * granule the engine attributes IDAU security by. */
   std::vector<idau_region> idau{};
   /** @brief RAM region mapped read-write and not executable outside the description, such as a
    * call argument arena. Part of snapshot memory, so a restore resets it. Named by its `name`,

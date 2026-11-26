@@ -323,7 +323,8 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     it refuses or drops the access.
   - tests/unit/test_arm.c: added test_arm_cross_page_fault_before_hooks.
   2026-11-26, Sylvain Garcia <garcia.6l20@gmail.com>:
-  - qemu/target/arm/tlb_helper.c: an unaligned M-profile load or store whose
+  - qemu/target/arm/tlb_helper.c: an M-profile load or store not aligned to
+    its size, a word-aligned 64-bit access of a D register included, whose
     page has SAU or MPU regions smaller than the page looks up its last byte
     when its first byte is filled, and takes the fault of its first faulting
     byte before any hook and before any byte is accessed. Upstream translates
@@ -331,6 +332,17 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     with no fault when its TLB entry carried no flag.
   - include/unicorn/unicorn.h: documents that order.
   - tests/unit/test_arm.c: added test_arm_subpage_cross_fault_before_hooks.
+  2026-11-26, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - qemu/accel/tcg/cputlb.c: an unaligned store that stays in its page fills
+    no second TLB entry, as QEMU 8.1 mmu_lookup does. Unicorn upstream fills
+    the page's own base address, which faults when the base has other SAU
+    attributes than the store's bytes.
+  - include/unicorn/unicorn.h: names the 64-bit D register accesses the
+    sub-page fault order covers.
+  - tests/unit/test_arm.c: test_arm_subpage_cross_fault_before_hooks gains
+    stores and loads inside a Non-secure window above a Secure page base,
+    VLDR and VSTR of D0 across the boundary, and an access that is the
+    second instruction of its block.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.

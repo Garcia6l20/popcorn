@@ -222,7 +222,9 @@ TEST_CASE("machine_options::trustzone needs a core with a security extension")
   CHECK(refused_key(description, options).empty());
 }
 
-TEST_CASE("machine_options::idau needs trustzone and sorted ranges that do not overlap")
+TEST_CASE(
+    "machine_options::idau needs trustzone and sorted ranges that do not overlap, with each start "
+    "and end on a 1 KB boundary")
 {
   auto description           = m33();
   description.core.trustzone = true;
@@ -243,4 +245,16 @@ TEST_CASE("machine_options::idau needs trustzone and sorted ranges that do not o
   auto empty        = options;
   empty.idau[0].end = 0;
   CHECK(refused_key(description, empty) == "idau[0]");
+  auto inside_page          = options;
+  inside_page.idau[0].end   = 0x2000'0100;
+  inside_page.idau[1].start = 0x2000'0100;
+  inside_page.idau[1].end   = 0x3000'0000;
+  CHECK(refused_key(description, inside_page) == "idau[0]");
+  auto start_inside_page          = options;
+  start_inside_page.idau[1].start = 0x1000'0020;
+  CHECK(refused_key(description, start_inside_page) == "idau[1]");
+  auto on_page          = options;
+  on_page.idau[0].end   = 0x1000'0400;
+  on_page.idau[1].start = 0x1000'0400;
+  CHECK(refused_key(description, on_page).empty());
 }
