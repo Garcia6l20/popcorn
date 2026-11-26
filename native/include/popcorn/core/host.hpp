@@ -100,7 +100,8 @@ using watch_id = std::uint64_t;
  * @brief State of a hosted machine. parked: no goal and no free run, or a free run whose end is
  *        held, callers touch the machine directly under the host mutex. running: the host thread
  *        runs the machine, callers post commands. idle_wait: a free run idles with nothing due,
- *        or a driver goal sleeps with no deadline, the host thread sleeps until a request.
+ *        or a driver goal sleeps with no deadline, the host thread sleeps until a request or a
+ *        watched descriptor.
  *        pace_wait: a paced free run waits for the wall clock, or a driver goal sleeps until
  *        member_driver::sleep_deadline(), the host thread sleeps until that wake instant, a
  *        request or a watched descriptor. stopping: the host closed, the machine stays
@@ -165,11 +166,11 @@ public:
   virtual void ran(machine& target, slice_result const& result) = 0;
 
   /**
-   * @brief What plan(), the slice or ran() threw, in place of failing the goal: a scheduler
-   *        that spans several hosts keeps every member in step. The goal goes on with the next
-   *        plan(), which runs no further slice of a member its driver counts as failed. The
-   *        error's time is the member's clock when this is called. Called on the host thread as
-   *        the engine owner, with no host mutex held.
+   * @brief What plan(), the boundary hook, the slice or ran() threw, in place of failing the
+   *        goal: a scheduler that spans several hosts keeps every member in step. The goal goes
+   *        on with the next plan(), which runs no further slice of a member its driver counts as
+   *        failed. The error's time is the member's clock when this is called. Called on the host
+   *        thread as the engine owner, with no host mutex held.
    */
   virtual void failed(machine& target, std::exception_ptr error) noexcept = 0;
 
@@ -191,8 +192,9 @@ public:
 
   /**
    * @brief Asked after sleep_requested() returned true: the wall instant, on the clock of
-   *        host_hooks::wall_now, at which the sleep ends by itself. Empty for a sleep that only
-   *        a wake ends. Called on the host thread with no host mutex held.
+   *        host_hooks::wall_now, at which the sleep ends by itself. A deadline at or before the
+   *        wall clock ends the sleep at once: plan() is called again with no poll. Empty for a
+   *        sleep that only a wake ends. Called on the host thread with no host mutex held.
    */
   [[nodiscard]] virtual auto sleep_deadline() const noexcept
       -> std::optional<std::chrono::steady_clock::time_point>

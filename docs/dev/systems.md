@@ -166,7 +166,8 @@ default.
   own clock stands while its core sleeps quiescent, so it does not measure the system's
   progress.
 - A paced resume anchors the wall clock at the pending barrier. The next paced resume keeps the
-  anchor, so wall time spent paused counts. An unpaced resume or a `load` drops it.
+  anchor, so wall time spent paused counts as lag, of which the first barrier completion keeps
+  one slice. An unpaced resume or a `load` drops it.
 - Each member gates every window before it runs it, quiescent or not: the window ending at
   barrier `B` runs only once the wall clock allows `B`. Otherwise the member sleeps in
   `host_state::pace_wait` until the wall clock allows `B` plus one slice, so it runs about
@@ -176,6 +177,11 @@ default.
   byte is taken within one window. When it may not, the member sleeps until the wall clock
   allows `B`. A pause request wakes every member the same way and is taken at the next barrier
   the wall clock allows.
+- Members read the clock one after the other, so the wall clock can reach `B` between two reads:
+  one member sleeps while another runs the window and would wait in the barrier for up to `S`. A
+  member that closes the gate marks the window, then reads the clock once more and runs the
+  window if it now may. A member that runs a window another member closed wakes the others, so
+  the sleeper gates again at once.
 - The barrier completion drops the lag beyond one slice: it moves the anchor so the wall clock
   allows at most the completed barrier plus one slice. It reads the clock and never sleeps.
 - No member is capped inside a window. With `Q` above `S` a window runs only once the wall

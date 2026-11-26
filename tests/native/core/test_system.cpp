@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <latch>
 #include <memory>
 #include <mutex>
@@ -4062,6 +4063,15 @@ struct paced_rig
   std::atomic<std::uint64_t>                         reads{0};
   std::atomic<std::int64_t>                          barrier{0};
   std::atomic<int>                                   sleeps{0};
+  std::atomic<bool>                                  jammed{false};
+  std::atomic<int>                                   throws{0};
+  std::atomic<std::uint64_t>                         split_from{~std::uint64_t{}};
+  std::atomic<std::thread::id>                       closer{};
+  std::atomic<bool>                                  crossed{false};
+  std::atomic<bool>                                  arrived{false};
+  bool                                               split_rechecks{};
+  std::int64_t                                       split_by{};
+  int                                                closer_reads{};
   std::array<int, 2>                                 input{-1, -1};
   std::int64_t                                       q;
   std::vector<ticking_arch*>                         modules{};
@@ -4069,7 +4079,7 @@ struct paced_rig
   std::vector<core::host_future<core::goal_reached>> goals{};
   core::host_future<core::pause>                     pending{};
 
-  explicit paced_rig(std::int64_t latency, bool busy = false) : q{latency}
+  explicit paced_rig(std::int64_t latency, bool busy = false, bool ticking = true) : q{latency}
   {
     REQUIRE(::pipe2(input.data(), O_NONBLOCK | O_CLOEXEC) == 0);
     for(std::size_t index = 0; index < 2; ++index)
@@ -4079,8 +4089,11 @@ struct paced_rig
           m33(), runs ? "alu" : "idle", core::machine_options{}};
       f.set("pc", sym(runs ? "alu" : "idle", runs ? "alu_entry" : "idle_forever"));
       f.set("r0", 0);
-      std::ignore = f.module->attached_events().schedule(
-          icount{f.target->virtual_clock().now().value + tick_each}, tick_kind, 0);
+      if(ticking)
+      {
+        std::ignore = f.module->attached_events().schedule(
+            icount{f.target->virtual_clock().now().value + tick_each}, tick_kind, 0);
+      }
       modules.push_back(f.module);
       std::vector<std::unique_ptr<core::machine>> machines;
       machines.push_back(std::move(f.target));
@@ -4088,20 +4101,31 @@ struct paced_rig
           {.on = std::make_shared<core::host>(
                std::move(machines), core::slice_bounds{},
                core::host_hooks{
-                   .boundary = [this](core::member_id) { drain_input(); },
-                   .wall_now = [this] { return now(); }}),
+                   .boundary =
+                       [this, index](core::member_id) {
+                         if(index == 0 and jammed.load())
+                         {
+                           ++throws;
+                           throw test_failure("boundary");
+                         }
+                         drain_input();
+                       },
+                   .wall_now = [this]() noexcept { return now(); }}),
            .name = runs ? "runner" : "sleeper"});
     }
     r.links.push_back(std::make_shared<fake_link>(0, 1, latency));
     r.links[0]->on_drain = [this](std::int64_t at) { barrier.store(std::max(barrier.load(), at)); };
     r.sys                = std::make_unique<core::system>(
         r.members, std::vector<std::shared_ptr<core::member_link>>{r.links[0]},
-        core::slice_bounds{}, std::move_only_function<void(std::size_t)>{},
+        core::slice_bounds{},
+        [this](std::size_t) {
+          if(crossed.load() and std::this_thread::get_id() != closer.load())
+          {
+            arrived.store(true);
+          }
+        },
         [this](std::size_t) { ++sleeps; },
-        [this] {
-          ++reads;
-          return now();
-        });
+        [this]() noexcept { return ++reads >= split_from.load() ? split_read() : now(); });
     auto const                  held = r.sys->lock();
     std::vector<core::sys_time> offsets(2);
     r.sys->start(held, offsets);
@@ -4122,9 +4146,32 @@ struct paced_rig
     ::close(input[1]);
   }
 
-  [[nodiscard]] auto now() const -> wall_time
+  [[nodiscard]] auto now() const noexcept -> wall_time
   {
     return wall_time{std::chrono::nanoseconds{wall_ns.load()}};
+  }
+
+  auto split_read() noexcept -> wall_time
+  {
+    auto const      self = std::this_thread::get_id();
+    std::thread::id none{};
+    closer.compare_exchange_strong(none, self);
+    if(closer.load() != self)
+    {
+      std::ignore = settles([this] { return crossed.load(); });
+      return now();
+    }
+    auto const seen = now();
+    if(not crossed.load() and ++closer_reads == (split_rechecks ? 1 : 2))
+    {
+      advance(split_by);
+      crossed.store(true);
+      if(split_rechecks)
+      {
+        std::ignore = settles([this] { return arrived.load(); });
+      }
+    }
+    return seen;
   }
 
   void drain_input() const
@@ -4156,7 +4203,7 @@ struct paced_rig
     });
   }
 
-  void advance(std::int64_t ps)
+  void advance(std::int64_t ps) noexcept
   {
     wall_ns.fetch_add(ps / 1'000);
   }
@@ -4278,7 +4325,7 @@ TEST_CASE("a pause requested on a paced system is taken once the wall reaches th
   p.reaches(p.q);
   auto const before = p.reads.load();
   p.r.sys->request_pause();
-  REQUIRE(settles([&] { return p.reads.load() >= before + 2; }));
+  REQUIRE(settles([&] { return p.reads.load() >= before + 4; }));
   REQUIRE(p.settled());
   p.advance(p.q);
   auto const stopped = bounded_get(p.pending);
@@ -4288,6 +4335,48 @@ TEST_CASE("a pause requested on a paced system is taken once the wall reaches th
   p.resume();
   p.reaches(2 * p.q + pace_ps);
   CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("a paced member woken early wakes at the wall instant its barrier is allowed, once")
+{
+  paced_rig p{20 * us_ps + 500};
+  p.resume();
+  p.reaches(p.q);
+  auto before = p.reads.load();
+  p.r.sys->request_pause();
+  REQUIRE(settles([&] { return p.reads.load() >= before + 4; }));
+  REQUIRE(p.settled());
+  before = p.reads.load();
+  p.advance(p.q / 1'000 * 1'000);
+  std::this_thread::sleep_for(std::chrono::milliseconds{30});
+  CHECK(p.reads.load() == before);
+  p.advance(1'000);
+  auto const stopped = bounded_get(p.pending);
+  CHECK(stopped.reason == core::pause_reason::requested);
+  CHECK(stopped.at.ps == 2 * p.q);
+  CHECK(p.reads.load() == before + 3);
+}
+
+TEST_CASE("a paced member whose early-wake pump throws on a readable descriptor fails once")
+{
+  paced_rig  p{20 * us_ps};
+  auto const id = p.r.members[0].on->watch(0, p.input[0], [] { return false; });
+  p.resume();
+  p.reaches(p.q);
+  p.jammed.store(true);
+  char const byte = 'x';
+  REQUIRE(::write(p.input[1], &byte, 1) == 1);
+  REQUIRE(settles([&] { return p.throws.load() >= 1; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds{30});
+  CHECK(p.throws.load() == 1);
+  p.advance(p.q + pace_ps);
+  p.r.sys->wake();
+  auto const stopped = bounded_get(p.pending);
+  CHECK(stopped.reason == core::pause_reason::error);
+  CHECK(stopped.member == 0);
+  std::this_thread::sleep_for(std::chrono::milliseconds{30});
+  CHECK(p.throws.load() == 1);
+  p.r.members[0].on->unwatch(id);
 }
 
 TEST_CASE("a paced member the wall clock holds back sleeps until it allows one slice more")
@@ -4368,6 +4457,83 @@ TEST_CASE("paced system runs give the unpaced run's results at any quantum and w
         CHECK(dump == *reference);
       }
       reference = dump;
+    }
+  }
+}
+
+TEST_CASE("a member that runs a window another member closed wakes it, at either read order")
+{
+  for(auto const rechecks : {true, false})
+  {
+    CAPTURE(rechecks);
+    paced_rig p{50 * ms_ps};
+    p.split_rechecks = rechecks;
+    p.split_by       = p.q - pace_ps;
+    p.resume();
+    p.reaches(p.q);
+    p.split_from.store(p.reads.load() + 4);
+    p.advance(p.q + pace_ps);
+    p.reaches(3 * p.q);
+    CHECK(p.crossed.load());
+    CHECK(p.halt().reason == core::pause_reason::requested);
+  }
+}
+
+TEST_CASE("paced free runs give the unpaced free run's records at any quantum and wall schedule")
+{
+  for(auto const ticking : {true, false})
+  {
+    for(auto const q : {20 * us_ps, ms_ps})
+    {
+      std::optional<std::pair<std::vector<std::uint64_t>, std::vector<drained>>> reference;
+      for(auto const step :
+          {std::optional<std::int64_t>{}, std::optional{pace_ps / 3}, std::optional{2 * pace_ps}})
+      {
+        CAPTURE(ticking);
+        CAPTURE(q);
+        CAPTURE(step.value_or(0));
+        paced_rig p{q, false, ticking};
+        p.r.links[0]->busy = not ticking;
+        p.resume({}, step.has_value());
+        if(step)
+        {
+          for(int steps = 0; steps < 100 and p.barrier.load() < paced_end.ps; ++steps)
+          {
+            p.step(*step);
+          }
+          REQUIRE(p.barrier.load() >= paced_end.ps);
+          REQUIRE(p.halt().reason == core::pause_reason::requested);
+        }
+        else
+        {
+          REQUIRE(settles([&] { return p.barrier.load() >= paced_end.ps; }));
+          p.r.sys->request_pause();
+          REQUIRE(bounded_get(p.pending).reason == core::pause_reason::requested);
+        }
+        std::pair<std::vector<std::uint64_t>, std::vector<drained>> seen;
+        for(auto const* module : p.modules)
+        {
+          for(auto const& [logged, at] : std::views::zip(module->event_log, module->event_times))
+          {
+            if(at.ps < static_cast<std::uint64_t>(paced_end.ps))
+            {
+              seen.first.insert(
+                  seen.first.end(), {logged.kind, logged.payload, logged.at.value, at.ps});
+            }
+          }
+        }
+        CHECK(seen.first.size() == (ticking ? 2 * 49 * 4 : 0));
+        std::ranges::copy_if(
+            p.r.links[0]->drains, std::back_inserter(seen.second), [q](drained const& one) {
+              return one.window + 1 < static_cast<std::uint64_t>(paced_end.ps / q);
+            });
+        CHECK(seen.second.size() >= static_cast<std::size_t>(paced_end.ps / q - 1));
+        if(reference)
+        {
+          CHECK(seen == *reference);
+        }
+        reference = seen;
+      }
     }
   }
 }

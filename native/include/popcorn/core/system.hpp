@@ -167,6 +167,10 @@ private:
 class POPCORN_API system
 {
 public:
+  /** @brief The wall clock of paced resumes. */
+  using wall_clock =
+      std::move_only_function<std::chrono::steady_clock::time_point() const noexcept>;
+
   /**
    * @brief Links the members' hosts, one host mutex at a time. Each wire's sender half must be
    *        attached to its sender's port by whoever built it.
@@ -190,13 +194,12 @@ public:
    * @throws machine_busy when a member is busy.
    */
   system(
-      std::vector<member_ref>                                                members,
-      std::vector<std::shared_ptr<member_link>>                              links,
-      slice_bounds                                                           bounds         = {},
-      std::move_only_function<void(std::size_t)>                             before_arrival = {},
-      std::move_only_function<void(std::size_t)>                             before_sleep   = {},
-      std::move_only_function<std::chrono::steady_clock::time_point() const> wall_now       = {})
-      pre(not members.empty()) pre(not links.empty());
+      std::vector<member_ref>                    members,
+      std::vector<std::shared_ptr<member_link>>  links,
+      slice_bounds                               bounds         = {},
+      std::move_only_function<void(std::size_t)> before_arrival = {},
+      std::move_only_function<void(std::size_t)> before_sleep   = {},
+      wall_clock wall_now = {}) pre(not members.empty()) pre(not links.empty());
 
   /** @brief Closes, waits for every member to park and for the last pause's callbacks to
    *         return, then unlinks the hosts. Not on a host thread, holding no host mutex. In a
@@ -246,10 +249,12 @@ public:
    *        it undecided as a goal's stop does.
    * @param paced Paces this resume against the wall clock. The system's position is its last
    *        completed barrier. A paced resume anchors the wall clock at the pending barrier,
-   *        except after a paced resume with no load() since, whose anchor it keeps. Each member
-   *        runs the window ending at barrier B only once the wall clock allows B. Until then it
-   *        sleeps until the wall clock allows B plus one pacing::slice, or until a command, a
-   *        stamp, a watched descriptor or wake() wakes it. A pause request is taken at the
+   *        except after a paced resume with no load() since, whose anchor it keeps: wall time
+   *        spent paused counts as lag, of which the first barrier completion keeps one
+   *        pacing::slice. Each member runs the window ending at barrier B only once the wall
+   *        clock allows B. Until then it sleeps until the wall clock allows B plus one
+   *        pacing::slice, or until a command, a stamp, a watched descriptor, wake() or another
+   *        member that runs the window wakes it. A pause request is taken at the
    *        barrier of the next window the wall clock allows. Each barrier completion drops the
    *        lag beyond one pacing::slice. A member ends a window ahead of the wall clock by at
    *        most the block or idle step it takes across the barrier, and system time lags the

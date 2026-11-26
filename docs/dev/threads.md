@@ -14,7 +14,7 @@ never gets one. A hosted machine is in one of five states:
   next block boundary: `machine::interrupt` sets the mail bit, then asks the engine to end its
   run at the next block start, never inside a block.
 - `idle_wait`: a free run idles with nothing due, or a driver goal sleeps with no deadline, and
-  the thread sleeps until a request.
+  the thread sleeps until a request or a watched descriptor.
 - `pace_wait`: a paced free run waits for the wall clock, or a driver goal sleeps until its
   `member_driver::sleep_deadline()`. The thread sleeps until that wake instant, a request or a
   watched descriptor. A wake runs a paced free run's slice at once up to the board time the wall

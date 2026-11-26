@@ -197,8 +197,6 @@ struct system::impl
     }
   };
 
-  using wall_clock = std::move_only_function<wall_pacer::time_point() const>;
-
   impl(
       system const*                              owner,
       std::vector<member_ref>                    members,
@@ -228,7 +226,7 @@ struct system::impl
   auto               load_links(std::span<std::byte const> in, bool keep) -> saved_system;
   void               wake_all(std::optional<std::size_t> except = {}) noexcept;
   [[nodiscard]] auto in_flight() const noexcept -> bool;
-  [[nodiscard]] auto wall_now() const -> wall_pacer::time_point;
+  [[nodiscard]] auto wall_now() const noexcept -> wall_pacer::time_point;
 
   system const*                              owner;
   std::vector<slot>                          slots;
@@ -260,6 +258,7 @@ struct system::impl
   std::atomic<bool>                          host_closed{false};
   std::atomic<bool>                          members_released{false};
   std::atomic<bool>                          woke{false};
+  std::atomic<std::uint64_t>                 closed_at{no_window};
   bool                                       measuring{};
   completion                                 on_a{this, &impl::complete_a};
   completion                                 on_b{this, &impl::complete_b};
@@ -276,6 +275,7 @@ public:
   {
     phase_      = phase::begin;
     gated_      = no_window;
+    closed_     = no_window;
     pacing_     = false;
     woke_early_ = false;
     if(sys_.measuring)
@@ -541,21 +541,29 @@ private:
     {
       left_ = std::chrono::steady_clock::now();
     }
-    if(not sys_.pacer or gated_ == sys_.window)
+    if(not sys_.pacer or gated_ == sys_.window or sys_.slots[index_].failed)
     {
       return true;
     }
     auto const& pacer = *sys_.pacer;
     auto const  end   = sys_.pending.ps;
-    if(pacer.allowed(sys_.wall_now()) >= end)
+    auto        open  = pacer.allowed(sys_.wall_now()) >= end;
+    if(not open)
     {
-      gated_ = sys_.window;
-      if(early)
+      sys_.closed_at.store(sys_.window);
+      open = pacer.allowed(sys_.wall_now()) >= end;
+    }
+    if(open)
+    {
+      auto const slept = std::exchange(closed_, no_window) == sys_.window;
+      gated_           = sys_.window;
+      if(early or (not slept and sys_.closed_at.load() == sys_.window))
       {
         sys_.wake_all(index_);
       }
       return true;
     }
+    closed_     = sys_.window;
     pacing_     = true;
     pace_until_ = pacer.at(early ? end : std::saturating_add(end, pacer.slice_ps()));
     return false;
@@ -977,6 +985,7 @@ private:
   bool                    catch_exact_{};
   std::atomic<bool>       aborted_{false};
   std::uint64_t           gated_{no_window};
+  std::uint64_t           closed_{no_window};
   bool                    pacing_{};
   bool                    woke_early_{};
   wall_pacer::time_point  pace_until_{};
@@ -1051,7 +1060,7 @@ auto system::impl::in_flight() const noexcept -> bool
   return future.valid() and not future.done();
 }
 
-auto system::impl::wall_now() const -> wall_pacer::time_point
+auto system::impl::wall_now() const noexcept -> wall_pacer::time_point
 {
   return clock ? clock() : std::chrono::steady_clock::now();
 }
@@ -1520,12 +1529,12 @@ auto held_system::holds(system const& of) const noexcept -> bool
 }
 
 system::system(
-    std::vector<member_ref>                                                members,
-    std::vector<std::shared_ptr<member_link>>                              links,
-    slice_bounds                                                           bounds,
-    std::move_only_function<void(std::size_t)>                             before_arrival,
-    std::move_only_function<void(std::size_t)>                             before_sleep,
-    std::move_only_function<std::chrono::steady_clock::time_point() const> wall_now)
+    std::vector<member_ref>                    members,
+    std::vector<std::shared_ptr<member_link>>  links,
+    slice_bounds                               bounds,
+    std::move_only_function<void(std::size_t)> before_arrival,
+    std::move_only_function<void(std::size_t)> before_sleep,
+    wall_clock                                 wall_now)
     : impl_{
           std::in_place,
           this,
@@ -1750,6 +1759,7 @@ auto system::resume(
   {
     self.pacer->anchor(self.wall_now(), self.pending.ps);
   }
+  self.closed_at.store(no_window);
   self.pause_requested.store(false);
   self.until   = system_until;
   self.result  = pause{};

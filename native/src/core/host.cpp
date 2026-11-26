@@ -878,11 +878,12 @@ struct host_core
     }
     transition(slot, done);
     slot.driver.store(nullptr);
-    slot.with_host        = false;
-    slot.cancel_requested = false;
-    slot.halt_requested   = false;
-    slot.woken            = false;
-    slot.state            = host_state::parked;
+    slot.with_host         = false;
+    slot.cancel_requested  = false;
+    slot.halt_requested    = false;
+    slot.woken             = false;
+    slot.driver_woke_early = false;
+    slot.state             = host_state::parked;
     ++slot.parks;
   }
 
