@@ -2663,7 +2663,7 @@ class Machine:
         only the event or a stop does. Parked, it raises ConfigError.
         Inside a free run paced with `realtime`, a wait that ends on `for_` takes at least `for_`
         of wall time, and one that ends on `deadline` at least the virtual time left to it at the
-        call, each minus one 10 ms slice.
+        call, each minus one 10 ms slice and the block that ends it.
 
         Raises:
             TypeError: Both `for_` and `deadline` given, or `deadline` is no `VirtualTime`.
@@ -2689,7 +2689,7 @@ class Machine:
         calling `halt()` raises it again, as after `wait_for`, also when the body caught the
         error `elapse` raised.
         Inside a free run paced with `realtime`, it takes at least `duration` of wall time, minus
-        one 10 ms slice.
+        one 10 ms slice and the block that ends it.
 
         Returns:
             The virtual time of the TIME stop that ended the wait.
@@ -2750,12 +2750,13 @@ class Machine:
         After a RESET_REQUEST stop it first applies the reset that stop reported, as `run` does.
 
         Args:
-            realtime: Pace the free run on wall time: emulated time never runs ahead of the
-                host's monotonic clock. The machine runs in slices of 10 ms of virtual time and
-                sleeps until the wall clock reaches each slice's end, so emulated time lags wall
-                time by up to one slice. Slower than wall time it runs flat out, and time lost
-                beyond one slice is not made up. A pty byte, a command or a wait wakes it at
-                once: input reaches the firmware without waiting for the next slice. With
+            realtime: Pace the free run on wall time, the host's monotonic clock. The machine runs
+                in slices of 10 ms of virtual time and sleeps until the wall clock reaches each
+                slice's end. Emulated time runs ahead of wall time by at most the block or idle step
+                that crosses a slice's end, under 512 instruction times, and lags it by up to one
+                slice plus the host time that slice takes. Slower than wall time it runs flat out,
+                and time lost beyond one slice is not made up. A pty byte, a command or a wait wakes
+                it at once: input reaches the firmware without waiting for the next slice. With
                 nothing due the core's clock follows the wall clock instead of stopping IDLE.
                 Stamped input gives the same virtual results as unpaced.
 
@@ -2827,21 +2828,22 @@ class Machine:
         the core. Paced with `realtime`, the core's clock follows the wall clock while nothing is
         due.
 
-        Any other stop, or an exception a handler raises, an intercept, return hook, watch,
-        Python model or bus device, ends the free run at an instruction boundary. Every pending
-        and later waiter, `wait_for` or a stream read, returns that stop or raises that
-        exception, and leaving the body raises it: FaultError for FAULT, BudgetExceeded for
-        BUDGET, EmulationError for another stop, the handler's exception as is. When the body
-        itself raises, a cancellation included, the body's exception wins: it propagates with a
-        note naming the stop or the handler's exception.
+        Any stop other than IDLE, or an exception a handler raises, an intercept, return hook,
+        watch, Python model or bus device, ends the free run at an instruction boundary. Every
+        pending and later waiter, `wait_for` or a stream read, returns that stop or raises that
+        exception, and leaving the body raises it: FaultError for FAULT, BudgetExceeded for BUDGET,
+        EmulationError for another stop, the handler's exception as is. When the body itself raises,
+        a cancellation included, the body's exception wins: it propagates with a note naming the
+        stop or the handler's exception.
 
         Args:
-            realtime: Pace the free run on wall time: emulated time never runs ahead of the
-                host's monotonic clock. The machine runs in slices of 10 ms of virtual time and
-                sleeps until the wall clock reaches each slice's end, so emulated time lags wall
-                time by up to one slice. Slower than wall time it runs flat out, and time lost
-                beyond one slice is not made up. A pty byte, a command or a wait wakes it at
-                once: input reaches the firmware without waiting for the next slice. With
+            realtime: Pace the free run on wall time, the host's monotonic clock. The machine runs
+                in slices of 10 ms of virtual time and sleeps until the wall clock reaches each
+                slice's end. Emulated time runs ahead of wall time by at most the block or idle step
+                that crosses a slice's end, under 512 instruction times, and lags it by up to one
+                slice plus the host time that slice takes. Slower than wall time it runs flat out,
+                and time lost beyond one slice is not made up. A pty byte, a command or a wait wakes
+                it at once: input reaches the firmware without waiting for the next slice. With
                 nothing due the core's clock follows the wall clock instead of stopping IDLE.
                 Stamped input gives the same virtual results as unpaced.
 

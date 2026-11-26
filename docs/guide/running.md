@@ -90,7 +90,9 @@ timeouts. The rules:
 - Only the free run is paced. `run`, `step`, `call` and a `wait_for` on a parked machine run
   flat out.
 - The machine runs in slices of 10 ms of virtual time and sleeps until the wall clock reaches
-  each slice's end. Emulated time lags wall time by up to one slice and never runs ahead of it.
+  each slice's end. Emulated time runs ahead of wall time by at most the block or idle step that
+  crosses a slice's end, under 512 instruction times, and lags it by up to one slice plus the
+  host time that slice takes.
 - Slower than wall time, the machine runs flat out. Time lost beyond one slice is not made up.
 - A pty byte, a command or a wait wakes the machine at once, so input reaches the firmware
   without waiting for the next slice.
