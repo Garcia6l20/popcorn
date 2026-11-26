@@ -332,6 +332,7 @@ TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the w
     pty::add_bridge(*ptys, lock, bridge);
   }
   std::atomic<std::int64_t>                   wall_ns{1'000'000'000'000};
+  std::atomic<int>                            pumped{0};
   auto                                        engine = idle_forever();
   auto const                                  start  = engine->virtual_clock().board_time();
   std::vector<std::unique_ptr<core::machine>> members;
@@ -340,11 +341,12 @@ TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the w
       std::move(members),
       {},
       {.boundary =
-           [weak = std::weak_ptr{ptys}](core::member_id) {
+           [weak = std::weak_ptr{ptys}, &pumped](core::member_id) {
              if(auto const alive = weak.lock())
              {
                std::ignore = pty::pump_all(*alive);
              }
+             ++pumped;
            }, .wall_now =
            [&wall_ns] {
              return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{wall_ns.load()}};
@@ -357,7 +359,8 @@ TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the w
     auto held = on.lock();
     on.start(held, 0, core::pacing{});
   }
-  REQUIRE(settles([&] { return on.state(0) == core::host_state::pace_wait; }));
+  REQUIRE(
+      settles([&] { return on.state(0) == core::host_state::pace_wait and pumped.load() == 1; }));
   wall_ns.fetch_add(5'000'000);
   auto const client = ::open(bridge->path().c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
   REQUIRE(client >= 0);
