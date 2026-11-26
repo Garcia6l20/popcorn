@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -920,17 +921,24 @@ private:
   address denied_;
 };
 
-auto booted_refusing(address denied, std::shared_ptr<refusing_firewall>& firewall) -> machine_under
+auto booted_refusing(
+    address                             denied,
+    std::shared_ptr<refusing_firewall>& firewall,
+    bool                                with_window = true) -> machine_under
 {
   machine_under         out;
   core::machine_options options;
   options.faults = fault_policy::stop;
   options.models.emplace(
       "TESTDEV",
-      [&out, &firewall, denied](periph::model_context& ctx, popcorn::peripheral_desc const&)
-          -> std::shared_ptr<periph::model> {
+      [&out, &firewall, denied, with_window](
+          periph::model_context& ctx,
+          popcorn::peripheral_desc const&) -> std::shared_ptr<periph::model> {
         out.model = std::make_shared<store_model>(ctx);
-        out.model->windows.push_back(&ctx.declare_window(routed_window()));
+        if(with_window)
+        {
+          out.model->windows.push_back(&ctx.declare_window(routed_window()));
+        }
         firewall = std::make_shared<refusing_firewall>(denied);
         ctx.install_firewall(*firewall);
         return out.model;
@@ -963,6 +971,50 @@ TEST_CASE(
   CHECK(stopped.fault->fault_address == window_base + 0x40);
   CHECK(hits == 0);
   CHECK(m.model->stores.empty());
+}
+
+TEST_CASE(
+    "popcorn reports an aligned or unaligned CPU store into a controlled region with no window, on "
+    "a page the memory firewall filters, to a watch and a trace sink once")
+{
+  std::shared_ptr<refusing_firewall> firewall;
+  auto                               m = booted_refusing(target + 0x40, firewall, false);
+  std::vector<core::watch_hit>       hits;
+  auto const                         watch = m.f->target->add_watch(
+      target, 8, core::watch_kind::write, [&hits](core::watch_hit const& hit) {
+        hits.push_back(hit);
+        return core::watch_action::resume;
+      });
+  std::vector<core::trace_record> records;
+  auto const                      sink = m.f->target->add_trace_sink(
+      {core::trace_kind::mem}, [&records](std::span<core::trace_record const> batch) {
+        records.insert(records.end(), batch.begin(), batch.end());
+      });
+  for(address const at : {target, target + 2})
+  {
+    CAPTURE(at);
+    hits.clear();
+    records.clear();
+    m.model->stores.clear();
+    CHECK(store(m, "str_entry", at, 0x1122'3344).reason == stop_reason::user);
+    CHECK(
+        m.model->stores
+        == std::vector<seen_store>{
+            {"FLASH", at, 4, 0x1122'3344, initiator::cpu}
+    });
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0].addr == at);
+    CHECK(hits[0].size == 4);
+    CHECK(hits[0].value == 0x1122'3344);
+    CHECK(hits[0].pc == fn("str_entry"));
+    CHECK(
+        std::ranges::count_if(
+            records,
+            [&](core::trace_record const& record) {
+              return record.payload[1] == at and (record.flags & core::trace_write_flag) != 0;
+            })
+        == 1);
+  }
 }
 
 TEST_CASE(

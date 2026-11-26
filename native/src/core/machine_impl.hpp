@@ -2043,7 +2043,7 @@ struct machine::run_state
 
   /**
    * @brief A CPU load the engine bus filter sees: stores the view's value in @p value and reports
-   *        it to the watches when a view answers.
+   *        it to the watches and the trace sinks when a view answers.
    * @return Whether a view answered.
    */
   [[gnu::cold, gnu::noinline]] auto engine_view_load(
@@ -2995,8 +2995,21 @@ struct machine::run_state
       uc_mem_attrs  attrs,
       uc_mem_type   type,
       void*         user) noexcept -> unsigned;
+  /** @brief Reports a CPU access the bus filter reads as zero to the watches and the trace sinks:
+   * a load with 0, which it stores in @p value, a store with its value, at the pc the engine
+   * syncs for it while a watch or a mem trace sink exists. */
+  [[gnu::cold, gnu::noinline]] static void report_read_zero(
+      uc_struct*     engine,
+      run_state&     run,
+      std::uint64_t  addr,
+      unsigned       size,
+      uc_mem_type    type,
+      std::uint64_t* value) noexcept;
+  /** @brief Bus filter access callback, inlined into its entry thunk, which the engine calls for
+   * every data access of a filtered page: out of line it costs 28 host instructions more per
+   * filtered store. */
   template <bus_filter_kind kind, bool trustzone>
-  static auto on_bus_access(
+  [[gnu::always_inline]] static inline auto on_bus_access(
       uc_struct*     engine,
       std::uint64_t  addr,
       unsigned       size,

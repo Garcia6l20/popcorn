@@ -296,6 +296,22 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
   - tests/unit/test_arm.c: added test_arm_bus_filter_store_hook_order, and
     test_arm_bus_filter_mem_hooks, test_arm_bus_filter_hook_refill and
     test_arm_bus_filter_prot_drop follow the new order.
+  2026-11-26, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - uc.c, include/unicorn/unicorn.h, include/uc_priv.h,
+    qemu/accel/tcg/cputlb.c: added UC_CTL_BUS_SYNC_PC. A bus filter access
+    callback calls it to sync the CPU state, the pc included, to the store it
+    judges, and the engine restores the state the translated code expects
+    after the callback. The binding constants were regenerated.
+  - qemu/accel/tcg/cputlb.c: an unaligned store to a region mapped without
+    UC_PROT_WRITE on a filtered page runs its write hooks before the
+    UC_HOOK_MEM_WRITE_PROT hooks, which take it whole. An unaligned load or
+    store whose first page is not filtered and whose second page is runs its
+    hooks after its parts, as on a filtered page.
+  - tests/unit/test_arm.c: added test_arm_bus_filter_sync_pc,
+    test_arm_bus_filter_sync_pc_it_block, test_arm_bus_filter_prot_unaligned
+    and test_arm_bus_filter_cross_page_hook_order.
+    test_arm_bus_filter_store_hook_order checks the address, size and value
+    the deferred write hook receives.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.

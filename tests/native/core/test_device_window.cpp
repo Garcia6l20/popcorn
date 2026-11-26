@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <fstream>
 #include <memory>
 #include <optional>
@@ -2807,6 +2808,57 @@ TEST_CASE("popcorn applies a load view smaller than a page to its own bytes only
   }
 }
 
+TEST_CASE(
+    "popcorn reports a CPU load a load view answers to a watch and a trace sink, with the view's "
+    "value and the load's pc")
+{
+  for(bool const live : {false, true})
+  {
+    for(auto const view : {core::load_view::zero, core::load_view::notify})
+    {
+      CAPTURE(live);
+      CAPTURE(static_cast<int>(view));
+      rig f{{view_window()}, live};
+      REQUIRE(f.target->mem().write(base + 0x40, 4, 0xcccc'cccc).has_value());
+      f.window().set_state(open_exec());
+      f.window().set_load_view(0x40, 4, view);
+      f.gater->view_value                   = 0x5566'7788u;
+      auto const                   expected = view == core::load_view::zero ? 0u : 0x5566'7788u;
+      std::vector<core::watch_hit> hits;
+      auto const                   watch = f.target->add_watch(
+          base + 0x40, 4, core::watch_kind::read, [&hits](core::watch_hit const& hit) {
+            hits.push_back(hit);
+            return core::watch_action::resume;
+          });
+      std::vector<popcorn::core::trace_record> records;
+      auto const                               sink = f.target->add_trace_sink(
+          {
+              popcorn::core::trace_kind::mem
+      },
+          [&records](std::span<popcorn::core::trace_record const> batch) {
+            records.insert(records.end(), batch.begin(), batch.end());
+          },
+          {{.name = "code", .start = sram_code, .size = 0x20}});
+      f.put16(sram_code, {0x2301, 0x2301, 0x680a, 0xbe00});
+      f.set("r1", base + 0x40);
+      CHECK(f.run_from(sram_code).reason == popcorn::stop_reason::user);
+      CHECK(f.reg("r2") == expected);
+      REQUIRE(hits.size() == 1);
+      CHECK(hits[0].value == expected);
+      CHECK(hits[0].pc == sram_code + 4);
+      auto const found = std::ranges::find_if(
+          records, [&](auto const& record) { return record.payload[1] == base + 0x40; });
+      REQUIRE(found != records.end());
+      CHECK(found->payload[0] == sram_code + 4);
+      CHECK(found->payload[2] == expected);
+      CHECK(
+          std::ranges::count_if(
+              records, [&](auto const& record) { return record.payload[1] == base + 0x40; })
+          == 1);
+    }
+  }
+}
+
 TEST_CASE("popcorn calls on_window_load once per load of a notify view and returns its value")
 {
   using popcorn::initiator;
@@ -3310,12 +3362,30 @@ struct store_rig
     firewall.verdict     = verdict;
   }
 
-  auto store(std::uint16_t insn, popcorn::address to, std::uint32_t value) -> popcorn::stop
+  auto store(std::uint16_t insn, popcorn::address to, std::uint32_t value, std::size_t lead = 0)
+      -> popcorn::stop
   {
-    f.put16(sram_code, {insn, 0xbe00});
+    std::vector<std::uint16_t> code(lead, 0x2301);
+    code.push_back(insn);
+    code.push_back(0xbe00);
+    f.put16(sram_code, code);
     f.set("r1", to);
     f.set("r2", value);
     return f.run_from(sram_code);
+  }
+
+  [[nodiscard]] auto traced_pc(popcorn::address at, bool write) const
+      -> std::optional<popcorn::address>
+  {
+    auto const found = std::ranges::find_if(records, [&](auto const& record) {
+      return record.payload[1] == at
+         and ((record.flags & popcorn::core::trace_write_flag) != 0) == write;
+    });
+    if(found == records.end())
+    {
+      return std::nullopt;
+    }
+    return static_cast<popcorn::address>(found->payload[0]);
   }
 
   [[nodiscard]] auto traced(popcorn::address from, bool write) const -> std::ptrdiff_t
@@ -3356,54 +3426,60 @@ TEST_CASE(
     CAPTURE(live);
     for(auto const& one : legs)
     {
-      CAPTURE(static_cast<int>(one.target));
-      CAPTURE(one.verdict);
-      CAPTURE(one.owner_refuses);
-      store_rig r{one.target, live};
-      auto&     firewall = r.f.gater->firewall;
-      auto&     services = core::machine_internals::services(*r.f.target);
-      r.refuse(r.at, r.at + 4, one.verdict);
-      if(one.owner_refuses)
+      for(std::size_t const lead : {0u, 2u})
       {
-        r.f.gater->store_error = popcorn::bus_error::denied;
-      }
-      auto const done     = one.verdict == bus_verdict::read_zero_write_ignore
-                         or (one.verdict == bus_verdict::allow
-                             and one.target != unwritable
-                             and not one.owner_refuses);
-      auto const reported = done;
-      auto const lands =
-          one.verdict == bus_verdict::allow and (one.target == sram or one.target == direct);
-      auto const calls      = one.target == routed and one.verdict == bus_verdict::allow ? 1 : 0;
-      firewall.memory_calls = 0;
-      auto const cpu        = r.store(0x600a, r.at, 0x1234'5678);
-      CHECK((cpu.reason == popcorn::stop_reason::user) == done);
-      CHECK(firewall.memory_calls == 1);
-      CHECK(r.f.gater->memory_writes == calls);
-      CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
-      REQUIRE(r.hits.size() == (reported ? 1u : 0u));
-      if(reported)
-      {
-        CHECK(r.hits[0].value == 0x1234'5678);
-        CHECK(r.hits[0].by == popcorn::initiator::cpu);
-        CHECK(r.hits[0].pc == sram_code);
-      }
-      CHECK(r.traced(r.at, true) == (reported ? 1 : 0));
+        CAPTURE(static_cast<int>(one.target));
+        CAPTURE(one.verdict);
+        CAPTURE(one.owner_refuses);
+        CAPTURE(lead);
+        store_rig r{one.target, live};
+        auto&     firewall = r.f.gater->firewall;
+        auto&     services = core::machine_internals::services(*r.f.target);
+        r.refuse(r.at, r.at + 4, one.verdict);
+        if(one.owner_refuses)
+        {
+          r.f.gater->store_error = popcorn::bus_error::denied;
+        }
+        auto const done     = one.verdict == bus_verdict::read_zero_write_ignore
+                           or (one.verdict == bus_verdict::allow
+                               and one.target != unwritable
+                               and not one.owner_refuses);
+        auto const reported = done;
+        auto const lands =
+            one.verdict == bus_verdict::allow and (one.target == sram or one.target == direct);
+        auto const calls      = one.target == routed and one.verdict == bus_verdict::allow ? 1 : 0;
+        firewall.memory_calls = 0;
+        auto const cpu        = r.store(0x600a, r.at, 0x1234'5678, lead);
+        auto const store_pc   = sram_code + 2 * lead;
+        CHECK((cpu.reason == popcorn::stop_reason::user) == done);
+        CHECK(firewall.memory_calls == 1);
+        CHECK(r.f.gater->memory_writes == calls);
+        CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
+        REQUIRE(r.hits.size() == (reported ? 1u : 0u));
+        if(reported)
+        {
+          CHECK(r.hits[0].value == 0x1234'5678);
+          CHECK(r.hits[0].by == popcorn::initiator::cpu);
+          CHECK(r.hits[0].pc == store_pc);
+          CHECK(r.traced_pc(r.at, true) == store_pc);
+        }
+        CHECK(r.traced(r.at, true) == (reported ? 1 : 0));
 
-      REQUIRE(r.f.target->mem().write(r.at, 4, 0xaaaa'aaaa).has_value());
-      r.hits.clear();
-      firewall.memory_calls    = 0;
-      r.f.gater->memory_writes = 0;
-      auto const dma           = services.write(r.at, 4, 0x1234'5678, dma_attrs);
-      CHECK(dma.has_value() == done);
-      CHECK(firewall.memory_calls == 1);
-      CHECK(r.f.gater->memory_writes == calls);
-      CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
-      REQUIRE(r.hits.size() == (reported ? 1u : 0u));
-      if(reported)
-      {
-        CHECK(r.hits[0].value == 0x1234'5678);
-        CHECK(r.hits[0].by == popcorn::initiator::dma);
+        REQUIRE(r.f.target->mem().write(r.at, 4, 0xaaaa'aaaa).has_value());
+        r.hits.clear();
+        firewall.memory_calls    = 0;
+        r.f.gater->memory_writes = 0;
+        auto const dma           = services.write(r.at, 4, 0x1234'5678, dma_attrs);
+        CHECK(dma.has_value() == done);
+        CHECK(firewall.memory_calls == 1);
+        CHECK(r.f.gater->memory_writes == calls);
+        CHECK(r.f.target->mem().read(r.at, 4).value() == (lands ? 0x1234'5678u : 0xaaaa'aaaau));
+        REQUIRE(r.hits.size() == (reported ? 1u : 0u));
+        if(reported)
+        {
+          CHECK(r.hits[0].value == 0x1234'5678);
+          CHECK(r.hits[0].by == popcorn::initiator::dma);
+        }
       }
     }
   }
@@ -3421,10 +3497,10 @@ TEST_CASE(
       CAPTURE(static_cast<int>(target));
       store_rig r{target, live, core::watch_action::stop};
       r.refuse(r.at, r.at + 4, popcorn::periph::bus_verdict::bus_error);
-      auto const stopped = r.store(0x600a, r.at, 0x1234'5678);
+      auto const stopped = r.store(0x600a, r.at, 0x1234'5678, 2);
       CHECK(stopped.reason == popcorn::stop_reason::fault);
       REQUIRE(stopped.fault.has_value());
-      CHECK(stopped.where.pc == sram_code);
+      CHECK(stopped.where.pc == sram_code + 4);
       CHECK(r.hits.empty());
       CHECK(r.f.gater->memory_writes == 0);
       CHECK(r.f.target->mem().read(r.at, 4).value() == 0xaaaa'aaaa);
@@ -3446,8 +3522,8 @@ TEST_CASE(
       store_rig r{store_target::sram, live};
       r.refuse(r.at, r.at + 4, verdict);
       auto const zero = verdict == bus_verdict::read_zero_write_ignore;
-      std::ignore     = r.store(0x600a, r.at, 0x1234'5678);
-      std::ignore     = r.store(0x680a, r.at, 0);
+      std::ignore     = r.store(0x600a, r.at, 0x1234'5678, 2);
+      std::ignore     = r.store(0x680a, r.at, 0, 3);
       CHECK(r.traced(r.at, true) == (zero ? 1 : 0));
       CHECK(r.traced(r.at, false) == (zero ? 1 : 0));
       if(zero)
@@ -3464,8 +3540,8 @@ TEST_CASE(
         });
         REQUIRE(stored != r.records.end());
         CHECK(stored->payload[2] == 0x1234'5678);
-        CHECK(stored->payload[0] == sram_code);
-        CHECK(load->payload[0] == sram_code);
+        CHECK(stored->payload[0] == sram_code + 4);
+        CHECK(load->payload[0] == sram_code + 6);
       }
     }
   }
@@ -3490,13 +3566,112 @@ TEST_CASE(
     store_rig refused{store_target::sram, live};
     refused.refuse(refused.at + 3, refused.at + 4, bus_verdict::read_zero_write_ignore);
     REQUIRE(
-        refused.store(0x600a, refused.at + 2, 0x1122'3344).reason == popcorn::stop_reason::user);
+        refused.store(0x600a, refused.at + 2, 0x1122'3344, 2).reason == popcorn::stop_reason::user);
     REQUIRE(refused.hits.size() == 1);
     CHECK(refused.hits[0].addr == refused.at + 3);
     CHECK(refused.hits[0].size == 1);
     CHECK(refused.hits[0].value == 0x33);
+    CHECK(refused.hits[0].pc == sram_code + 4);
+    CHECK(refused.traced_pc(refused.at + 3, true) == sram_code + 4);
     CHECK(refused.f.target->mem().read(refused.at, 4).value() == 0xaa44'aaaa);
     CHECK(refused.f.target->mem().read(refused.at + 4, 4).value() == 0xbbbb'1122);
+  }
+}
+
+TEST_CASE(
+    "popcorn reports a CPU store the firewall reads as zero with the pc of its own instruction "
+    "late in its block, and a stopping watch on it stops after the block with the store dropped")
+{
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    store_rig r{store_target::sram, live, core::watch_action::stop};
+    r.refuse(r.at, r.at + 4, popcorn::periph::bus_verdict::read_zero_write_ignore);
+    auto const stopped = r.store(0x600a, r.at, 0x1234'5678, 2);
+    CHECK(stopped.reason == popcorn::stop_reason::watchpoint);
+    REQUIRE(r.hits.size() == 1);
+    CHECK(r.hits[0].pc == sram_code + 4);
+    CHECK(r.hits[0].value == 0x1234'5678);
+    CHECK(stopped.detail.contains(std::format("{:#010x}", sram_code + 4)));
+    CHECK(stopped.where.pc != sram_code + 4);
+    CHECK(r.traced_pc(r.at, true) == sram_code + 4);
+    CHECK(r.f.target->mem().read(r.at, 4).value() == 0xaaaa'aaaa);
+
+    store_rig watched{store_target::sram, live};
+    watched.sink.reset();
+    watched.refuse(
+        watched.at, watched.at + 4, popcorn::periph::bus_verdict::read_zero_write_ignore);
+    CHECK(watched.store(0x600a, watched.at, 0x1234'5678, 2).reason == popcorn::stop_reason::user);
+    REQUIRE(watched.hits.size() == 1);
+    CHECK(watched.hits[0].pc == sram_code + 4);
+
+    store_rig traced{store_target::sram, live};
+    traced.watch.reset();
+    traced.refuse(traced.at, traced.at + 4, popcorn::periph::bus_verdict::read_zero_write_ignore);
+    CHECK(traced.store(0x600a, traced.at, 0x1234'5678, 2).reason == popcorn::stop_reason::user);
+    CHECK(traced.hits.empty());
+    CHECK(traced.traced_pc(traced.at, true) == sram_code + 4);
+  }
+}
+
+TEST_CASE(
+    "popcorn judges a CPU load or store crossing from an unfiltered page into a filtered one as "
+    "one inside a filtered page: no report when a byte is refused with a bus error, only the "
+    "read-zero parts")
+{
+  using popcorn::periph::bus_verdict;
+  constexpr popcorn::address edge = 0x2000'9000;
+  for(bool const live : {false, true})
+  {
+    for(auto const verdict : {bus_verdict::read_zero_write_ignore, bus_verdict::bus_error})
+    {
+      for(bool const write : {true, false})
+      {
+        CAPTURE(live);
+        CAPTURE(verdict);
+        CAPTURE(write);
+        store_rig r{store_target::sram, live};
+        r.f.gater->firewall.page_from = edge;
+        r.refuse(edge, edge + 4, verdict);
+        REQUIRE(r.f.target->mem().write(edge - 4, 4, 0xaaaa'aaaa).has_value());
+        REQUIRE(r.f.target->mem().write(edge, 4, 0xbbbb'bbbb).has_value());
+        std::vector<core::watch_hit> hits;
+        auto const                   watch = r.f.target->add_watch(
+            edge - 4, 8, core::watch_kind::access, [&hits](core::watch_hit const& hit) {
+              hits.push_back(hit);
+              return core::watch_action::resume;
+            });
+        auto const zero    = verdict == bus_verdict::read_zero_write_ignore;
+        auto const stopped = r.store(write ? 0x600a : 0x680a, edge - 2, 0x1122'3344, 2);
+        CHECK((stopped.reason == popcorn::stop_reason::user) == zero);
+        if(not zero)
+        {
+          CHECK(hits.empty());
+          CHECK(r.traced(edge - 4, write) == 0);
+          continue;
+        }
+        if(write)
+        {
+          REQUIRE(hits.size() == 2);
+          CHECK(hits[0].addr == edge);
+          CHECK(hits[0].size == 1);
+          CHECK(hits[0].value == 0x22);
+          CHECK(hits[1].addr == edge + 1);
+          CHECK(hits[1].value == 0x11);
+          CHECK(hits[0].pc == sram_code + 4);
+          CHECK(r.f.target->mem().read(edge - 4, 4).value() == 0x3344'aaaa);
+          CHECK(r.f.target->mem().read(edge, 4).value() == 0xbbbb'bbbb);
+        }
+        else
+        {
+          REQUIRE(hits.size() == 1);
+          CHECK(hits[0].addr == edge);
+          CHECK(hits[0].size == 4);
+          CHECK(hits[0].value == 0);
+          CHECK(r.f.reg("r2") == 0x0000'aaaa);
+        }
+      }
+    }
   }
 }
 

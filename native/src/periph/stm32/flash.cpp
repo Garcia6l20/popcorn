@@ -5616,6 +5616,7 @@ template <typename Traits> void flash_model<Traits>::load(std::span<std::byte co
 template <typename Traits> void flash_model<Traits>::on_poked(std::uint32_t)
 {
   ctx_.services.memory_policy_changed();
+  ctx_.services.end_after_instruction();
 }
 
 template <typename Traits> void flash_model<Traits>::on_clock_change()

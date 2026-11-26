@@ -246,6 +246,7 @@ public:
   void on_poked(std::uint32_t) override
   {
     ctx_.services.memory_policy_changed();
+    ctx_.services.end_after_instruction();
   }
 
   [[nodiscard]] auto gtzc_line() const noexcept -> irq_line*

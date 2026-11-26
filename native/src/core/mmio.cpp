@@ -744,6 +744,7 @@ auto machine::run_state::engine_view_load(
       *value   = size >= 8 ? *viewed : *viewed & ((std::uint64_t{1} << (8 * size)) - 1);
       answered = true;
       note_watched(at, bytes, static_cast<std::uint32_t>(*value), false, initiator::cpu);
+      trace_memory(at, bytes, static_cast<std::uint32_t>(*value), false);
     }
     return false;
   });
@@ -834,9 +835,36 @@ auto machine::run_state::window_store_verdict(
   return verdict;
 }
 
+void machine::run_state::report_read_zero(
+    uc_struct*     engine,
+    run_state&     run,
+    std::uint64_t  addr,
+    unsigned       size,
+    uc_mem_type    type,
+    std::uint64_t* value) noexcept
+{
+  auto const write = type == UC_MEM_WRITE;
+  if(not write)
+  {
+    *value = 0;
+  }
+  else if(not run.watches.empty() or run.sink_mem_active)
+  {
+    uc_ctl_bus_sync_pc(engine);
+  }
+  run.guarded([&] {
+    auto const at    = static_cast<address>(addr);
+    auto const bytes = static_cast<std::uint8_t>(size);
+    auto const seen  = static_cast<std::uint32_t>(*value) & size_mask(size);
+    run.note_watched(at, bytes, seen, write, initiator::cpu);
+    run.trace_memory(at, bytes, seen, write);
+    return false;
+  });
+}
+
 template <machine::run_state::bus_filter_kind kind, bool trustzone>
 auto machine::run_state::on_bus_access(
-    uc_struct*,
+    uc_struct*     engine,
     std::uint64_t  addr,
     unsigned       size,
     uc_mem_attrs   attrs,
@@ -875,19 +903,7 @@ auto machine::run_state::on_bus_access(
   }
   if(verdict == periph::bus_verdict::read_zero_write_ignore)
   {
-    auto const write = type == UC_MEM_WRITE;
-    if(not write)
-    {
-      *value = 0;
-    }
-    run.guarded([&] {
-      auto const at    = static_cast<address>(addr);
-      auto const bytes = static_cast<std::uint8_t>(size);
-      auto const seen  = static_cast<std::uint32_t>(*value) & size_mask(size);
-      run.note_watched(at, bytes, seen, write, initiator::cpu);
-      run.trace_memory(at, bytes, seen, write);
-      return false;
-    });
+    report_read_zero(engine, run, addr, size, type, value);
   }
   switch(verdict)
   {

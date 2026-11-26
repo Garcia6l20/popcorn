@@ -1809,6 +1809,93 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "popcorn ends the run after a machine poke of SBS_HDPLSR from a watch handler, so the running "
+    "Secure loop in the HDP area it closes faults its next fetch, as an SBS_HDPLCR increment does")
+{
+  constexpr address code      = 0x0c10'0000 + 10 * sector_bytes;
+  constexpr address flag      = 0x3000'1000;
+  constexpr address vectors   = 0x3000'0400;
+  constexpr address handler   = 0x3000'0600;
+  constexpr address stack_top = 0x3000'2000;
+  constexpr address vtor_s    = 0xe000'ed08;
+  constexpr address cfsr      = 0xe000'ed28;
+  constexpr auto    ibuserr   = std::uint32_t{1} << 8;
+  auto const        run       = [](bool poked) {
+    stm32::option_bytes wanted{.tzen = true};
+    wanted.hdp2 = stm32::page_range{.first = 10, .last = 39};
+    popcorn::testing::h573_secure_rig const r{
+        firmware, wanted, popcorn::arch::fault_policy::enter_handler};
+    popcorn::testing::enable_clocks(
+        *r.f.target, {
+                         {"APB3ENR", "SBSEN"}
+    });
+    auto mem = r.f.target->mem(true);
+    for(auto const& [at, half] : std::initializer_list<std::pair<std::uint32_t, std::uint16_t>>{
+            {0x00, 0x3b01},
+            {0x02, 0x6001},
+            {0x04, 0x2b00},
+            {0x06, 0xd1fb},
+            {0x08, 0xbe00},
+    })
+    {
+      REQUIRE(r.f.target->mem().write(bank2 + 10 * sector_bytes + at, 2, half));
+    }
+    REQUIRE(mem.write(handler, 2, 0xbe00));
+    REQUIRE(mem.write(vectors, 4, stack_top));
+    REQUIRE(mem.write(vectors + 4 * 3, 4, handler | 1u));
+    REQUIRE(mem.write(vtor_s, 4, vectors));
+    auto       closed = false;
+    auto const watch  = r.f.target->add_watch(
+        flag, 4, core::watch_kind::write, [&r, &closed, poked](core::watch_hit const&) {
+          if(closed)
+          {
+            return core::watch_action::resume;
+          }
+          closed = true;
+          if(not poked)
+          {
+            r.write("SBS", "SBS_HDPLCR", 0x6a, true);
+            return core::watch_action::resume;
+          }
+          auto&      unit = r.f.target->peripheral("SBS");
+          auto const offset =
+              static_cast<std::uint32_t>(r.at("SBS", "SBS_HDPLSR") - unit.description().base);
+          unit.poke(offset, 0x8a);
+          auto* const owner = r.f.target->model("SBS");
+          REQUIRE(owner != nullptr);
+          owner->on_poked(offset);
+          return core::watch_action::resume;
+        });
+    auto const value = [&r](std::string_view name) {
+      return static_cast<std::uint32_t>(r.f.target->regs().read(*r.f.target->regs().find(name)));
+    };
+    r.f.set("msp", stack_top);
+    r.f.set("r0", flag);
+    r.f.set("r1", 1);
+    r.f.set("r3", 100);
+    r.f.set("pc", code | 1u);
+    auto const stopped = r.f.run_to_stop({.max_instructions = icount{2000}});
+    auto const stacked = mem.read(value("msp") + 24, 4);
+    auto const status  = mem.read(cfsr, 4);
+    REQUIRE(stacked.has_value());
+    REQUIRE(status.has_value());
+    return std::vector<std::uint64_t>{
+        static_cast<std::uint64_t>(stopped.reason),
+        value("pc"),
+        value("xpsr") & 0x1ffu,
+        *status & ibuserr,
+        *stacked,
+        value("r3")};
+  };
+  auto const poked = run(true);
+  CHECK(poked == run(false));
+  CHECK(
+      poked
+      == std::vector<std::uint64_t>{
+          static_cast<std::uint64_t>(stop_reason::user), handler + 2, 3, ibuserr, code + 4, 99});
+}
+
 namespace
 {
 using popcorn::bus_attrs;

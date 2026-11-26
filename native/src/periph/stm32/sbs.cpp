@@ -293,6 +293,7 @@ void sbs::on_event(std::uint32_t, std::uint64_t)
 void sbs::on_poked(std::uint32_t)
 {
   ctx_.services.memory_policy_changed();
+  ctx_.services.end_after_instruction();
 }
 
 auto sbs::stateless() const -> bool

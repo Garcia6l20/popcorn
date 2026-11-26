@@ -641,10 +641,15 @@ public:
   {
     return true;
   }
-  auto check_memory(address at, std::uint8_t size, bus_attrs, memory_op op) -> bus_verdict override
+  auto check_memory(address at, std::uint8_t size, bus_attrs attrs, memory_op op)
+      -> bus_verdict override
   {
-    return op == refused_op and at <= refused_at and at + size > refused_at ? refused
-                                                                            : bus_verdict::allow;
+    return op == refused_op
+               and at <= refused_at
+               and at + size > refused_at
+               and (not refused_secure or attrs.secure == *refused_secure)
+             ? refused
+             : bus_verdict::allow;
   }
   auto allowed_extent(address at, std::uint8_t, bus_attrs, memory_op)
       -> periph::memory_extent override
@@ -653,9 +658,10 @@ public:
                            : periph::memory_extent{.first = refused_at + 1u, .last = ~address{}};
   }
 
-  address     refused_at = 0xffff'fff0;
-  memory_op   refused_op = memory_op::write;
-  bus_verdict refused    = bus_verdict::allow;
+  address             refused_at = 0xffff'fff0;
+  memory_op           refused_op = memory_op::write;
+  bus_verdict         refused    = bus_verdict::allow;
+  std::optional<bool> refused_secure{};
 };
 
 struct frame_outcome
@@ -828,6 +834,90 @@ TEST_CASE(
   auto const ignored = entered(bus_verdict::read_zero_write_ignore, true);
   CHECK(ignored == entered(bus_verdict::read_zero_write_ignore, false));
   CHECK(ignored.pc != code_at + 4);
+}
+
+TEST_CASE(
+    "a Non-secure exception entry asks the memory firewall for a vector slot a Secure entry read "
+    "through the same table, as the first entry of a machine does")
+{
+  struct entry
+  {
+    popcorn::stop_reason reason{};
+    std::uint64_t        ipsr{};
+    std::uint64_t        pc{};
+    std::uint32_t        hfsr{};
+
+    auto operator==(entry const&) const -> bool = default;
+  };
+  constexpr address sau_rnr  = 0xE000'EDD8;
+  constexpr address sau_rbar = 0xE000'EDDC;
+  constexpr address sau_rlar = 0xE000'EDE0;
+  constexpr address vectors  = code_at + 0x1000;
+  constexpr address ns_code  = code_at + 0x1800;
+  constexpr address handler  = code_at + 0x10;
+  constexpr address hard     = code_at + 0x20;
+  constexpr address slot     = vectors + 4 * 11;
+  auto const        entered  = [](bool earlier) {
+    std::shared_ptr<memory_firewall> firewall;
+    auto                             options = trustzone_options();
+    options.models.emplace(
+        "UNMODELLED",
+        [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> {
+          firewall = std::make_shared<memory_firewall>(ctx);
+          return firewall;
+        });
+    arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    auto const put = [&f](address at, std::uint32_t value, std::uint8_t size) {
+      REQUIRE(f.target->mem().write(at, size, value));
+    };
+    put(code_at, svc, 2);
+    put(code_at + 2, bkpt, 2);
+    put(handler, bx_lr, 2);
+    put(hard, bkpt, 2);
+    put(ns_code, svc, 2);
+    put(ns_code + 2, bkpt, 2);
+    put(vectors + 4 * 3, hard | 1u, 4);
+    put(slot, handler | 1u, 4);
+    put(0xE000'ED08, vectors, 4);
+    put(0xE002'ED08, vectors, 4);
+    put(sau_rnr, 0, 4);
+    put(sau_rbar, vectors, 4);
+    put(sau_rlar, (vectors + 0xfe0) | 1u, 4);
+    put(sau_ctrl, 1, 4);
+    firewall->refused_at     = slot;
+    firewall->refused_op     = memory_op::read;
+    firewall->refused        = bus_verdict::bus_error;
+    firewall->refused_secure = false;
+    if(earlier)
+    {
+      f.set("msp", code_at + 0x4000);
+      f.set("pc", code_at | 1u);
+      auto const first = f.run({.max_instructions = icount{6}});
+      REQUIRE(first.stopped.has_value());
+      REQUIRE(first.stopped->reason == stop_reason::user);
+      REQUIRE(f.reg("pc") == code_at + 4);
+    }
+    auto* const   engine = core::machine_internals::engine(*f.target);
+    std::uint32_t value  = vectors + 0xf00;
+    REQUIRE(uc_reg_write(engine, UC_ARM_REG_MSP_NS, &value) == UC_ERR_OK);
+    value = 0;
+    REQUIRE(uc_reg_write(engine, UC_ARM_REG_SECURE, &value) == UC_ERR_OK);
+    f.set("pc", ns_code | 1u);
+    auto const result = f.run({.max_instructions = icount{6}});
+    return entry{
+        .reason = result.stopped ? result.stopped->reason : stop_reason::user,
+        .ipsr   = f.reg("xpsr") & 0x1ffu,
+        .pc     = f.reg("pc"),
+        .hfsr   = f.word(hfsr)};
+  };
+  constexpr std::uint32_t hfsr_vecttbl = 1u << 1;
+  auto const              after        = entered(true);
+  CHECK(after == entered(false));
+  CHECK((after.hfsr & hfsr_vecttbl) != 0);
+  CHECK(after.reason == stop_reason::fault);
+  CHECK(after.pc == ns_code + 2);
 }
 
 TEST_CASE("a second firewall is refused at machine build, and install_firewall after it")

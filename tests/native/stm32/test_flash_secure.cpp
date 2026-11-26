@@ -1147,6 +1147,75 @@ TEST_CASE(
       == std::vector<std::uint64_t>{0x6666'6666, 0x6666'6666, 0, 0, 0x6666'6666, 0x6666'6666});
 }
 
+TEST_CASE(
+    "popcorn ends the run after a machine poke of FLASH_PRIV1BBR1 from a watch handler with "
+    "TZEN = 0, so the running unprivileged loop faults its next fetch from the page, as a bus "
+    "write of it does")
+{
+  constexpr address page6 = flash_ns + 6 * page_bytes;
+  constexpr address flag  = 0x2000'2000;
+  struct outcome
+  {
+    popcorn::stop_reason reason{};
+    std::uint64_t        pc{};
+    std::uint64_t        ipsr{};
+    bool                 ibuserr{};
+    std::uint32_t        stacked_pc{};
+    std::uint64_t        r3{};
+
+    auto operator==(outcome const&) const -> bool = default;
+  };
+  auto const run = [](bool poked) {
+    rig const r{false, {.tzen = true}, popcorn::arch::fault_policy::enter_handler};
+    r.put(handler_at, {bkpt});
+    REQUIRE(r.target->mem().write(vectors_at, 4, stack_top));
+    REQUIRE(r.target->mem().write(vectors_at + 4 * 3, 4, handler_at | 1u));
+    REQUIRE(r.target->mem().write(vtor, 4, vectors_at));
+    r.set("msp", stack_top);
+    r.put(page6, {0x3b01, 0x42a3, 0xd100, 0x6001, 0x2b00, 0xd1f9, bkpt});
+    auto const watch =
+        r.target->add_watch(flag, 4, core::watch_kind::write, [&r, poked](core::watch_hit const&) {
+          if(not poked)
+          {
+            r.write("PRIV1BBR1", 1u << 6, nonsecure_priv);
+            return core::watch_action::resume;
+          }
+          auto&      unit   = r.target->peripheral("FLASH");
+          auto const offset = static_cast<std::uint32_t>(
+              address_of("FLASH", "PRIV1BBR1") - unit.description().base);
+          unit.poke(offset, 1u << 6);
+          auto* const owner = r.target->model("FLASH");
+          REQUIRE(owner != nullptr);
+          owner->on_poked(offset);
+          return core::watch_action::resume;
+        });
+    r.set("r0", flag);
+    r.set("r1", 1);
+    r.set("r3", 100);
+    r.set("r4", 50);
+    r.set("control", 1);
+    r.set("pc", page6 | 1u);
+    auto const result = r.target->run_slice(
+        {.max_instructions = icount{2000}, .wall_budget = std::chrono::seconds{60}});
+    REQUIRE(result.stopped.has_value());
+    return outcome{
+        .reason     = result.stopped->reason,
+        .pc         = r.get("pc"),
+        .ipsr       = r.get("xpsr") & 0x1ff,
+        .ibuserr    = (r.word(cfsr) & cfsr_ibuserr) != 0,
+        .stacked_pc = r.word(static_cast<address>(r.get("msp")) + 24),
+        .r3         = r.get("r3")};
+  };
+  auto const poked = run(true);
+  CHECK(poked == run(false));
+  CHECK(poked.reason == popcorn::stop_reason::user);
+  CHECK(poked.pc == handler_at + 2);
+  CHECK(poked.ipsr == 3);
+  CHECK(poked.ibuserr);
+  CHECK(poked.stacked_pc == page6 + 8);
+  CHECK(poked.r3 == 50);
+}
+
 auto store_from(rig const& r, address at, std::uint32_t value, bool unprivileged) -> void
 {
   r.set("control", unprivileged ? 1 : 0);

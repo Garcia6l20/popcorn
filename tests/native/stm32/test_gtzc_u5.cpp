@@ -2305,6 +2305,59 @@ TEST_CASE_TEMPLATE(
 }
 
 TEST_CASE_TEMPLATE(
+    "popcorn ends the run after a machine poke of an MPCBB SECCFGR word from a watch handler, so "
+    "the running loop's window it makes Non-secure faults its next cached fetch, as a bus write "
+    "of it does",
+    P,
+    on_u575,
+    on_h573)
+{
+  constexpr address flag = loop_at + 0x400;
+  auto const        run  = [](bool poked) {
+    rig const r{P{}, true, {.tzen = true}, popcorn::arch::fault_policy::enter_handler};
+    popcorn::testing::enable_clocks(*r.target, {P::gtzc1_mpcbb1});
+    block_bits(r, block_3, false, true);
+    hard_fault_vector(r);
+    put_split_loop(r, block_2, str_r1_r0);
+    auto const now   = (r.peek("GTZC1_MPCBB1", "SECCFGR0") & ~4u) | 8u;
+    auto const watch = r.target->add_watch(
+        flag, 4, core::watch_kind::write, [&r, poked, now](core::watch_hit const&) {
+          if(not poked)
+          {
+            r.write("GTZC1_MPCBB1", "SECCFGR0", now, secure_priv);
+            return core::watch_action::resume;
+          }
+          auto&      unit   = r.target->peripheral("GTZC1_MPCBB1");
+          auto const offset = static_cast<std::uint32_t>(
+              r.address_of("GTZC1_MPCBB1", "SECCFGR0") - unit.description().base);
+          unit.poke(offset, now);
+          auto* const owner = r.target->model("GTZC1_MPCBB1");
+          REQUIRE(owner != nullptr);
+          owner->on_poked(offset);
+          return core::watch_action::resume;
+        });
+    set(r, "r0", flag);
+    set(r, "r1", 1);
+    auto const fetched = run_from(r, block_2, icount{2000}, icount{2000});
+    return std::vector<std::uint64_t>{
+        static_cast<std::uint64_t>(fetched.stopped.reason),
+        get(r, "pc"),
+        get(r, "xpsr") & 0x1ffu,
+        word(r, hfsr) & hfsr_forced,
+        word(r, cfsr) & cfsr_ibuserr,
+        word(r, static_cast<address>(get(r, "msp")) + 24),
+        get(r, "r3")};
+  };
+  auto const poked = run(true);
+  CHECK(poked == run(false));
+  CHECK(
+      poked
+      == std::vector<std::uint64_t>{
+          static_cast<std::uint64_t>(popcorn::stop_reason::user), hard_handler + 2, 3, hfsr_forced,
+          cfsr_ibuserr, block_2 + 8, 50});
+}
+
+TEST_CASE_TEMPLATE(
     "a PRIVCFGR store from an SVCall handler that makes the unprivileged loop's window of a split "
     "page privileged faults its next cached fetch after the return, RM0456 5.4.2",
     P,
