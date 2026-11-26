@@ -577,7 +577,8 @@ public:
   /**
    * @brief Bus attributes of a data access the core makes now at @p at, for an access the
    *        engine reports without them: a store into a region that only its controller
-   *        writes, such as flash, or into a window the engine maps without write. Called on the
+   *        writes, such as flash, or into a window the engine maps without write, and a load
+   *        the engine reports to a controller's `on_memory_read`. Called on the
    *        machine thread, with and without TrustZone. The machine clears `secure` on a machine
    *        without TrustZone before any firewall or model sees it. The default is a Secure
    *        privileged access.

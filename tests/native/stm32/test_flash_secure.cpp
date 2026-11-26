@@ -69,6 +69,7 @@ constexpr std::uint32_t key2           = 0xcdef'89ab;
 constexpr std::uint32_t pg             = 1u << 0;
 constexpr std::uint32_t per            = 1u << 1;
 constexpr std::uint32_t mer1           = 1u << 2;
+constexpr std::uint32_t mer2           = 1u << 15;
 constexpr std::uint32_t strt           = 1u << 16;
 constexpr std::uint32_t optstrt        = 1u << 17;
 constexpr std::uint32_t eopie          = 1u << 24;
@@ -343,6 +344,8 @@ TEST_CASE(
   r.write("PRIVCFGR", 3, nonsecure_unpriv);
   CHECK(r.read("PRIVCFGR", nonsecure_unpriv) == 3);
   r.write("PRIV1BBR1", 0x10, nonsecure_unpriv);
+  CHECK(r.read("PRIV1BBR1", nonsecure_unpriv) == 0);
+  r.write("PRIV1BBR1", 0x10, nonsecure_priv);
   CHECK(r.read("PRIV1BBR1", nonsecure_unpriv) == 0x10);
 }
 
@@ -937,6 +940,66 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "RM0456 7.5.6, Tables 73, 74 and 77: with TZEN = 0 an unprivileged load of a PRIV1BBR1 page "
+    "reads 0 and a privileged one its data, an unprivileged fetch is a bus fault, popcorn's "
+    "deviation from the zeros of Table 73, an unprivileged program, page, bank or mass erase of "
+    "it sets WRPERR and an unprivileged PRIV1BBR1 write is dropped")
+{
+  rig const         r{false};
+  constexpr address page6 = flash_ns + 6 * page_bytes;
+  constexpr address code  = page6 + 0x100;
+  REQUIRE(r.target->mem().write(page6 + 0x20, 4, 0x6666'6666));
+  r.put(code, {bkpt});
+  CHECK(load_from(r, page6 + 0x20, false, true) == 0x6666'6666);
+  r.write("PRIV1BBR1", 1u << 6, nonsecure_priv);
+  CHECK(load_from(r, page6 + 0x20, false, true) == 0);
+  CHECK(load_from(r, page6 + 0x20, false, false) == 0x6666'6666);
+  CHECK(load_from(r, page6 - 4, false, true) == 0xffff'ffff);
+  r.set("control", 1);
+  r.set("pc", code | 1u);
+  auto const fetched = r.target->run_slice({.max_instructions = icount{2}});
+  REQUIRE(fetched.stopped.has_value());
+  CHECK(fetched.stopped->reason == popcorn::stop_reason::fault);
+  CHECK((r.word(cfsr) & cfsr_ibuserr) != 0);
+  r.set("control", 0);
+  r.set("pc", code | 1u);
+  auto const privileged = r.target->run_slice({.max_instructions = icount{2}});
+  REQUIRE(privileged.stopped.has_value());
+  CHECK(privileged.stopped->reason == popcorn::stop_reason::user);
+  r.write("PRIV1BBR1", 0, nonsecure_unpriv);
+  CHECK(r.read("PRIV1BBR1", nonsecure_unpriv) == 1u << 6);
+  CHECK(load_from(r, page6 + 0x20, false, true) == 0);
+  r.unlock(false);
+  r.write("NSCR", pg, nonsecure_priv);
+  r.store(page6 + 0x40, {1, 2, 3, 4}, nonsecure_unpriv);
+  CHECK((r.peek("NSSR") & wrperr) != 0);
+  r.write("NSSR", ~0u, nonsecure_priv);
+  r.settle();
+  CHECK(r.word(page6 + 0x40) == 0xffff'ffff);
+  r.store(page6 + 0x40, {1, 2, 3, 4}, nonsecure_priv);
+  r.settle();
+  CHECK((r.peek("NSSR") & wrperr) == 0);
+  CHECK(r.word(page6 + 0x48) == 3);
+  r.write("NSCR", 0, nonsecure_priv);
+  for(auto const erase : {per | pnb(6) | strt, mer1 | strt, mer1 | mer2 | strt})
+  {
+    CAPTURE(erase);
+    r.write("NSCR", erase, nonsecure_unpriv);
+    CHECK((r.peek("NSSR") & wrperr) != 0);
+    CHECK((r.peek("NSSR") & bsy) == 0);
+    CHECK(r.word(page6 + 0x48) == 3);
+    r.write("NSCR", 0, nonsecure_priv);
+    r.write("NSSR", ~0u, nonsecure_priv);
+  }
+  r.write("NSCR", per | pnb(6) | strt, nonsecure_priv);
+  r.settle(std::chrono::microseconds{5000});
+  CHECK((r.peek("NSSR") & wrperr) == 0);
+  CHECK(r.word(page6 + 0x48) == 0xffff'ffff);
+  r.write("PRIV1BBR1", 0, nonsecure_priv);
+  CHECK(load_from(r, page6 + 0x20, false, true) == 0xffff'ffff);
+}
+
+TEST_CASE(
     "an SECHDPCR store that hides the running Secure loop's flash page faults its next fetch in "
     "an SAU-split page, RM0456 7.5.3 and B3.11 RJQMQ")
 {
@@ -1062,7 +1125,7 @@ TEST_CASE(
     "template")
 {
   constexpr auto expected = std::to_array<unsigned char>(
-      {0x65, 0x03, 0x00, 0x00, 0x03, 0x66, 0x6c, 0x61, 0x73, 0x68, 0x00, 0x02, 0x03, 0x00, 0x00,
+      {0x54, 0x03, 0x00, 0x00, 0x03, 0x66, 0x6c, 0x61, 0x73, 0x68, 0x00, 0x02, 0x03, 0x00, 0x00,
        0x08, 0x66, 0x69, 0x72, 0x73, 0x74, 0x5f, 0x6b, 0x65, 0x79, 0x00, 0x00, 0x08, 0x6c, 0x6f,
        0x63, 0x6b, 0x65, 0x64, 0x5f, 0x75, 0x70, 0x00, 0x00, 0x08, 0x6f, 0x70, 0x74, 0x69, 0x6f,
        0x6e, 0x5f, 0x66, 0x69, 0x72, 0x73, 0x74, 0x5f, 0x6b, 0x65, 0x79, 0x00, 0x00, 0x08, 0x6f,
@@ -1114,12 +1177,11 @@ TEST_CASE(
        0x67, 0x72, 0x61, 0x6d, 0x6d, 0x65, 0x64, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x04, 0x6f,
        0x74, 0x70, 0x5f, 0x62, 0x61, 0x64, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x12, 0x6f, 0x74,
        0x70, 0x5f, 0x6c, 0x6f, 0x63, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-       0x00, 0x03, 0x73, 0x65, 0x63, 0x75, 0x72, 0x65, 0x00, 0x4f, 0x00, 0x00, 0x00, 0x08, 0x66,
+       0x00, 0x03, 0x73, 0x65, 0x63, 0x75, 0x72, 0x65, 0x00, 0x3e, 0x00, 0x00, 0x00, 0x08, 0x66,
        0x69, 0x72, 0x73, 0x74, 0x5f, 0x6b, 0x65, 0x79, 0x00, 0x00, 0x08, 0x6c, 0x6f, 0x63, 0x6b,
        0x65, 0x64, 0x5f, 0x75, 0x70, 0x00, 0x00, 0x08, 0x62, 0x75, 0x66, 0x66, 0x65, 0x72, 0x5f,
        0x73, 0x65, 0x63, 0x75, 0x72, 0x65, 0x00, 0x01, 0x08, 0x72, 0x75, 0x6e, 0x6e, 0x69, 0x6e,
-       0x67, 0x5f, 0x73, 0x65, 0x63, 0x75, 0x72, 0x65, 0x00, 0x01, 0x04, 0x68, 0x65, 0x6c, 0x64,
-       0x5f, 0x61, 0x74, 0x74, 0x72, 0x73, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+       0x67, 0x5f, 0x73, 0x65, 0x63, 0x75, 0x72, 0x65, 0x00, 0x01, 0x00, 0x00});
   rig const r{true, four_secure_pages};
   r.unlock(true);
   r.unlock(false);

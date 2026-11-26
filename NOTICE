@@ -286,7 +286,7 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     test_arm_mem_protect_joins_regions, test_arm_mem_protect_mmio and the
     test_arm_mem_unmap_after_warm_tlb and test_arm_mem_remap_after_warm_tlb
     tests.
-  2026-11-25, Sylvain Garcia <garcia.6l20@gmail.com>:
+  2026-11-26, Sylvain Garcia <garcia.6l20@gmail.com>:
   - qemu/accel/tcg/cputlb.c: store_helper asks the bus filter of an aligned
     store on a filtered page before the UC_HOOK_MEM_WRITE hooks and the
     UC_HOOK_MEM_WRITE_PROT hooks, as load_helper does for loads, so a store the

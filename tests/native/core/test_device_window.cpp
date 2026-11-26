@@ -1520,7 +1520,8 @@ void check_attrs(
 TEST_CASE(
     "popcorn gives the firewall the same secure and privileged for a CPU access through the "
     "engine filter, a CPU store through the protection fault, a DMA access and a filtered "
-    "debugger access, on a machine without TrustZone")
+    "debugger access, and the window owner the same for a load of a watched range, on a "
+    "machine without TrustZone")
 {
   using popcorn::initiator;
   using popcorn::arch::memory_op;
@@ -1567,6 +1568,20 @@ TEST_CASE(
       CHECK(f.gater->store_ctx.by == initiator::cpu);
       CHECK_FALSE(f.gater->store_ctx.secure);
       CHECK(f.gater->store_ctx.privileged == not unprivileged);
+      if(unprivileged)
+      {
+        f.set("xpsr", 0x0100'0003);
+        cpu(sram_code, base + 0x40);
+        f.set("xpsr", 0x0100'0000);
+        REQUIRE(f.gater->memory_writes == 2);
+        CHECK(f.gater->store_ctx.privileged);
+      }
+      f.window().watch_loads(0x40, 0x10, true);
+      cpu(sram_code + 0x20, base + 0x40);
+      REQUIRE(f.gater->loads.size() == 1);
+      CHECK(f.gater->load_ctx.by == initiator::cpu);
+      CHECK_FALSE(f.gater->load_ctx.secure);
+      CHECK(f.gater->load_ctx.privileged == not unprivileged);
       f.set("control", 0);
 
       firewall.memory_attrs.clear();
@@ -1575,9 +1590,14 @@ TEST_CASE(
       CHECK(services.write(base + 0x40, 4, 2, master).has_value());
       check_attrs(firewall.memory_attrs, memory_op::write, initiator::dma, false);
       check_attrs(firewall.memory_attrs, memory_op::read, initiator::dma, false);
-      REQUIRE(f.gater->memory_writes == 2);
+      REQUIRE(f.gater->memory_writes == (unprivileged ? 3 : 2));
       CHECK_FALSE(f.gater->store_ctx.secure);
       CHECK_FALSE(f.gater->store_ctx.privileged);
+      CHECK(services.read(base + 0x40, 4, master).has_value());
+      REQUIRE(f.gater->loads.size() == 2);
+      CHECK(f.gater->load_ctx.by == initiator::dma);
+      CHECK_FALSE(f.gater->load_ctx.secure);
+      CHECK_FALSE(f.gater->load_ctx.privileged);
       firewall.memory_attrs.clear();
       CHECK(services.read(sram_data, 4, debugger).has_value());
       check_attrs(firewall.memory_attrs, memory_op::read, initiator::debugger, false);

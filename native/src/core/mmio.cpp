@@ -1166,9 +1166,7 @@ void machine::run_state::on_controller_read(
       {
         handler_scope const scope{run.in_handler};
         controller->on_memory_read(
-            region, at, bytes,
-            run.context_of(
-                run.seen({.by = initiator::cpu, .secure = region.secure}), region.secure));
+            region, at, bytes, run.context_of(run.seen(run.arch->data_attrs(at)), region.secure));
       }
       run.after_model(hz);
       return false;

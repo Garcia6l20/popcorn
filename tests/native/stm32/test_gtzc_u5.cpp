@@ -2656,7 +2656,14 @@ public:
     return value;
   }
 
+  void on_memory_read(popcorn::region_desc const&, address, std::uint8_t, periph::access_ctx ctx)
+      override
+  {
+    reads.push_back(ctx);
+  }
+
   std::vector<core::device_window*> windows;
+  std::vector<periph::access_ctx>   reads;
   std::vector<address>              calls;
   std::vector<address>              stores;
   int                               restores{};
@@ -2940,6 +2947,30 @@ TEST_CASE(
   CHECK(f.made->stores == std::vector<address>{routed_base + 0x40, routed_base + 0x44});
   CHECK(hits == 4);
   CHECK_FALSE(f.flag());
+}
+
+TEST_CASE(
+    "popcorn hands a window owner the core's security attribution and privilege for a CPU load "
+    "of a watched range, Secure for a Secure load of a window declared Non-secure, on a "
+    "TrustZone U575")
+{
+  window_rig f;
+  auto&      r     = f.r;
+  auto&      other = *f.made->windows[1];
+  other.watch_loads(0x40, 0x10, true);
+  CHECK(f.cpu(ldr_r2_r0, false, other_base + 0x40, 0).reason == popcorn::stop_reason::user);
+  REQUIRE(f.made->reads.size() == 1);
+  CHECK(f.made->reads[0].by == initiator::cpu);
+  CHECK(f.made->reads[0].secure);
+  CHECK(f.made->reads[0].privileged);
+  CHECK(f.cpu(ldr_r2_r0, true, other_base + 0x40, 0).reason == popcorn::stop_reason::user);
+  REQUIRE(f.made->reads.size() == 2);
+  CHECK_FALSE(f.made->reads[1].secure);
+  CHECK(f.made->reads[1].privileged);
+  run_cpu(r, {.insn = ldr_r2_r0, .unprivileged = true}, other_base + 0x40, 0);
+  REQUIRE(f.made->reads.size() == 3);
+  CHECK(f.made->reads[2].secure);
+  CHECK_FALSE(f.made->reads[2].privileged);
 }
 
 TEST_CASE(

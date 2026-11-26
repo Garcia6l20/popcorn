@@ -268,6 +268,7 @@ public:
       override
   {
     loads.push_back({addr, size, 0, ctx.by});
+    load_ctx = ctx;
     if(on_load)
     {
       on_load(*this);
@@ -327,6 +328,8 @@ public:
   std::uint32_t last_store{};
   /** @brief Context of the last of them. */
   periph::access_ctx store_ctx{};
+  /** @brief Context of the last load reported to the model. */
+  periph::access_ctx load_ctx{};
 };
 
 /**

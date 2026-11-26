@@ -201,8 +201,8 @@ TEST_CASE("a snapshot of the previous format is refused with the format error")
 {
   auto const f    = make<on_u575>();
   auto       data = f->target->snapshot().data();
-  data.format     = 31;
+  data.format     = 32;
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("snapshot_format_version 32, bytes have 31"), popcorn::config_error);
+      doctest::Contains("snapshot_format_version 33, bytes have 32"), popcorn::config_error);
 }

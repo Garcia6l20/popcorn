@@ -855,7 +855,9 @@ TEST_CASE(
 {
   constexpr address privileged_sector = bank2 + 3 * 0x2000;
   constexpr address beside            = bank2 + 4 * 0x2000;
-  rig               r;
+  stm32::board      board;
+  board.flash.bank_erase = std::chrono::microseconds{200};
+  rig r{board};
   r.write("FLASH_PRIVBB2R1", 1u << 3);
   REQUIRE(r.read("FLASH_PRIVBB2R1") == 1u << 3);
   r.unlock();
@@ -896,6 +898,245 @@ TEST_CASE(
     CHECK(r.status("WRPERR") == 0);
     CHECK(r.words(privileged_sector, 4) == erased(4));
   }
+  SUBCASE("a bank erase")
+  {
+    r.program(privileged_sector, pattern(4));
+    r.clear();
+    r.f.set("control", 1);
+    r.guest_store(r.at("FLASH_NSCR"), ber | bksel | strt);
+    r.f.set("control", 0);
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.status("BSY") == 0);
+    CHECK(r.words(privileged_sector, 4) == pattern(4));
+    r.clear();
+    r.control(ber | bksel | strt);
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(privileged_sector, 4) == erased(4));
+  }
+  SUBCASE("a mass erase")
+  {
+    r.program(privileged_sector, pattern(4));
+    r.clear();
+    r.f.set("control", 1);
+    r.guest_store(r.at("FLASH_NSCR"), mer | strt);
+    r.f.set("control", 0);
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.status("BSY") == 0);
+    CHECK(r.words(privileged_sector, 4) == pattern(4));
+  }
+}
+
+namespace
+{
+constexpr address            h573_privileged_sector = bank2 + 3 * 0x2000;
+constexpr address            h573_ldr_r1_r0_bkpt    = 0x2000'0700;
+constexpr popcorn::bus_attrs dma_unpriv{
+    .by         = popcorn::initiator::dma,
+    .secure     = false,
+    .privileged = false};
+constexpr popcorn::bus_attrs dma_priv{.by = popcorn::initiator::dma, .secure = false};
+
+auto privileged_load(rig const& r, address from, bool unprivileged) -> std::uint32_t
+{
+  REQUIRE(r.f.target->mem().write(h573_ldr_r1_r0_bkpt, 4, 0xbe01'6801u).has_value());
+  r.f.set("control", unprivileged ? 1 : 0);
+  r.f.set("r0", from);
+  r.f.set("r1", 0xdead);
+  r.f.set("pc", h573_ldr_r1_r0_bkpt | 1u);
+  REQUIRE(r.f.run_to_stop({.max_instructions = icount{4}}).reason == stop_reason::user);
+  r.f.set("control", 0);
+  return static_cast<std::uint32_t>(r.f.target->regs().read(*r.f.target->regs().find("r1")));
+}
+
+void gpdma_write(rig const& r, std::string_view reg, std::uint32_t value)
+{
+  auto const& unit  = r.f.target->peripheral("GPDMA1").description();
+  auto const* found = popcorn::find_register(unit, reg);
+  REQUIRE(found != nullptr);
+  REQUIRE(r.f.target->mem().write(unit.base + found->offset, 4, value).has_value());
+}
+
+void gpdma_copy(rig const& r, address from, address to, std::uint32_t bytes)
+{
+  auto const bit = [&r](std::string_view reg, std::string_view name) {
+    auto const& unit = r.f.target->peripheral("GPDMA1").description();
+    auto const* regd = popcorn::find_register(unit, reg);
+    REQUIRE(regd != nullptr);
+    auto const bits = std::ranges::find(regd->fields, name, &popcorn::field_desc::name);
+    REQUIRE(bits != regd->fields.end());
+    return std::uint32_t{1} << bits->lsb;
+  };
+  gpdma_write(
+      r, "GPDMA_C0TR1",
+      2u * bit("GPDMA_C0TR1", "SDW_LOG2")
+          | 2u * bit("GPDMA_C0TR1", "DDW_LOG2")
+          | bit("GPDMA_C0TR1", "SINC")
+          | bit("GPDMA_C0TR1", "DINC"));
+  gpdma_write(r, "GPDMA_C0TR2", bit("GPDMA_C0TR2", "SWREQ"));
+  gpdma_write(r, "GPDMA_C0BR1", bytes);
+  gpdma_write(r, "GPDMA_C0SAR", static_cast<std::uint32_t>(from));
+  gpdma_write(r, "GPDMA_C0DAR", static_cast<std::uint32_t>(to));
+  gpdma_write(r, "GPDMA_C0CR", bit("GPDMA_C0CR", "EN"));
+}
+}
+
+TEST_CASE(
+    "RM0481 7.6.4 Table 66: with TZEN 0xC3 an unprivileged load of a FLASH_PRIVBBxRy sector "
+    "reads zero and a privileged one its data, an unprivileged fetch from it is a BusFault, "
+    "popcorn's deviation from the zeros of Table 66, and Table 69 drops an unprivileged "
+    "FLASH_PRIVBB2R1 write")
+{
+  constexpr address  cfsr    = 0xe000'ed28;
+  constexpr unsigned ibuserr = 1u << 8;
+  constexpr address  code    = h573_privileged_sector + 0x100;
+  constexpr address  sector3 = h573_privileged_sector;
+  rig                r;
+  REQUIRE(r.f.target->mem().write(sector3, 4, 0x3333'3333).has_value());
+  REQUIRE(r.f.target->mem().write(code, 2, 0xbe01).has_value());
+  CHECK(privileged_load(r, sector3, true) == 0x3333'3333);
+  r.write("FLASH_PRIVBB2R1", 1u << 3);
+  CHECK(privileged_load(r, sector3, true) == 0);
+  CHECK(privileged_load(r, sector3, false) == 0x3333'3333);
+  CHECK(privileged_load(r, sector3 - 4, true) == 0xffff'ffff);
+  r.f.set("control", 1);
+  r.f.set("pc", code | 1u);
+  CHECK(r.f.run_to_stop({.max_instructions = icount{4}}).reason == stop_reason::fault);
+  CHECK((r.word(cfsr) & ibuserr) != 0);
+  r.f.set("control", 0);
+  r.f.set("pc", code | 1u);
+  CHECK(r.f.run_to_stop({.max_instructions = icount{4}}).reason == stop_reason::user);
+  r.f.set("control", 1);
+  r.guest_store(r.at("FLASH_PRIVBB2R1"), 0);
+  r.f.set("control", 0);
+  CHECK(r.read("FLASH_PRIVBB2R1") == 1u << 3);
+  CHECK(privileged_load(r, sector3, true) == 0);
+  r.unlock();
+  r.control(pg);
+  r.f.set("control", 1);
+  r.store_words(sector3 + 16, {1});
+  r.f.set("control", 0);
+  CHECK(r.status("WRPERR") == 1);
+  r.control(0);
+  r.clear();
+  r.write("FLASH_PRIVBB2R1", 0);
+  CHECK(privileged_load(r, sector3, true) == 0x3333'3333);
+}
+
+TEST_CASE(
+    "RM0481 7.6.4 Table 66: with TZEN 0xC3 an unprivileged CPU, DMA or GPDMA store held while "
+    "BSY is set into a FLASH_PRIVBBxRy sector is WRPERR when it replays, also after a restore "
+    "into a fresh machine")
+{
+  constexpr address sector3 = h573_privileged_sector;
+  constexpr address before  = sector3 - 16;
+  rig               r;
+  r.write("FLASH_PRIVBB2R1", 1u << 3);
+  r.unlock();
+  SUBCASE("a CPU store")
+  {
+    r.control(pg);
+    r.f.set("control", 1);
+    r.store_words(before, pattern(8));
+    r.f.set("control", 0);
+    REQUIRE(r.status("BSY") == 1);
+    CHECK(r.status("WRPERR") == 0);
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.words(before, 4) == pattern(4));
+    CHECK(r.words(sector3, 4) == erased(4));
+  }
+  SUBCASE("a DMA store")
+  {
+    auto&      bus   = core::machine_internals::services(*r.f.target);
+    auto const data  = pattern(8);
+    auto const first = std::vector<std::uint32_t>(data.begin(), data.begin() + 4);
+    r.control(pg);
+    r.store_words(before, first);
+    REQUIRE(r.status("BSY") == 1);
+    for(std::uint32_t i = 0; i < 4; ++i)
+    {
+      REQUIRE(bus.write(sector3 + 4 * i, 4, data[4 + i], dma_unpriv).has_value());
+    }
+    REQUIRE(r.status("BSY") == 1);
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.words(before, 4) == first);
+    CHECK(r.words(sector3, 4) == erased(4));
+    r.clear();
+    for(std::uint32_t i = 0; i < 4; ++i)
+    {
+      REQUIRE(bus.write(sector3 + 4 * i, 4, data[4 + i], dma_priv).has_value());
+    }
+    r.wait_idle();
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(sector3, 4) == std::vector<std::uint32_t>(data.begin() + 4, data.end()));
+  }
+  SUBCASE("a GPDMA store, RM0481 16.4.16")
+  {
+    auto const buffer = sym(firmware, "words");
+    auto const data   = pattern(8);
+    for(std::size_t i = 0; i < data.size(); ++i)
+    {
+      REQUIRE(r.f.target->mem().write(buffer + 4 * i, 4, data[i]).has_value());
+    }
+    r.control(pg);
+    gpdma_copy(r, buffer, before, 32);
+    r.run_for(500 * us);
+    CHECK(r.status("WRPERR") == 1);
+    CHECK(r.words(before, 4) == std::vector<std::uint32_t>(data.begin(), data.begin() + 4));
+    CHECK(r.words(sector3, 4) == erased(4));
+    r.clear();
+    gpdma_write(r, "GPDMA_PRIVCFGR", 1);
+    gpdma_copy(r, buffer + 16, sector3, 16);
+    r.run_for(500 * us);
+    CHECK(r.status("WRPERR") == 0);
+    CHECK(r.words(sector3, 4) == std::vector<std::uint32_t>(data.begin() + 4, data.end()));
+  }
+  SUBCASE("a restore of CPU stores held into a fresh machine")
+  {
+    r.control(pg);
+    r.f.set("control", 1);
+    r.store_words(before, pattern(8));
+    r.f.set("control", 0);
+    REQUIRE(r.status("BSY") == 1);
+    auto const taken = r.f.target->snapshot();
+    rig        other;
+    other.f.target->restore(
+        core::snapshot{core::decode_snapshot(core::encode_snapshot(taken.data()))});
+    REQUIRE(other.status("BSY") == 1);
+    other.wait_idle();
+    CHECK(other.status("WRPERR") == 1);
+    CHECK(other.words(sector3, 4) == erased(4));
+  }
+}
+
+TEST_CASE(
+    "RM0481 7.6.4 Table 66: with TZEN 0xC3 and machine option bytes an unprivileged store, sector "
+    "erase or load of a FLASH_PRIVBBxRy sector is refused as without them")
+{
+  constexpr address sector3 = h573_privileged_sector;
+  stm32::board      board;
+  board.flash.option_bytes = stm32::option_bytes{};
+  rig r{board};
+  r.write("FLASH_PRIVBB2R1", 1u << 3);
+  r.unlock();
+  r.program(sector3, pattern(4));
+  CHECK(privileged_load(r, sector3, true) == 0);
+  CHECK(privileged_load(r, sector3, false) == pattern(4)[0]);
+  r.clear();
+  r.control(pg);
+  r.f.set("control", 1);
+  r.store_words(sector3 + 16, {1});
+  r.f.set("control", 0);
+  CHECK(r.status("WRPERR") == 1);
+  r.control(0);
+  r.clear();
+  r.f.set("control", 1);
+  r.guest_store(r.at("FLASH_NSCR"), ser | bksel | snb(3) | strt);
+  r.f.set("control", 0);
+  CHECK(r.status("WRPERR") == 1);
+  CHECK(r.words(sector3, 4) == pattern(4));
 }
 
 TEST_CASE("RM0481 7.6.1: with TZEN 0xC3 the secure option registers read zero and ignore writes")
@@ -2412,7 +2653,7 @@ TEST_CASE(
 
 TEST_CASE(
     "RM0481 7.6.4: an unprivileged program or erase of a FLASH_PRIVBB1R1 sector is refused with "
-    "WRPERR and no event, a privileged one lands")
+    "WRPERR and no event, a privileged one lands, and an unprivileged load reads zero")
 {
   secure_flash const s;
   constexpr address  sector6 = flash_ns + 6 * sector_bytes;
@@ -2434,6 +2675,9 @@ TEST_CASE(
       nonsecure_unpriv);
   CHECK((s.peek("FLASH_NSSR") & wrperr) != 0);
   CHECK(s.word(sector6 + 8) == 3);
+  CHECK_FALSE(s.tzic("FLASHF"));
+  CHECK(s.bus().read(sector6 + 8, 4, nonsecure_unpriv) == 0u);
+  CHECK(s.bus().read(sector6 + 8, 4, nonsecure_priv) == 3u);
   CHECK_FALSE(s.tzic("FLASHF"));
 }
 
@@ -2616,6 +2860,7 @@ struct otp_held_store
   std::uint32_t value{};
   std::uint32_t control{};
   bool          dma{};
+  std::uint8_t  attrs{};
 };
 
 struct otp_flash_state

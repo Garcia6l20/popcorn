@@ -319,7 +319,10 @@ struct transfer_cache
  *        no handler, so it reaches the channel at its next transfer. A deviation: `CxTR1` takes
  *        writes while its channel is enabled, where RM0456 17.8.10 makes it read-only. Under
  *        TZEN=0 `SECCFGR`, `PRIVCFGR` and `SMISR` are storage, `RCFGLOCKR` ignores writes,
- *        RM0456 17.8.3, and transfers keep the attributes of a machine without TrustZone.
+ *        RM0456 17.8.3, and every transfer is Non-secure, privileged when `PRIVCFGR.PRIVx` of
+ *        its channel is set: RM0456 17.4.15 and 18.4.15 and RM0481 16.4.16 make a channel's data
+ *        and linked-list transfers privileged or unprivileged by PRIVx, with TrustZone on and
+ *        off.
  *        A request going high reaches the channels whose `CxTR2` selects it through a per-request
  *        mask. Every register write, a linked-list load, a reset, a restore and a poke through
  *        the machine rebuild the mask at the next request, `CxTR2` pokes included.
@@ -332,6 +335,9 @@ struct transfer_cache
  *
  * @group u5,h5 deviation
  * - `CxTR1` takes writes while its channel is enabled. RM0456 17.8.10 makes it read-only then.
+ * - Without TrustZone `PRIVCFGR` takes unprivileged writes and writes while its channel is
+ *   enabled, and an unprivileged access reaches the registers of a privileged channel. RM0456
+ *   17.4.15 and 17.8.2 and RM0481 16.4.16 ignore such writes and read such registers as zero.
  */
 class gpdma final : public dispatch_model<gpdma, gpdma_state>,
                     public dma_controller,
@@ -775,7 +781,7 @@ auto gpdma::transfer(std::size_t ch, std::optional<field_ref> secure) const -> p
 {
   if(not ctx_.trustzone)
   {
-    return {.by = initiator::dma};
+    return {.by = initiator::dma, .secure = false, .privileged = channel_privileged(ch)};
   }
   auto const in_secure = channel_secure(ch);
   return {

@@ -97,6 +97,7 @@ struct held_store
   std::uint32_t value{};
   std::uint32_t control{};
   bool          dma{};
+  std::uint8_t  attrs{};
 
   friend auto operator==(held_store const&, held_store const&) -> bool = default;
 };
@@ -129,11 +130,10 @@ struct new_flash_state
 
 struct secure_flash_state
 {
-  bool                      first_key{};
-  bool                      locked_up{};
-  bool                      buffer_secure{};
-  bool                      running_secure{};
-  std::vector<std::uint8_t> held_attrs{};
+  bool first_key{};
+  bool locked_up{};
+  bool buffer_secure{};
+  bool running_secure{};
 };
 
 struct trustzone_flash_state

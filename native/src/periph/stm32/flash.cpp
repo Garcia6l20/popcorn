@@ -67,6 +67,7 @@ struct held_store
   std::uint32_t value{};
   std::uint32_t control{};
   bool          dma{};
+  std::uint8_t  attrs{};
 
   friend auto operator==(held_store const&, held_store const&) -> bool = default;
 };
@@ -102,11 +103,10 @@ constexpr std::uint8_t held_privileged = 2;
 
 struct secure_flash_state
 {
-  bool                      first_key{};
-  bool                      locked_up{};
-  bool                      buffer_secure{};
-  bool                      running_secure{};
-  std::vector<std::uint8_t> held_attrs{};
+  bool first_key{};
+  bool locked_up{};
+  bool buffer_secure{};
+  bool running_secure{};
 
   friend auto operator==(secure_flash_state const&, secure_flash_state const&) -> bool = default;
 };
@@ -416,15 +416,16 @@ struct hide_inputs
 };
 
 /**
- * @brief The memory filter of a flash's closed HDP sectors on a machine without TrustZone,
- *        installed by the flash model. A load of a closed sector reads zero, a store to it
- *        reaches the flash model, which refuses it, and a fetch from it is a BusFault. Every
- *        other memory access and every peripheral access passes.
+ * @brief The memory filter of a flash's closed HDP sectors and privileged sectors on a machine
+ *        without TrustZone, installed by the flash model. A load of a closed sector, or an
+ *        unprivileged load of a privileged sector, reads zero, and such a fetch is a BusFault.
+ *        A store reaches the flash model, which refuses it. Every other memory access and every
+ *        peripheral access passes.
  */
-class hide_filter final : public bus_firewall
+class page_filter final : public bus_firewall
 {
 public:
-  hide_filter(
+  page_filter(
       secure_page_controller const&     pages,
       std::span<region_desc const>      regions,
       std::string_view                  controller,
@@ -453,7 +454,7 @@ public:
   }
 
   [[nodiscard]] auto
-      memory_page(address page, std::uint32_t size, address at, bus_attrs, arch::memory_op op)
+      memory_page(address page, std::uint32_t size, address at, bus_attrs attrs, arch::memory_op op)
           -> page_verdict override
   {
     if(window_at(at) == nullptr)
@@ -462,10 +463,10 @@ public:
     }
     page_verdict verdict;
     auto const   step   = std::min(sector_, size);
-    auto const   denied = hidden(at);
+    auto const   denied = refused(at, attrs);
     for(auto part = page; part - page < size; part += step)
     {
-      auto const closed   = hidden(part);
+      auto const closed   = refused(part, attrs);
       verdict.filter_data = verdict.filter_data or closed;
       verdict.fetch_each  = verdict.fetch_each or closed != denied;
     }
@@ -484,7 +485,7 @@ public:
     {
       return bus_verdict::allow;
     }
-    return hidden(at) ? bus_verdict::read_zero_write_ignore : bus_verdict::allow;
+    return refused(at, attrs) ? bus_verdict::read_zero_write_ignore : bus_verdict::allow;
   }
 
   [[nodiscard]] auto allowed_extent(address at, std::uint8_t, bus_attrs attrs, arch::memory_op op)
@@ -520,9 +521,14 @@ private:
     return found != windows_.end() ? &*found : nullptr;
   }
 
-  [[nodiscard]] auto hidden(address at) const -> bool
+  [[nodiscard]] auto refused(address at, bus_attrs attrs) const -> bool
   {
-    return window_at(at) != nullptr and pages_.page_rule(at).value_or(page_policy{}).hidden;
+    if(window_at(at) == nullptr)
+    {
+      return false;
+    }
+    auto const rule = pages_.page_rule(at).value_or(page_policy{});
+    return rule.hidden or (rule.privileged and not attrs.privileged);
   }
 
   secure_page_controller const& pages_;
@@ -823,6 +829,9 @@ struct u5_flash
   /** @brief The Secure hide protection area lies in a Secure watermark area, RM0456 7.5.3, so
    *         only a TrustZone machine closes it. */
   static constexpr bool hide_without_trustzone = false;
+  /** @brief FLASH_PRIVyBBRx gates unprivileged accesses with TZEN = 0 too, RM0456 3.6.3, Table 73
+   *         note 1, Table 74 note 1 and Table 77. */
+  static constexpr bool privilege_without_trustzone = true;
   /** @brief Clearing ECCD also clears the address and bank it recorded. */
   static constexpr bool ecc_record_clears = false;
   /** @brief A program over a line that reads all zeros sets PROGERR, RM0456 7.3.9. */
@@ -1220,6 +1229,9 @@ struct h5_flash
   /** @brief HDPL closes the HDP areas with TZ_STATE 0xC3 too, RM0481 7.6.2 and Table 63, and
    *         Table 72 note 1. */
   static constexpr bool hide_without_trustzone = true;
+  /** @brief FLASH_PRIVBBxRy gates unprivileged accesses with TZ_STATE 0xC3 too, RM0481 3.7.2,
+   *         Tables 66, 67 and 69. */
+  static constexpr bool privilege_without_trustzone = true;
   /** @brief Clearing ECCD clears FLASH_ECCDETR, RM0481 7.9.10. */
   static constexpr bool ecc_record_clears = true;
   /** @brief A flash word is written byte by byte with no PROGERR, RM0481 7.3.5. */
@@ -1704,6 +1716,8 @@ struct l4_flash
   }
   /** @brief No hide protection area. */
   static constexpr bool hide_without_trustzone = false;
+  /** @brief No privileged pages. */
+  static constexpr bool privilege_without_trustzone = false;
   /** @brief FLASH_ECCR keeps the address and bank of the first error, RM0351 3.3.2. */
   static constexpr bool ecc_record_clears = false;
   /** @brief Zeros program over any line, RM0351 3.7.5 PROGERR. */
@@ -2051,8 +2065,12 @@ static_assert(flag_matches_roles(
  * HSI16 is kept on while PG or STRT is set in either register set, through the RCC model.
  *
  * TrustZone, RM0456 7.5 and 7.7. With TZEN = 0 FLASH_SECKEYR, FLASH_SECSR, FLASH_SECCR,
- * FLASH_SECyBBRx and FLASH_SECHDPCR read as zero and ignore writes, RM0456 7.5.1, and
- * FLASH_PRIVCFGR and FLASH_PRIVyBBRx stay the description's storage. With TZEN = 1:
+ * FLASH_SECyBBRx and FLASH_SECHDPCR read as zero and ignore writes, RM0456 7.5.1,
+ * FLASH_PRIVCFGR stays the description's storage, and FLASH_PRIVyBBRx gates unprivileged
+ * accesses as the privileged pages rule below states. For it the model installs a memory filter
+ * for the flash: a CPU block transfer such as exception stacking moves word by word through it,
+ * every MMIO access asks it for a verdict, every engine TLB fill of RAM or flash asks it for the
+ * page, and every FLASH_PRIVyBBRx change drops the engine's page verdicts. With TZEN = 1:
  * - The Secure set FLASH_SECKEYR, FLASH_SECCR and FLASH_SECSR works as the Non-secure one, with
  *   its own key sequence and lock, RM0456 7.3.5. One operation engine and one write buffer serve
  *   both sets: BSY and WDW read the same in both status registers. A program belongs to the set
@@ -2193,14 +2211,15 @@ static_assert(flag_matches_roles(
  *   and ignore writes at HDPL 3, 7.11.18. A closed sector reads zero and refuses every fetch, as
  *   the U5 HDP area does, Table 64.
  * - HDP without TrustZone, 7.6.2 and Table 63, and Table 72 note 1: with machine option bytes
- *   and TZEN = 0xC3 the HDP areas close by HDPL as above. The model installs a memory filter for
- *   the flash, so a load of a closed sector reads zero and a fetch from it is a BusFault, and a
- *   program or erase of it sets WRPERR in FLASH_NSSR. The watermark and the block bits take no
- *   part there. With the filter installed, a CPU block transfer such as exception stacking and
- *   unstacking moves word by word through the filter, every MMIO access asks it for a verdict,
- *   every engine TLB fill of RAM or flash asks it for the page, and every FLASH_PRIVBBxRy or
- *   FLASH_SECBBxRy change drops the engine's page verdicts. A machine with no option bytes
- *   installs no filter.
+ *   and TZEN = 0xC3 the HDP areas close by HDPL as above. A load of a closed sector reads zero
+ *   and a fetch from it is a BusFault, and a program or erase of it sets WRPERR in FLASH_NSSR.
+ *   The watermark and the FLASH_SECBBxRy bits take no part there.
+ * - Without TrustZone, with or without option bytes, the model installs a memory filter for the
+ *   flash, which applies the closed HDP areas and the privileged sectors of 7.6.4. With the
+ *   filter installed, a CPU block transfer such as exception stacking and unstacking moves word
+ *   by word through the filter, every MMIO access asks it for a verdict, every engine TLB fill of
+ *   RAM or flash asks it for the page, and every FLASH_PRIVBBxRy change drops the engine's page
+ *   verdicts.
  * - ECC, 7.9.10: ECCD and its record are in FLASH_ECCDETR, ADDR_ECC the 128-bit word index in
  *   the bank, and clearing ECCD clears the record. ECCC is in FLASH_ECCCORR.
  * - Latency: RM0481 Table 48 per VOS level, with no LPM. No oscillator is held for programming.
@@ -2318,6 +2337,19 @@ static_assert(flag_matches_roles(
  * @group u5,h5 unmodelled "Not modelled"
  * - Single ECC errors. ECCC never sets and ECCIE has no effect.
  *
+ * @group u5,h5 deviation "Differs from RM0456 and RM0481"
+ * - An unprivileged fetch of a privileged page or sector is a BusFault, with TrustZone on and
+ *   off. RM0456 Table 73 and RM0481 Table 66 give zeros.
+ *
+ * @group u5 rule "Privileged pages, RM0456 7.5.6"
+ * With TZEN = 0 and 1, an unprivileged load of a page with its FLASH_PRIVyBBRx bit set reads zero.
+ * An unprivileged CPU or DMA store into it is dropped with WRPERR, also a store held while BSY is
+ * set, and a page, bank or mass erase covering such a page started by an unprivileged STRT write
+ * erases nothing and sets WRPERR, Tables 73 and 74. An unprivileged write of FLASH_PRIVyBBRx is
+ * dropped, Table 77 with TZEN = 0 and Table 76 with TZEN = 1. Table 73 note 1 and Table 74 note 1
+ * put the security firewall before the privilege check only when TZEN = 1, and 3.6.3 keeps the
+ * privileged isolation with TZEN = 0. The rule needs no machine option bytes.
+ *
  * @group u5 rule "OTP, RM0456 7.3.7 and Table 71"
  * - A Non-secure quad-word program or burst of 8 quad-words to 0x0BFA0000 to 0x0BFA01FF programs
  *   a quad-word that reads all 0xFF, RM0456 7.3.7 and 7.3.9, and its alias at 0x0FFA0000 reaches
@@ -2342,10 +2374,7 @@ static_assert(flag_matches_roles(
  * - A store while BSY is set completes at once and is applied when BSY clears. Silicon stalls the
  *   bus until then.
  * - Host and debugger reads, instruction fetches and vector table reads never detect an ECC error.
- * - An unprivileged fetch of a privileged page is a BusFault. RM0456 Table 73 gives zeros.
  * - A Secure bank erase over a bank with mixed pages is refused whole, by Table 70, not by 3.5.5.
- * - Without TrustZone the FLASH_PRIVxBBRy bits are stored and gate no access. RM0456 3.6.3 keeps
- *   the privileged protection with TZEN = 0.
  *
  * @group h5 unmodelled "Not modelled on the STM32H5"
  * - OBK key storage, the high-cycle data area and read-only area programming. Their registers
@@ -2363,11 +2392,14 @@ static_assert(flag_matches_roles(
  * HDPL 3. Without TrustZone the rule needs machine option bytes, which set the HDP areas.
  *
  * @group h5 rule "Privileged sectors, RM0481 7.6.4"
- * Without TrustZone too, an unprivileged store into a sector with its FLASH_PRIVBBxRy bit set
- * is dropped with WRPERR, and a sector, bank or mass erase covering such a sector started by an
- * unprivileged STRT write erases nothing and sets WRPERR, Tables 66 and 67, whose access columns
- * read "TZ not relevant", and 3.7.2, which keeps the privileged isolation with TrustZone
- * disabled. The rule needs no machine option bytes.
+ * With TrustZone on and off, an unprivileged load of a sector with its FLASH_PRIVBBxRy bit set
+ * reads zero. An unprivileged CPU or DMA store into it is dropped with WRPERR, also a store held
+ * while BSY is set, and a sector, bank or mass
+ * erase covering such a sector started by an unprivileged STRT write erases nothing and sets
+ * WRPERR, Tables 66 and 67, whose access columns read "TZ not relevant", and 3.7.2, which keeps
+ * the privileged isolation with TrustZone disabled. An unprivileged write of FLASH_PRIVBBxRy is
+ * dropped, Table 69 without TrustZone and Table 68 with it. The rule needs no machine option
+ * bytes.
  *
  * @group h5 rule "OTP block lock, RM0481 7.11.29 and 7.11.30"
  * - A bit of FLASH_OTPBLR_PRG can be set while FLASH_NSCR.OPTLOCK is clear and its FLASH_OTPBLR_CUR
@@ -2429,9 +2461,6 @@ static_assert(flag_matches_roles(
  *   silicon, which differs from RM0481 Table 55 in bit 5. The STM32H523, H533, H543 and H553 read
  *   the Table 55 value.
  * - A program over a word that is not erased writes the new data as given.
- * - Without TrustZone an unprivileged load of a sector with its FLASH_PRIVBBxRy bit set reads
- *   its data and an unprivileged fetch from it runs, where RM0481 Table 66 gives zeros. An
- *   unprivileged write of FLASH_PRIVBBxRy is stored, where Table 69 drops it.
  *
  * @group l1 rule "On the STM32L1, RM0038 section 3"
  * - A program memory word write, page erase or half page write holds BSY for one tprog of 3.28 ms,
@@ -2771,10 +2800,10 @@ private:
   void               set_waiting(bool on);
   void               interrupt();
   void               finish();
-  void               store(held_store const& one, std::uint8_t attrs);
+  void               store(held_store const& one);
   void               fill(std::uint32_t addr, std::uint8_t size, std::uint32_t value, bool secure);
   void               force(bool secure);
-  void               hold(held_store const& one, std::uint8_t attrs);
+  void               hold(held_store const& one);
   void start(operation which, std::uint32_t target, std::uint32_t length, bool secure);
   void start_erase(bool secure, std::uint32_t control);
   [[nodiscard]] auto duration_of(operation which, std::uint32_t length) const
@@ -2814,7 +2843,6 @@ private:
   [[nodiscard]] auto        bank_start(std::uint32_t bank) const -> std::uint32_t;
   [[nodiscard]] auto        rule_of(std::uint32_t at) const -> page_policy;
   [[nodiscard]] auto        pages_ruled() const -> bool;
-  [[nodiscard]] auto        stores_ruled() const -> bool;
   [[nodiscard]] auto        block_bit(std::span<std::uint32_t const> words, std::uint32_t at) const
       -> bool;
   [[nodiscard]] auto
@@ -2904,7 +2932,7 @@ private:
   ecc_nmi_mask_source const*                                        mask_source_{};
   mutable temporal_isolation const*                                 isolation_{};
   mutable bool                                                      isolation_resolved_{};
-  std::unique_ptr<hide_filter>                                      hide_filter_;
+  std::unique_ptr<page_filter>                                      page_filter_;
   std::unique_ptr<read_protection_filter>                           protection_filter_;
   std::vector<memory_extent>                                        pcrop_extents_;
 };
@@ -2975,6 +3003,9 @@ auto flash_table(peripheral_desc const& desc, flash_options const& options, bool
     {
       table.push_back({extension, &flash_model<Traits>::extension_written});
     }
+  }
+  if(trustzone or Traits::privilege_without_trustzone)
+  {
     for(auto const name : Traits::privileged_block_registers)
     {
       if(find_register(desc, name) != nullptr)
@@ -3150,6 +3181,13 @@ flash_model<Traits>::flash_model(
         [this] { return protection_level(); }, [this] { read_protected(); });
     ctx.install_firewall(*protection_filter_);
   }
+  if(not ctx.trustzone
+     and (Traits::privilege_without_trustzone or (Traits::hide_without_trustzone and options_.option_bytes)))
+  {
+    page_filter_ = std::make_unique<page_filter>(
+        *this, ctx.part.regions, desc.name, Traits::page_bytes, Traits::otp_regions);
+    ctx.install_firewall(*page_filter_);
+  }
   if(not options_.option_bytes)
   {
     if(ctx.trustzone)
@@ -3194,12 +3232,6 @@ flash_model<Traits>::flash_model(
     write_option_area();
   }
   swapped_ = words->swapped;
-  if(Traits::hide_without_trustzone and not ctx.trustzone)
-  {
-    hide_filter_ = std::make_unique<hide_filter>(
-        *this, ctx.part.regions, desc.name, Traits::page_bytes, Traits::otp_regions);
-    ctx.install_firewall(*hide_filter_);
-  }
 }
 
 template <typename Traits>
@@ -4285,13 +4317,9 @@ auto flash_model<Traits>::page_rule(address at) const -> std::optional<page_poli
 
 template <typename Traits> auto flash_model<Traits>::pages_ruled() const -> bool
 {
-  return (ctx_.trustzone or Traits::hide_without_trustzone)
-     and option_words_.size() == Traits::option_registers.size();
-}
-
-template <typename Traits> auto flash_model<Traits>::stores_ruled() const -> bool
-{
-  return pages_ruled() or (Traits::hide_without_trustzone and not ctx_.trustzone);
+  return (Traits::privilege_without_trustzone and not ctx_.trustzone)
+      or ((ctx_.trustzone or Traits::hide_without_trustzone)
+          and option_words_.size() == Traits::option_registers.size());
 }
 
 template <typename Traits> auto flash_model<Traits>::rule_of(std::uint32_t at) const -> page_policy
@@ -4622,7 +4650,6 @@ template <typename Traits> void flash_model<Traits>::fail(bool secure, field_ref
   {
     state_.running = static_cast<std::uint8_t>(operation::none);
     state_.held.clear();
-    secure_.held_attrs.clear();
     set_busy(false);
     update(regs_, field_of(secure_.running_secure, set_role::start), 0);
   }
@@ -4674,6 +4701,10 @@ auto flash_model<Traits>::register_refused(std::uint32_t word, access_ctx ctx, b
   };
   if(not ctx_.trustzone)
   {
+    if(in(privileged_blocks_))
+    {
+      return write and not ctx.privileged;
+    }
     return in(secure_words_) or in(secure_blocks_);
   }
   if(in(secure_words_))
@@ -4802,36 +4833,31 @@ auto flash_model<Traits>::on_memory_write(
       .size    = size,
       .value   = value,
       .control = regs_.peek(sets_[set_index(secure)].control.offset),
-      .dma     = ctx.by == initiator::dma};
-  auto const attrs = static_cast<std::uint8_t>(
-      (secure ? held_secure : 0u) | (ctx.privileged ? held_privileged : 0u));
+      .dma     = ctx.by == initiator::dma,
+      .attrs   = static_cast<std::uint8_t>(
+          (secure ? held_secure : 0u) | (ctx.privileged ? held_privileged : 0u))};
   if(field_of(secure, set_role::program).of(one.control) != 0)
   {
     check_programming_delay("on a flash store with PG set");
   }
   if(busy())
   {
-    hold(one, attrs);
+    hold(one);
     return {};
   }
-  store(one, attrs);
+  store(one);
   return {};
 }
 
-template <typename Traits> void flash_model<Traits>::hold(held_store const& one, std::uint8_t attrs)
+template <typename Traits> void flash_model<Traits>::hold(held_store const& one)
 {
   state_.held.push_back(one);
-  if(ctx_.trustzone)
-  {
-    secure_.held_attrs.push_back(attrs);
-  }
 }
 
-template <typename Traits>
-void flash_model<Traits>::store(held_store const& one, std::uint8_t attrs)
+template <typename Traits> void flash_model<Traits>::store(held_store const& one)
 {
-  auto const [addr, size, value, written, dma] = one;
-  auto const secure                            = (attrs & held_secure) != 0;
+  auto const [addr, size, value, written, dma, attrs] = one;
+  auto const secure                                   = (attrs & held_secure) != 0;
   auto const control = dma ? regs_.peek(sets_[set_index(secure)].control.offset) : written;
   auto const fast    = value_of(secure, set_role::fast_program, control) != 0;
   auto const fault   = [&](set_role role) {
@@ -4862,7 +4888,7 @@ void flash_model<Traits>::store(held_store const& one, std::uint8_t attrs)
     }
   }
   else if(
-      (stores_ruled() and not writable(addr, 1, secure, (attrs & held_privileged) != 0))
+      (pages_ruled() and not writable(addr, 1, secure, (attrs & held_privileged) != 0))
       or wrp_protected(addr, 1)
       or info_refused(addr))
   {
@@ -5082,7 +5108,7 @@ template <typename Traits> void flash_model<Traits>::start_erase(bool secure, st
     target = bank_start(command.bank);
     length = bank_size;
   }
-  if((stores_ruled() and not writable(target, length, secure, access_.privileged))
+  if((pages_ruled() and not writable(target, length, secure, access_.privileged))
      or wrp_protected(target, length))
   {
     fail(secure, set_role::protection_error);
@@ -5260,18 +5286,14 @@ template <typename Traits> void flash_model<Traits>::finish()
     close_row();
   }
   interrupt();
-  auto held  = std::exchange(state_.held, {});
-  auto attrs = std::exchange(secure_.held_attrs, {});
-  for(auto const [index, one] : std::views::enumerate(held))
+  for(auto const& one : std::exchange(state_.held, {}))
   {
-    auto const attr =
-        index < std::ssize(attrs) ? attrs[static_cast<std::size_t>(index)] : held_privileged;
     if(busy())
     {
-      hold(one, attr);
+      hold(one);
       continue;
     }
-    store(one, attr);
+    store(one);
   }
   if constexpr(Traits::row_bytes != 0)
   {
