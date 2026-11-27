@@ -994,7 +994,7 @@ auto machine_handle::rng_clock_fault(std::string const& peripheral) const -> boo
 
 void machine_handle::rng_set_clock_fault(std::string const& peripheral, bool fault)
 {
-  access([&](core::machine&) { entropy(peripheral).set_clock_fault(fault); });
+  access([&](core::machine&) { entropy(peripheral).set_clock_fault(fault); }, {.lands = true});
 }
 
 auto machine_handle::rng_clock_fault_after(std::string const& peripheral) const
@@ -1047,14 +1047,17 @@ void machine_handle::ramcfg_raise_ecc_error(
     std::uint32_t      address,
     bool               double_error)
 {
-  access([&](core::machine& machine) {
-    auto* const hook = dynamic_cast<periph::stm32::ecc_error_injector*>(machine.model(peripheral));
-    if(hook == nullptr)
-    {
-      throw model_error(peripheral, "", 0);
-    }
-    hook->raise_ecc_error(sram, address, double_error);
-  });
+  access(
+      [&](core::machine& machine) {
+        auto* const hook =
+            dynamic_cast<periph::stm32::ecc_error_injector*>(machine.model(peripheral));
+        if(hook == nullptr)
+        {
+          throw model_error(peripheral, "", 0);
+        }
+        hook->raise_ecc_error(sram, address, double_error);
+      },
+      {.lands = true});
 }
 
 auto machine_handle::gpio_alternate(std::string const& peripheral, std::uint8_t pin) const

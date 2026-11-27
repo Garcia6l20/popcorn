@@ -838,8 +838,22 @@ def test_a_probe_on_a_member_of_a_running_system_counts_but_is_changed_outside_i
     assert clean(system)
 
 
-def test_a_pin_driven_on_a_paused_sleeper_lands_it_at_the_start_of_the_paused_window(
-    u575: popcorn.PartDescription,
+def _drive_pin(m: popcorn.Machine) -> None:
+    m.periph.GPIOA.pin(0).level = True
+
+
+def _raise_ecc(m: popcorn.Machine) -> None:
+    m.periph.RCC.AHB1ENR.RAMCFGEN = 1
+    m.periph.RAMCFG.raise_ecc_error("SRAM2", 0x2003_0400)
+
+
+def _fault_rng_clock(m: popcorn.Machine) -> None:
+    m.periph.RNG.entropy.clock_fault = True
+
+
+@pytest.mark.parametrize("drive", [_drive_pin, _raise_ecc, _fault_rng_clock])
+def test_board_input_to_a_paused_sleeper_lands_it_at_the_start_of_the_paused_window(
+    u575: popcorn.PartDescription, drive: Callable[[popcorn.Machine], None]
 ) -> None:
     a = member(u575, "idle", "a", models={"TIM6": Ticker})
     b = member(u575, "idle", "b")
@@ -853,7 +867,7 @@ def test_a_pin_driven_on_a_paused_sleeper_lands_it_at_the_start_of_the_paused_wi
         asyncio.run(body())
         before = system.time_of("b").ps
         assert before < system.time.ps - 2 * L.ps
-        b.periph.GPIOA.pin(0).level = True
+        drive(b)
         after = system.time_of("b").ps
         assert system.time.ps - 2 * L.ps <= after <= system.time.ps
     finally:

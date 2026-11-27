@@ -393,8 +393,9 @@ public:
 
   /** @brief Ends the system: every member parks at its next barrier or slice end and the pause
    * in flight completes as pause_reason::closed. Any thread holding no host mutex, takes each
-   * host's mutex briefly to wake a sleeping member. */
-  void close() noexcept;
+   * host's mutex briefly to wake a sleeping member and to clear its pause floor,
+   * host::set_pause_floor(), after it aborted every runner. */
+  void close() noexcept pre(detail::host_locks_held == 0);
 
   /**
    * @brief Turns pause::work timing on or off for the next resumes, for benches. Off by default:

@@ -178,11 +178,12 @@ event and the next stamp, and the input then lands at the member's clock plus it
 - At the end of a pause each member's runner computes a pause floor, the last completed barrier
   `pending - Q`, the start of the window the resume runs first, none for a member whose goal
   resolved or failed, and the host takes it as `host::set_pause_floor` when it parks the
-  member, `member_driver::pause_floor()`. A load sets it again from the loaded `pending`, which
-  needs the members restored first. A goal or free run start, a finish and a close clear it, and
-  a reset or a restore of the member voids it. A command posted as input to a paused member, and
-  a pin, analog or entropy drive or a UART queue send of the binding, move the member there
-  first, executing nothing. A reset of a paused member lands it there first, so the reset is
+  member, `member_driver::pause_floor()`, none once the system closed. A load sets it again from
+  the loaded `pending`, which needs the members restored first. A goal or free run start, a
+  finish and a close clear it, and a reset or a restore of the member voids it. A command posted
+  as input to a paused member, and a pin, analog or entropy drive, an ECC error raise, an RNG
+  clock fault or a UART queue send of the binding, move the member there first, executing
+  nothing. A reset of a paused member lands it there first, so the reset is
   dated at the floor. A parked input body that lands at a stamp's time runs before that stamp,
   which runs at the resume. A lone machine has no floor.
 - The pty pump calls `land_host_input` before it delivers bytes or session edges. The host calls

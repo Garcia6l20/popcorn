@@ -548,6 +548,10 @@ public:
 
   [[nodiscard]] auto pause_floor() const -> std::optional<vtime> override
   {
+    if(aborted_.load(std::memory_order_acquire))
+    {
+      return std::nullopt;
+    }
     return pause_floor_;
   }
 
@@ -2082,10 +2086,6 @@ void system::close() noexcept
     }
   }
   self.wake_all();
-  if(detail::host_locks_held != 0)
-  {
-    return;
-  }
   for(auto& one : self.slots)
   {
     try
