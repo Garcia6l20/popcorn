@@ -275,6 +275,8 @@ public:
 
   void restart() noexcept
   {
+    pause_floor_.reset();
+    served_     = no_window;
     phase_      = phase::begin;
     gated_      = no_window;
     closed_     = no_window;
@@ -311,6 +313,10 @@ public:
             return std::nullopt;
           }
           if(auto request = running(target, stamp))
+          {
+            return request;
+          }
+          if(auto request = serve_input(target))
           {
             return request;
           }
@@ -389,7 +395,7 @@ public:
           }
           if(phase_ == phase::begin)
           {
-            return std::nullopt;
+            return end_pause();
           }
           continue;
         case phase::sleeping:
@@ -413,7 +419,7 @@ public:
           }
           settle_idle(target);
           phase_ = phase::begin;
-          return std::nullopt;
+          return end_pause();
         case phase::park:
           if(moves_on(target, sys_.chosen.head->at))
           {
@@ -421,7 +427,7 @@ public:
             return request_to(sys_.chosen.head->at, false, true, true, true);
           }
           phase_ = phase::begin;
-          return std::nullopt;
+          return end_pause();
         case phase::catch_up:
           if(moves_on(target, catch_to_))
           {
@@ -433,7 +439,7 @@ public:
             one.lag.reset();
           }
           phase_ = phase::begin;
-          return std::nullopt;
+          return end_pause();
       }
     }
   }
@@ -538,6 +544,11 @@ public:
   void woke_early() noexcept override
   {
     woke_early_ = true;
+  }
+
+  [[nodiscard]] auto pause_floor() const -> std::optional<vtime> override
+  {
+    return pause_floor_;
   }
 
   [[nodiscard]] auto input_floor() const -> std::optional<vtime> override
@@ -895,6 +906,33 @@ private:
     return request;
   }
 
+  auto end_pause() -> std::optional<slice_request>
+  {
+    auto const& one   = sys_.slots[index_];
+    auto const  floor = sys_time{sys_.pending.ps - sys_.q.ps};
+    pause_floor_      = one.resolved or one.failed or floor < one.map.base()
+                          ? std::nullopt
+                          : std::optional{one.map.to_local(floor)};
+    return std::nullopt;
+  }
+
+  auto serve_input(machine const& target) -> std::optional<slice_request>
+  {
+    auto const& one = sys_.slots[index_];
+    if(one.goal or served_ == sys_.window or not one.ref.on->input_waiting(0))
+    {
+      return std::nullopt;
+    }
+    served_ = sys_.window;
+    return slice_request{
+        .max_instructions = sys_.bounds.max_instructions,
+        .wall_budget      = sys_.bounds.wall_budget,
+        .until_time       = target.virtual_clock().time(),
+        .hold_from_until  = true,
+        .internal_stop    = true,
+        .execute          = false};
+  }
+
   [[nodiscard]] auto member_bound() const -> sys_time
   {
     auto bound = sys_.pending;
@@ -1024,6 +1062,8 @@ private:
   std::optional<sys_time> moved_from_{};
   bool                    lagging_{};
   bool                    lag_off_{};
+  std::optional<vtime>    pause_floor_{};
+  std::uint64_t           served_{no_window};
   sys_time                lag_bound_{};
   bool                    lag_exact_{};
   sys_time                catch_to_{};
@@ -1488,19 +1528,6 @@ void system::impl::deliver(entry const& head) noexcept
 
 void system::impl::finish_pause() noexcept
 {
-  if(not closed.load() and not host_closed.load())
-  {
-    auto const floor = sys_time{pending.ps - q.ps};
-    for(auto& one : slots)
-    {
-      auto const held_host = one.ref.on->lock();
-      one.ref.on->set_pause_floor(
-          held_host, 0,
-          one.resolved or one.failed or floor < one.map.base()
-              ? std::nullopt
-              : std::optional{one.map.to_local(floor)});
-    }
-  }
   std::scoped_lock const tail{finishing};
   merge_found();
   auto const completing = promise;
@@ -2032,6 +2059,7 @@ void system::reset(held_system const&, std::size_t member, reset_kind kind)
   auto&             one       = self.slots[member];
   auto const        held_host = one.ref.on->lock();
   owner_scope const owning{*one.ref.on, held_host};
+  one.ref.on->land_parked(held_host, 0);
   self.reset_member(one, one.ref.on->member(held_host, 0), kind);
   std::erase_if(self.held, [member](entry const& found) {
     return found.member == member and found.kind == entry_kind::stopped;
@@ -2054,6 +2082,20 @@ void system::close() noexcept
     }
   }
   self.wake_all();
+  if(detail::host_locks_held != 0)
+  {
+    return;
+  }
+  for(auto& one : self.slots)
+  {
+    try
+    {
+      auto const held_host = one.ref.on->lock();
+      one.ref.on->set_pause_floor(held_host, 0, std::nullopt);
+    }
+    catch(...)
+    {}
+  }
 }
 
 void system::wake() noexcept

@@ -348,8 +348,9 @@ public:
    *        snapshots taken with it. Every member's reset count is taken as the system's own. The
    *        saving system's quantum need not match: its pending barrier stays, the barriers after
    *        it follow this system's quantum. After an error pause it clears the error, which
-   *        ends the stop, and a resume runs again. A load that throws leaves the system as
-   *        before.
+   *        ends the stop, and a resume runs again. It sets each member host's pause floor from the
+   *        loaded pending barrier, host::set_pause_floor(): a member machine restored after the
+   *        load voids its floor. A load that throws leaves the system as before.
    * @throws config_error when @p in is not such a state or does not match the members and
    *         links.
    * @throws std::logic_error as save(), except after an error pause.

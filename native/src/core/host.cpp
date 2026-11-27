@@ -899,6 +899,12 @@ struct host_core
       apply_due(slot);
       lock.lock();
     }
+    if(auto const floor = slot.goal and slot.goal->goal.driver
+                            ? slot.goal->goal.driver->pause_floor()
+                            : std::nullopt)
+    {
+      slot.set_pause_floor(floor);
+    }
     transition(slot, done);
     slot.driver.store(nullptr);
     slot.with_host         = false;
@@ -2298,6 +2304,37 @@ auto host::withdraw(held_lock const&, member_id who, host_future<vtime> const& p
 void host::set_pause_floor(held_lock const&, member_id who, std::optional<vtime> floor)
 {
   core_->members[who]->set_pause_floor(floor);
+}
+
+auto host::pause_floor(held_lock const&, member_id who) const -> std::optional<vtime>
+{
+  return core_->members[who]->parked_floor();
+}
+
+void host::land_parked(held_lock const&, member_id who)
+{
+  core_->land_parked(*core_->members[who]);
+}
+
+auto host::input_waiting(member_id who) -> bool
+{
+  {
+    std::scoped_lock const lock{core_->mutex};
+    if(not core_->members[who]->mail.empty())
+    {
+      return true;
+    }
+  }
+  std::scoped_lock const watching{core_->watch_mutex};
+  std::vector<pollfd>    polled;
+  for(auto const& watched : core_->watches)
+  {
+    if(watched.who == who and not watched.broken)
+    {
+      polled.push_back({.fd = watched.fd, .events = POLLIN, .revents = 0});
+    }
+  }
+  return not polled.empty() and ::poll(polled.data(), polled.size(), 0) > 0;
 }
 
 auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_future<goal_result>

@@ -223,7 +223,7 @@ void uart_queue::send(reflex::py::nb::bytes const& data)
 {
   auto const frames = frames_of(data);
   auto&      uart   = port();
-  detail::host_access(host_, [&] { uart.receive(frames); });
+  detail::host_access(host_, [&] { uart.receive(frames); }, {.lands = true});
 }
 
 auto uart_queue::command_send(reflex::py::nb::bytes const& data, std::uint8_t error) const
@@ -664,7 +664,9 @@ void machine_handle::gpio_drive_stamped(
     bool               level,
     std::uint64_t      at_ps)
 {
-  access([&](core::machine&) { gpio(peripheral, pin).drive_stamped(pin, level, vtime{at_ps}); });
+  access(
+      [&](core::machine&) { gpio(peripheral, pin).drive_stamped(pin, level, vtime{at_ps}); },
+      {.stamp = vtime{at_ps}});
 }
 
 auto machine_handle::gpio(std::string const& peripheral, std::uint8_t pin) const
@@ -744,7 +746,8 @@ void machine_handle::gpio_drive(
     std::optional<bool> level)
 {
   access(
-      [&](core::machine& target) { gpio_drive_body(gpio(peripheral, pin), pin, level)(target); });
+      [&](core::machine& target) { gpio_drive_body(gpio(peripheral, pin), pin, level)(target); },
+      {.lands = true});
 }
 
 void machine_handle::gpio_drive_volts(
@@ -752,9 +755,11 @@ void machine_handle::gpio_drive_volts(
     std::uint8_t                 pin,
     std::optional<std::uint32_t> microvolts)
 {
-  access([&](core::machine& target) {
-    gpio_drive_volts_body(gpio(peripheral, pin), pin, microvolts)(target);
-  });
+  access(
+      [&](core::machine& target) {
+        gpio_drive_volts_body(gpio(peripheral, pin), pin, microvolts)(target);
+      },
+      {.lands = true});
 }
 
 auto machine_handle::gpio_volts(std::string const& peripheral, std::uint8_t pin) const
@@ -847,10 +852,12 @@ void machine_handle::adc_drive(
     periph::stm32::analog_bank bank,
     std::uint32_t              microvolts)
 {
-  access([&](core::machine& target) {
-    auto const key = periph::stm32::analog_channel{channel, bank};
-    adc_drive_body(analog(peripheral, key), key, microvolts)(target);
-  });
+  access(
+      [&](core::machine& target) {
+        auto const key = periph::stm32::analog_channel{channel, bank};
+        adc_drive_body(analog(peripheral, key), key, microvolts)(target);
+      },
+      {.lands = true});
 }
 
 auto machine_handle::adc_input(
@@ -944,7 +951,7 @@ void machine_handle::rng_queue(
     std::string const&                peripheral,
     std::vector<std::uint32_t> const& words)
 {
-  access([&](core::machine&) { entropy(peripheral).queue(words); });
+  access([&](core::machine&) { entropy(peripheral).queue(words); }, {.lands = true});
 }
 
 auto machine_handle::rng_stuck(std::string const& peripheral) const -> std::optional<std::uint32_t>

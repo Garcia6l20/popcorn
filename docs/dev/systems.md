@@ -134,9 +134,11 @@ in the guide's "Latency and wall time".
 A member with no goal while another member runs one is halted. Its core is held. After a barrier
 it moves to the system's decision when it has an event or a stamp due before the pending barrier,
 and at every pause, so its clocks, peripherals and DMA follow system time where something happens
-on it. With nothing due it stands where it was last moved, and host input to it first moves it
-to the last completed barrier, see "Host input to a sleeping member". A halted member's time
-counts in its instruction count but not in a goal's budget.
+on it. With nothing due it stands where it was last moved. When its host holds a queued command
+or a watched descriptor is ready, it runs once in that window a slice that executes nothing, so
+its boundary pump and the turn's commands take the input, which first moves it to the last
+completed barrier, see "Host input to a sleeping member". A halted member's time counts in its
+instruction count but not in a goal's budget.
 
 ## Members asleep at a member stop
 
@@ -173,12 +175,16 @@ event and the next stamp, and the input then lands at the member's clock plus it
   completed barrier for a halted member. A floor at or below the member's clock moves nothing: a
   member that executes stands at or past the last completed barrier. A member whose goal resolved
   or failed has none.
-- When a pause completes, the system gives each member host a pause floor,
-  `host::set_pause_floor`: the last completed barrier `pending - Q`, the start of the window the
-  resume runs first, none for a member whose goal resolved or failed. A load sets it again from
-  the loaded `pending`, a goal or free run start and a finish clear it, and a reset or a restore
-  of the member voids it. A command posted as input to a paused member moves the
-  member there first, executing nothing, before its body runs. A lone machine has no floor.
+- At the end of a pause each member's runner computes a pause floor, the last completed barrier
+  `pending - Q`, the start of the window the resume runs first, none for a member whose goal
+  resolved or failed, and the host takes it as `host::set_pause_floor` when it parks the
+  member, `member_driver::pause_floor()`. A load sets it again from the loaded `pending`, which
+  needs the members restored first. A goal or free run start, a finish and a close clear it, and
+  a reset or a restore of the member voids it. A command posted as input to a paused member, and
+  a pin, analog or entropy drive or a UART queue send of the binding, move the member there
+  first, executing nothing. A reset of a paused member lands it there first, so the reset is
+  dated at the floor. A parked input body that lands at a stamp's time runs before that stamp,
+  which runs at the resume. A lone machine has no floor.
 - The pty pump calls `land_host_input` before it delivers bytes or session edges. The host calls
   it before a turn's unstamped commands when one of them is host input, `host::post` with
   `input`, so a read, a write or a body posted without a stamp runs at the floor. Installing or

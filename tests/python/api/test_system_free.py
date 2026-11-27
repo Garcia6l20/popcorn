@@ -836,3 +836,25 @@ def test_a_probe_on_a_member_of_a_running_system_counts_but_is_changed_outside_i
     irq.remove()
     assert not irq.active
     assert clean(system)
+
+
+def test_a_pin_driven_on_a_paused_sleeper_lands_it_at_the_start_of_the_paused_window(
+    u575: popcorn.PartDescription,
+) -> None:
+    a = member(u575, "idle", "a", models={"TIM6": Ticker})
+    b = member(u575, "idle", "b")
+    system = System({"a": a, "b": b}, [UartLink("a.USART1", "b.USART1", latency=L, baud=460_800)])
+    try:
+
+        async def body() -> None:
+            async with system.running():
+                await asyncio.sleep(0.05)
+
+        asyncio.run(body())
+        before = system.time_of("b").ps
+        assert before < system.time.ps - 2 * L.ps
+        b.periph.GPIOA.pin(0).level = True
+        after = system.time_of("b").ps
+        assert system.time.ps - 2 * L.ps <= after <= system.time.ps
+    finally:
+        system.close()

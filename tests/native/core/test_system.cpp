@@ -5328,3 +5328,103 @@ TEST_CASE("a finished system leaves no pause floor on its members")
   }
   CHECK(clock_in(p, 1) == before);
 }
+
+TEST_CASE("a system closed after an error pause leaves no pause floor on its members")
+{
+  paced_rig p{20 * us_ps, true, false};
+  p.resume({}, false);
+  REQUIRE(settles([&] { return p.barrier.load() >= 2 * ms_ps; }));
+  p.jammed.store(true);
+  REQUIRE(bounded_get(p.pending).reason == core::pause_reason::error);
+  p.jammed.store(false);
+  p.r.sys->close();
+  auto const before = core::access(*p.r.members[1].on, 0, [](core::machine& m) {
+    return static_cast<std::int64_t>(m.virtual_clock().time().ps);
+  });
+  {
+    auto const held = p.r.members[1].on->lock();
+    CHECK_NOTHROW(
+        std::ignore = p.r.members[1].on->post(
+            held, 0, [](core::machine&) {}, vtime{static_cast<std::uint64_t>(before)}));
+  }
+  CHECK(clock_in(p, 1) == before);
+}
+
+TEST_CASE("a system closed during a flight leaves no pause floor from its last pause")
+{
+  paced_rig p{20 * us_ps, true, false};
+  std::ignore     = paused_sleeper(p);
+  auto const past = p.barrier.load() + ms_ps;
+  p.resume({}, false);
+  REQUIRE(settles([&] { return p.barrier.load() >= past; }));
+  p.r.sys->close();
+  CHECK(bounded_get(p.pending).reason == core::pause_reason::closed);
+  auto const before = core::access(*p.r.members[1].on, 0, [](core::machine& m) {
+    return static_cast<std::int64_t>(m.virtual_clock().time().ps);
+  });
+  {
+    auto const held = p.r.members[1].on->lock();
+    CHECK_NOTHROW(
+        std::ignore = p.r.members[1].on->post(
+            held, 0, [](core::machine&) {}, vtime{static_cast<std::uint64_t>(before)}));
+  }
+}
+
+TEST_CASE("a reset of a paused sleeper is dated at the start of the paused window")
+{
+  paced_rig  p{20 * us_ps, true, false};
+  auto const barrier = paused_sleeper(p);
+  {
+    auto const held = p.r.sys->lock();
+    p.r.sys->reset(held, 1, popcorn::reset_kind::software);
+  }
+  CHECK(p.time_of(1) == barrier - p.q);
+}
+
+TEST_CASE("a command and a watched byte reach a halted member with nothing due within a window")
+{
+  for(auto const pipe : {false, true})
+  {
+    CAPTURE(pipe);
+    paced_rig p{20 * us_ps, true, false};
+    {
+      auto const held = p.r.sys->lock();
+      p.r.sys->withdraw(held, 1);
+    }
+    p.poked.store(1);
+    auto const id = p.r.members[1].on->watch(0, p.input[0], [] { return false; });
+    p.pokes.store(pipe);
+    p.resume({}, false);
+    REQUIRE(settles([&] { return p.barrier.load() >= 2 * ms_ps; }));
+    auto const written_at = p.barrier.load();
+    if(pipe)
+    {
+      char const byte = 'x';
+      REQUIRE(::write(p.input[1], &byte, 1) == 1);
+      REQUIRE(settles([&] { return p.pumped.load() == 1; }));
+    }
+    else
+    {
+      core::host_future<vtime> posted;
+      {
+        auto const held = p.r.members[1].on->lock();
+        posted          = p.r.members[1].on->post(held, 0, [&p](core::machine& m) {
+          std::ignore = p.modules[1]->attached_events().schedule(
+              icount{m.virtual_clock().now().value + 1}, input_kind, 0);
+        });
+      }
+      REQUIRE(posted.wait_for(std::chrono::seconds{5}));
+    }
+    REQUIRE(settles([&] { return p.modules[1]->inputs.load() == 1; }));
+    p.r.members[1].on->unwatch(id);
+    p.r.sys->request_pause();
+    REQUIRE(bounded_get(p.pending).reason == core::pause_reason::requested);
+    auto const& module = *p.modules[1];
+    auto const  taken  = std::ranges::find(
+        module.event_log, input_kind, &popcorn::testing::test_arch::logged_event::kind);
+    REQUIRE(taken != module.event_log.end());
+    auto const at = static_cast<std::int64_t>(
+        module.event_times[static_cast<std::size_t>(taken - module.event_log.begin())].ps);
+    CHECK(at >= written_at);
+  }
+}

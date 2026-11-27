@@ -215,6 +215,16 @@ public:
   {}
 
   /**
+   * @brief The floor host::set_pause_floor() takes when the member parks at the end of this
+   *        goal, asked once as the host parks it. Empty to leave the floor as it is. Called on
+   *        the host thread under the host mutex.
+   */
+  [[nodiscard]] virtual auto pause_floor() const -> std::optional<vtime>
+  {
+    return std::nullopt;
+  }
+
+  /**
    * @brief The local time host input moves the member to first, executing nothing, while the
    *        member sleeps between slices: a pty byte land_host_input() lands, a command posted
    *        as host::post() input, or the floor a stamp from another thread must reach. Empty to
@@ -931,10 +941,32 @@ public:
    *        host::post() input moves the member there, executing nothing, before its body runs,
    *        and a stamp from another thread below the later of the clock and the floor fails as
    *        a past stamp. Kept until a goal or a free run starts, a reset or a restore of the
-   *        member, or the next call. A system sets it at each pause and load. Empty clears it.
+   *        member, or the next call. A goal's driver sets it at the park that ends the goal,
+   *        member_driver::pause_floor(). Empty clears it.
    */
   void set_pause_floor(held_lock const& held, member_id who, std::optional<vtime> floor)
-      pre(held.holds(*this)) pre(who < members()) pre(parked(held, who));
+      pre(held.holds(*this)) pre(who < members());
+
+  /** @brief Parked member @p who's set_pause_floor() floor, empty without one or once a reset or
+   * a restore voided it. */
+  [[nodiscard]] auto pause_floor(held_lock const& held, member_id who) const
+      -> std::optional<vtime> pre(held.holds(*this)) pre(who < members()) pre(parked(held, who));
+
+  /**
+   * @brief Moves parked member @p who, executing nothing, to its set_pause_floor() floor, stopping
+   *        at its next event or stamp, for host input that reaches the machine without a
+   *        host::post(), such as a pin drive. Does nothing without a floor above the clock. Under
+   *        @p held as engine owner.
+   */
+  void land_parked(held_lock const& held, member_id who) pre(held.holds(*this)) pre(who < members())
+      pre(parked(held, who));
+
+  /**
+   * @brief Whether host input waits for member @p who: a queued command, or a watched descriptor
+   *        that is ready, polled without waiting. Takes the host mutex briefly, from any thread
+   *        that holds no host mutex.
+   */
+  [[nodiscard]] auto input_waiting(member_id who) -> bool pre(who < members());
 
   /**
    * @brief Fails the pending stamps of parked member @p who with operation_cancelled when a reset

@@ -2052,10 +2052,11 @@ private:
   auto open_pty(std::string name, std::unique_ptr<detail::pty_link> link) -> pty_handle;
 
   template <typename Body>
-  auto access(Body&& body) const -> std::invoke_result_t<Body, core::machine&>
+  auto access(Body&& body, detail::access_input input = {}) const
+      -> std::invoke_result_t<Body, core::machine&>
   {
     detail::logs_flushed const flushed{*slot_};
-    return detail::host_access(*host(), *slot_, std::forward<Body>(body));
+    return detail::host_access(*host(), *slot_, std::forward<Body>(body), input);
   }
 
   auto halt_or_park(bool refuse_goal) -> reflex::py::nb::object;

@@ -18,12 +18,14 @@
 #include <csignal>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <functional>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -666,6 +668,15 @@ private:
   core::held_lock const& held_;
 };
 
+/** @brief What host_access() does first for host input to a parked member of a system. */
+struct access_input
+{
+  /** @brief Move the member, executing nothing, to its core::host::pause_floor() first. */
+  bool lands{};
+  /** @brief A time the input is stamped at, refused below the member's pause floor. */
+  std::optional<vtime> stamp{};
+};
+
 /**
  * @brief Runs @p body on the only member of @p on synchronously: inline for the engine owner,
  *        directly under the host mutex while parked, taken with lock_releasing_gil(). A parked
@@ -675,7 +686,7 @@ private:
  *         would deadlock, see lock_releasing_gil().
  */
 template <typename Body>
-auto host_access(core::host& on, host_slot const& slot, Body&& body)
+auto host_access(core::host& on, host_slot const& slot, Body&& body, access_input input = {})
     -> std::invoke_result_t<Body, core::machine&>
 {
   if(on.owns_engine())
@@ -701,6 +712,20 @@ auto host_access(core::host& on, host_slot const& slot, Body&& body)
   auto&                   engine = on.member(held, core::member_id{});
   run_retired(slot);
   superseding const ending{on, held};
+  if(input.stamp)
+  {
+    if(auto const floor = on.pause_floor(held, core::member_id{}); floor and *input.stamp < *floor)
+    {
+      throw std::invalid_argument(
+          std::format(
+              "stamp at {} ps is before the member's paused window at {} ps", input.stamp->ps,
+              floor->ps));
+    }
+  }
+  if(input.lands)
+  {
+    on.land_parked(held, core::member_id{});
+  }
   return std::invoke(std::forward<Body>(body), engine);
 }
 
@@ -733,12 +758,13 @@ inline auto host_gone(host_ref const& ref) noexcept -> bool
  * @return Whether @p body ran, false once the machine was closed or its handle destroyed the
  *         host.
  */
-template <typename Body> auto host_access_if_alive(host_ref const& ref, Body&& body) -> bool
+template <typename Body>
+auto host_access_if_alive(host_ref const& ref, Body&& body, access_input input = {}) -> bool
 {
   if(auto const on = ref->host.lock())
   {
     logs_flushed const flushed{*ref};
-    host_access(*on, *ref, [&body](core::machine&) { std::invoke(body); });
+    host_access(*on, *ref, [&body](core::machine&) { std::invoke(body); }, input);
     return true;
   }
   if(host_gone(ref))
@@ -759,7 +785,8 @@ template <typename Body> auto host_access_if_alive(host_ref const& ref, Body&& b
  * @throws config_error once the machine's handle destroyed the host.
  */
 template <typename Body>
-auto host_access(host_ref const& ref, Body&& body) -> std::invoke_result_t<Body>
+auto host_access(host_ref const& ref, Body&& body, access_input input = {})
+    -> std::invoke_result_t<Body>
 {
   if(ref->closed.load(std::memory_order_acquire))
   {
@@ -768,7 +795,7 @@ auto host_access(host_ref const& ref, Body&& body) -> std::invoke_result_t<Body>
   using result = std::invoke_result_t<Body>;
   if constexpr(std::is_void_v<result>)
   {
-    if(not host_access_if_alive(ref, body))
+    if(not host_access_if_alive(ref, body, input))
     {
       throw config_error("machine", 0, "machine", "a machine that still exists");
     }
@@ -776,7 +803,7 @@ auto host_access(host_ref const& ref, Body&& body) -> std::invoke_result_t<Body>
   else
   {
     std::optional<result> out;
-    if(not host_access_if_alive(ref, [&] { out.emplace(std::invoke(body)); }))
+    if(not host_access_if_alive(ref, [&] { out.emplace(std::invoke(body)); }, input))
     {
       throw config_error("machine", 0, "machine", "a machine that still exists");
     }
