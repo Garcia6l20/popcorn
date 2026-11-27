@@ -230,6 +230,24 @@ struct member_slot
   bool                      pace_woken        = false;
   bool                      driver_woke_early = false;
   wall_pacer::time_point    pace_wake{};
+  std::optional<vtime>      pause_floor{};
+  timeline_mark             pause_mark{};
+
+  [[nodiscard]] auto parked_floor() const -> std::optional<vtime>
+  {
+    auto const now = mark_of(*engine);
+    if(now.generation != pause_mark.generation or now.resets != pause_mark.resets)
+    {
+      return std::nullopt;
+    }
+    return pause_floor;
+  }
+
+  void set_pause_floor(std::optional<vtime> floor)
+  {
+    pause_floor = floor;
+    pause_mark  = mark_of(*engine);
+  }
 
   void push_stamp(stamped made)
   {
@@ -1002,7 +1020,17 @@ struct host_core
 
   void land_input(member_slot& slot)
   {
-    auto const floor = floor_of(slot);
+    land_to(slot, floor_of(slot), next_stamp(slot));
+    apply_due(slot);
+  }
+
+  void land_parked(member_slot& slot)
+  {
+    land_to(slot, slot.parked_floor(), slot.next_stamp());
+  }
+
+  void land_to(member_slot& slot, std::optional<vtime> floor, std::optional<vtime> stamp)
+  {
     if(not floor or machine_internals::request_pending(*slot.engine))
     {
       return;
@@ -1020,7 +1048,7 @@ struct host_core
                            next->value - clock.to_icount(epoch).value, clock.instruction_hz())
                            .ps});
     }
-    if(auto const stamp = next_stamp(slot))
+    if(stamp)
     {
       until = std::min(until, *stamp);
     }
@@ -1044,7 +1072,6 @@ struct host_core
     {
       engine.interrupt();
     }
-    apply_due(slot);
   }
 
   void accept_incoming(member_slot& slot, std::vector<stamped> fresh)
@@ -2142,6 +2169,10 @@ auto host::post(
   else if(not slot.with_host)
   {
     owner_scope const owning{*this, held};
+    if(input)
+    {
+      core_->land_parked(slot);
+    }
     run_here();
   }
   else
@@ -2171,7 +2202,9 @@ void host::post_stamped(
   {
     detail::supersede_parked(slot);
   }
-  auto const now = slot.engine->virtual_clock().time();
+  auto const clock_now = slot.engine->virtual_clock().time();
+  auto const now =
+      inline_owner ? clock_now : std::max(clock_now, slot.parked_floor().value_or(vtime{}));
   if(at < now)
   {
     throw detail::past_stamp(at, now);
@@ -2262,6 +2295,11 @@ auto host::withdraw(held_lock const&, member_id who, host_future<vtime> const& p
   return true;
 }
 
+void host::set_pause_floor(held_lock const&, member_id who, std::optional<vtime> floor)
+{
+  core_->members[who]->set_pause_floor(floor);
+}
+
 auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_future<goal_result>
 {
   auto& slot = *core_->members[who];
@@ -2288,6 +2326,7 @@ auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_futu
   slot.halt_requested   = false;
   slot.cancel_requested = false;
   detail::supersede_parked(slot);
+  slot.set_pause_floor(std::nullopt);
   slot.with_host = true;
   slot.state     = host_state::running;
   ensure_thread();
@@ -2327,6 +2366,7 @@ void host::start(held_lock const& held, member_id who, std::optional<pacing> pac
   slot.halt_requested   = false;
   slot.cancel_requested = false;
   detail::supersede_parked(slot);
+  slot.set_pause_floor(std::nullopt);
   slot.with_host = true;
   slot.state     = host_state::running;
   ensure_thread();

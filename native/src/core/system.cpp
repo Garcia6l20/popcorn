@@ -543,7 +543,7 @@ public:
   [[nodiscard]] auto input_floor() const -> std::optional<vtime> override
   {
     auto const& one = sys_.slots[index_];
-    if(not one.running())
+    if(one.resolved or one.failed)
     {
       return std::nullopt;
     }
@@ -565,6 +565,10 @@ public:
           return std::nullopt;
         }
         break;
+    }
+    if(floor < one.map.base())
+    {
+      return std::nullopt;
     }
     return one.map.to_local(floor);
   }
@@ -1484,6 +1488,19 @@ void system::impl::deliver(entry const& head) noexcept
 
 void system::impl::finish_pause() noexcept
 {
+  if(not closed.load() and not host_closed.load())
+  {
+    auto const floor = sys_time{pending.ps - q.ps};
+    for(auto& one : slots)
+    {
+      auto const held_host = one.ref.on->lock();
+      one.ref.on->set_pause_floor(
+          held_host, 0,
+          one.resolved or one.failed or floor < one.map.base()
+              ? std::nullopt
+              : std::optional{one.map.to_local(floor)});
+    }
+  }
   std::scoped_lock const tail{finishing};
   merge_found();
   auto const completing = promise;
@@ -1745,6 +1762,7 @@ void system::finish(held_system const&)
     {
       target.hold_core(false);
     }
+    one.ref.on->set_pause_floor(held_host, 0, std::nullopt);
   }
   for(auto const& link : self.links)
   {
@@ -1976,9 +1994,13 @@ void system::load(held_system const&, std::span<std::byte const> in)
   {
     auto const held_host = one.ref.on->lock();
     one.rebase(time_map{saved.base});
-    one.held_to  = saved.held_to;
-    one.released = saved.released;
-    one.resets   = one.ref.on->member(held_host, 0).resets();
+    one.held_to      = saved.held_to;
+    one.released     = saved.released;
+    one.resets       = one.ref.on->member(held_host, 0).resets();
+    auto const floor = sys_time{state.pending.ps - self.q.ps};
+    one.ref.on->set_pause_floor(
+        held_host, 0,
+        floor < one.map.base() ? std::nullopt : std::optional{one.map.to_local(floor)});
   }
   for(auto& one : self.slots)
   {

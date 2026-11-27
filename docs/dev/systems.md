@@ -131,9 +131,12 @@ in the guide's "Latency and wall time".
 
 ## Halted members
 
-A member with no goal while another member runs one is halted. Its core is held and it advances
-to the system's decision after each barrier, so its clocks, peripherals and DMA follow system
-time. A halted member's time counts in its instruction count but not in a goal's budget.
+A member with no goal while another member runs one is halted. Its core is held. After a barrier
+it moves to the system's decision when it has an event or a stamp due before the pending barrier,
+and at every pause, so its clocks, peripherals and DMA follow system time where something happens
+on it. With nothing due it stands where it was last moved, and host input to it first moves it
+to the last completed barrier, see "Host input to a sleeping member". A halted member's time
+counts in its instruction count but not in a goal's budget.
 
 ## Members asleep at a member stop
 
@@ -166,9 +169,16 @@ that executes nothing, to the earlier of the runner's `member_driver::input_floo
 event and the next stamp, and the input then lands at the member's clock plus its own delay.
 
 - The floor is the last completed barrier while the member stands asleep in a window, `P` during
-  a park, the IDLE point during an IDLE move, the lag target during a catch-up. A floor at or
-  below the member's clock moves nothing: a member that executes stands at or past the last
-  completed barrier. A halted or parked member has no floor.
+  a park, the IDLE point during an IDLE move, the lag target during a catch-up, and the last
+  completed barrier for a halted member. A floor at or below the member's clock moves nothing: a
+  member that executes stands at or past the last completed barrier. A member whose goal resolved
+  or failed has none.
+- When a pause completes, the system gives each member host a pause floor,
+  `host::set_pause_floor`: the last completed barrier `pending - Q`, the start of the window the
+  resume runs first, none for a member whose goal resolved or failed. A load sets it again from
+  the loaded `pending`, a goal or free run start and a finish clear it, and a reset or a restore
+  of the member voids it. A command posted as input to a paused member moves the
+  member there first, executing nothing, before its body runs. A lone machine has no floor.
 - The pty pump calls `land_host_input` before it delivers bytes or session edges. The host calls
   it before a turn's unstamped commands when one of them is host input, `host::post` with
   `input`, so a read, a write or a body posted without a stamp runs at the floor. Installing or
@@ -184,10 +194,9 @@ event and the next stamp, and the input then lands at the member's clock plus it
 - Input that lands after a member's quiescent stop, from the boundary pump after the slice, is
   due inside the window: `ran()` then takes the stop as not quiescent, and the member runs the
   input in that window.
-- While the system runs, a stamp posted from another thread below the later of the member's
-  clock and its floor fails with `past_stamp`, as on a busy member. A stamp the engine owner
-  posts, from a native boundary hook or a posted body, and a stamp to a parked member are
-  checked against the clock only.
+- A stamp posted from another thread below the later of the member's clock and its floor fails
+  with `past_stamp`, running or paused, as on a busy member. A stamp the engine owner posts,
+  from a native boundary hook or a posted body, is checked against the clock only.
 - A raw `host_hooks::boundary` hook that schedules an event schedules it at the member's clock.
 
 ## Pacing on wall time

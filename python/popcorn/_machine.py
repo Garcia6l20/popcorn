@@ -1201,11 +1201,11 @@ class Machine:
         A sync read made from a callback of another machine waits for this machine as the class
         doc says, `read` itself never holds a machine while it waits.
 
-        On a member of a `System` whose goal is pending, a batch posted while the system
-        is paused runs at once at the member's position there, which depends on the system's
-        quantum, as do the values read. With `at`, whether the member already stands past `at`,
-        and the batch is refused, depends on the quantum too. For an exact position read a
-        member that is halted, after its goal's stop or with the goal withdrawn.
+        On a member of a paused `System`, the batch runs at once at the later of the member's
+        position and the start of the window the system runs first when it resumes, both of
+        which depend on the system's quantum, as do the values read: the member moves there
+        first, executing nothing. With `at`, a batch before that point is refused, which depends
+        on the quantum too. For an exact position read a member at its goal's stop.
 
         Raises:
             RuntimeError: Called from a handler or a model, of any machine.
@@ -1243,11 +1243,11 @@ class Machine:
         wrote meanwhile. A sync write made from a callback of another machine waits for this
         machine as the class doc says, `write` itself never holds a machine while it waits.
 
-        On a member of a `System` whose goal is pending, writes posted while the system is
-        paused land at the member's position there, which depends on the system's quantum, and
-        so does everything the member does after them. With `at`, whether the member already
-        stands past `at`, and the writes are refused, depends on the quantum too. Write a halted
-        member for an exact point: after its goal's stop, or with the goal withdrawn.
+        On a member of a paused `System`, the writes land at the later of the member's position
+        and the start of the window the system runs first when it resumes, both of which depend
+        on the system's quantum, and so does everything the member does after them: the member
+        moves there first, executing nothing. With `at`, writes before that point are refused,
+        which depends on the quantum too. Write a member at its goal's stop for an exact point.
 
         Args:
             pairs: `(reference, value)` pairs, written in order.

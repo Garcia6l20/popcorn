@@ -5182,3 +5182,149 @@ TEST_CASE("a body posted to a sleeping member beside a busy one runs at the last
   MESSAGE("barrier at post ", posted_at, " ps, body ran at ", ran_at->load(), " ps");
   CHECK(ran_at->load() >= posted_at);
 }
+
+TEST_CASE("a stamp below the last completed barrier fails on a halted member with nothing due")
+{
+  paced_rig p{20 * us_ps, true, false};
+  {
+    auto const held = p.r.sys->lock();
+    p.r.sys->withdraw(held, 1);
+  }
+  p.resume({}, false);
+  REQUIRE(settles([&] { return p.barrier.load() >= 2 * ms_ps; }));
+  auto const               written_at = p.barrier.load();
+  auto const               ran        = std::make_shared<std::atomic<bool>>(false);
+  core::host_future<vtime> stamp;
+  {
+    auto const held = p.r.members[1].on->lock();
+    stamp           = p.r.members[1].on->post(
+        held, 0, [ran](core::machine&) { ran->store(true); },
+        vtime{static_cast<std::uint64_t>(written_at / 2)});
+  }
+  CHECK_THROWS_AS(std::ignore = bounded_get(stamp), std::invalid_argument);
+  CHECK_FALSE(ran->load());
+  p.r.sys->request_pause();
+  REQUIRE(bounded_get(p.pending).reason == core::pause_reason::requested);
+}
+
+namespace
+{
+auto paused_sleeper(paced_rig& p) -> std::int64_t
+{
+  auto const past = p.barrier.load() + 2 * ms_ps;
+  p.resume({}, false);
+  REQUIRE(settles([&] { return p.barrier.load() >= past; }));
+  p.r.sys->request_pause();
+  REQUIRE(bounded_get(p.pending).reason == core::pause_reason::requested);
+  auto const held = p.r.sys->lock();
+  return p.r.sys->pending_barrier(held).ps;
+}
+
+auto clock_in(paced_rig& p, std::size_t member) -> std::int64_t
+{
+  auto const ran_at = std::make_shared<std::atomic<std::int64_t>>(-1);
+  auto const held   = p.r.members[member].on->lock();
+  auto       posted = p.r.members[member].on->post(held, 0, [ran_at](core::machine& m) {
+    ran_at->store(static_cast<std::int64_t>(m.virtual_clock().time().ps));
+  });
+  std::ignore       = bounded_get(posted);
+  return ran_at->load();
+}
+}
+
+TEST_CASE(
+    "a stamp below the paused window fails on a paused sleeper, one inside it runs at its time")
+{
+  paced_rig  p{20 * us_ps, true, false};
+  auto const barrier = paused_sleeper(p);
+  {
+    auto const held = p.r.members[1].on->lock();
+    CHECK_THROWS_AS(
+        std::ignore = p.r.members[1].on->post(
+            held, 0, [](core::machine&) {},
+            vtime{static_cast<std::uint64_t>(barrier - 3 * p.q / 2)}),
+        std::invalid_argument);
+  }
+  auto const               at     = vtime{static_cast<std::uint64_t>(barrier - p.q / 2)};
+  auto const               ran_at = std::make_shared<std::atomic<std::uint64_t>>(0);
+  core::host_future<vtime> stamp;
+  {
+    auto const held = p.r.members[1].on->lock();
+    stamp           = p.r.members[1].on->post(
+        held, 0, [ran_at](core::machine& m) { ran_at->store(m.virtual_clock().time().ps); }, at);
+  }
+  p.resume({}, false);
+  CHECK(bounded_get(stamp) == at);
+  CHECK(ran_at->load() == at.ps);
+  p.r.sys->request_pause();
+  CHECK(bounded_get(p.pending).reason == core::pause_reason::requested);
+}
+
+TEST_CASE("an unstamped command to a paused sleeper lands at the start of the paused window")
+{
+  paced_rig  p{20 * us_ps, true, false};
+  auto const barrier = paused_sleeper(p);
+  CHECK(clock_in(p, 1) == barrier - p.q);
+}
+
+TEST_CASE("a load sets the pause floor from the loaded pending barrier")
+{
+  paced_rig              p{20 * us_ps, true, false};
+  auto const             first = paused_sleeper(p);
+  std::vector<std::byte> state;
+  {
+    auto const held = p.r.sys->lock();
+    for(std::size_t index = 0; index < 2; ++index)
+    {
+      p.r.sys->withdraw(held, index);
+    }
+    p.r.sys->save(held, state);
+  }
+  for(std::size_t index = 0; index < 2; ++index)
+  {
+    p.goals.push_back(p.r.goal(index, {.until = popcorn::address{0x0800'0001}, .open = true}));
+  }
+  auto const second = paused_sleeper(p);
+  REQUIRE(second > first);
+  {
+    auto const held = p.r.sys->lock();
+    for(std::size_t index = 0; index < 2; ++index)
+    {
+      p.r.sys->withdraw(held, index);
+    }
+    p.r.sys->load(held, state);
+  }
+  CHECK(clock_in(p, 1) == first - p.q);
+}
+
+TEST_CASE("a reset of a paused sleeper drops its pause floor")
+{
+  paced_rig p{20 * us_ps, true, false};
+  std::ignore = paused_sleeper(p);
+  {
+    auto const held = p.r.sys->lock();
+    p.r.sys->reset(held, 1, popcorn::reset_kind::software);
+  }
+  auto const before = core::access(*p.r.members[1].on, 0, [](core::machine& m) {
+    return static_cast<std::int64_t>(m.virtual_clock().time().ps);
+  });
+  CHECK(clock_in(p, 1) == before);
+}
+
+TEST_CASE("a finished system leaves no pause floor on its members")
+{
+  paced_rig p{20 * us_ps, true, false};
+  std::ignore       = paused_sleeper(p);
+  auto const before = core::access(*p.r.members[1].on, 0, [](core::machine& m) {
+    return static_cast<std::int64_t>(m.virtual_clock().time().ps);
+  });
+  {
+    auto const held = p.r.sys->lock();
+    for(std::size_t index = 0; index < 2; ++index)
+    {
+      p.r.sys->withdraw(held, index);
+    }
+    p.r.sys->finish(held);
+  }
+  CHECK(clock_in(p, 1) == before);
+}

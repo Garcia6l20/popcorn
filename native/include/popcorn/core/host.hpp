@@ -881,10 +881,11 @@ public:
    *        boundary instead, at or after @p at.
    *
    * Without @p at: from a thread that owns the engine, and from any thread while parked, the body
-   * runs at once on the calling thread and the future is returned done. While running, the
-   * command is queued, the slice interrupted, and the body runs on the host thread at the next
-   * boundary, best effort. A queued command that is @p input first lands the member through
-   * land_host_input() when its goal's driver gives an input floor.
+   * runs at once on the calling thread and the future is returned done. A parked @p input body
+   * runs after the member moved, executing nothing, to the floor set_pause_floor() gives. While
+   * running, the command is queued, the slice interrupted, and the body runs on the host thread at
+   * the next boundary, best effort. A queued command that is @p input first lands the member
+   * through land_host_input() when its goal's driver gives an input floor.
    *
    * With @p at, a stamp: the body runs at the first block boundary at or after @p at, exactly at
    * @p at when the core is idle there. Stamps run in time order, equal stamps in posting order.
@@ -911,9 +912,9 @@ public:
    * @param input Whether the body is host input to the machine. False for bookkeeping that feeds
    *        the machine nothing, such as installing or removing a hook, which then moves no
    *        sleeping system member.
-   * @throws std::invalid_argument when @p at is before the machine's time, checked here unless
-   *         the member is running. While running the check happens at the next boundary and
-   *         fails the future instead.
+   * @throws std::invalid_argument when @p at is before the machine's time, or a parked member's
+   *         set_pause_floor() floor, checked here unless the member is running. While running
+   *         the check happens at the next boundary and fails the future instead.
    * @throws machine_running for a later stamp from a thread that owns the engine through a
    *         callback without holding @p held, outside the host thread.
    */
@@ -924,6 +925,16 @@ public:
       std::optional<vtime>                    at = {},
       bool input = true) -> host_future<vtime> pre(owns_engine() or held.holds(*this))
       pre(who < members());
+
+  /**
+   * @brief Sets the floor host input to parked member @p who reaches first: a command posted as
+   *        host::post() input moves the member there, executing nothing, before its body runs,
+   *        and a stamp from another thread below the later of the clock and the floor fails as
+   *        a past stamp. Kept until a goal or a free run starts, a reset or a restore of the
+   *        member, or the next call. A system sets it at each pause and load. Empty clears it.
+   */
+  void set_pause_floor(held_lock const& held, member_id who, std::optional<vtime> floor)
+      pre(held.holds(*this)) pre(who < members()) pre(parked(held, who));
 
   /**
    * @brief Fails the pending stamps of parked member @p who with operation_cancelled when a reset
