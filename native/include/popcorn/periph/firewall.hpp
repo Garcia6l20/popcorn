@@ -72,11 +72,11 @@ struct memory_extent
 /**
  * @brief Security and privilege filter in front of every peripheral window of a machine, as an
  *        SoC bus firewall such as the STM32 GTZC TZSC. At most one per machine, installed by a
- *        model through model_context::install_firewall while the machine builds its models. A
- *        firewall whose filters_peripherals() is true, the default, is called on the machine
- *        thread for every CPU, DMA and debugger access to a peripheral window, before the model
- *        and the register layer, so it must not take the GIL. It must not schedule events: the
- *        call skips the deadline update a model call makes.
+ *        model through model_context::install_firewall while the machine builds its models.
+ *        Every call runs on the machine thread, so the firewall must not take the GIL, and must
+ *        not schedule events: the call skips the deadline update a model call makes. A firewall
+ *        whose filters_peripherals() is true, the default, is called for every CPU, DMA and
+ *        debugger access to a peripheral window, before the model and the register layer.
  *
  *        A firewall whose filters_memory() is true also filters memory, RAM and flash: the
  *        engine asks memory_page() when it maps a page for some transaction attributes, then
