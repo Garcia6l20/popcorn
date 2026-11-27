@@ -69,7 +69,7 @@ def link(
 
 
 def resume(handle: _core.SystemHandle, until_ps: int | None) -> tuple[object, ...]:
-    return cast(tuple[object, ...], handle.resume(until_ps).result(10.0))
+    return cast(tuple[object, ...], handle.resume(until_ps, False).result(10.0))
 
 
 def taken(box: list[_core.HostFuture]) -> object:
@@ -232,7 +232,7 @@ def test_a_running_system_refuses_member_times_and_paused_injections(
     ping: Callable[[int, int | None], Linked],
 ) -> None:
     linked = ping(1_000_000, None)
-    pending = linked.handle.resume(ms(500).ps)
+    pending = linked.handle.resume(ms(500).ps, False)
     with pytest.raises(popcorn.MachineRunning, match="running"):
         linked.handle.time_of_ps(0)
     with pytest.raises(popcorn.MachineRunning, match="running"):
@@ -284,7 +284,7 @@ def test_a_failed_start_gives_the_attached_ends_back_and_close_gives_them_back_a
         c._ports.link("USART2"),  # pyright: ignore[reportPrivateUsage]
     )
     holder.start([0, 0])
-    running = holder.resume(None)
+    running = holder.resume(None, False)
     handle = _core.SystemHandle(1_000_000, 1_000_000)
     handle.add_member(a._handle, "a", False)  # pyright: ignore[reportPrivateUsage]
     handle.add_member(b._handle, "b", False)  # pyright: ignore[reportPrivateUsage]
@@ -437,7 +437,7 @@ def test_an_async_resume_completes_through_the_loop(
 
     async def body() -> tuple[object, ...]:
         return await awaited(
-            linked.handle.resume(ms(1).ps), lambda raw: cast(tuple[object, ...], raw)
+            linked.handle.resume(ms(1).ps, False), lambda raw: cast(tuple[object, ...], raw)
         )
 
     pause = asyncio.run(body())
@@ -517,7 +517,7 @@ def test_save_load_reset_and_finish_while_paused(ping: Callable[[int, int | None
     assert linked.b.time.ps == 0
     linked.handle.finish()
     with pytest.raises(RuntimeError, match="finished"):
-        linked.handle.resume(None)
+        linked.handle.resume(None, False)
 
 
 def test_closing_from_another_thread_while_calls_run(u575: popcorn.PartDescription) -> None:
@@ -620,7 +620,7 @@ def test_a_running_system_collected_in_a_member_s_callback_closes_off_that_threa
         return False
 
     goal = box[0].handle.post_goal(0, None, None, None, ms(50).ps, ask, None, False, None, None)
-    pending = box[0].handle.resume(ms(100).ps)
+    pending = box[0].handle.resume(ms(100).ps, False)
     pause = cast(tuple[object, ...], pending.result(10.0))
     assert collected and collected[0] > 0
     assert cast(_core.PauseReason, pause[0]) is _core.PauseReason.closed
@@ -693,7 +693,7 @@ def slow():
 
 goal = box[0].handle.post_goal(0, None, None, None, 50_000_000_000, ask, None, False, None, None)
 other = box[0].handle.post_goal(1, None, None, None, 50_000_000_000, slow, None, False, None, None)
-pending = box[0].handle.resume(100_000_000_000)
+pending = box[0].handle.resume(100_000_000_000, False)
 while not collected:
     time.sleep(0.001)
 del goal, other, pending
@@ -730,7 +730,7 @@ def stuck():
 
 goal = box[0].handle.post_goal(0, None, None, None, 50_000_000_000, ask, None, False, None, None)
 other = box[0].handle.post_goal(1, None, None, None, 50_000_000_000, stuck, None, False, None, None)
-pending = box[0].handle.resume(100_000_000_000)
+pending = box[0].handle.resume(100_000_000_000, False)
 while not collected:
     time.sleep(0.001)
 del goal, other, pending
@@ -775,7 +775,7 @@ print("leaving", time.monotonic(), flush=True)
 """
 
 LEFT_OPEN = """
-pending = handle.resume(10_000_000_000_000)
+pending = handle.resume(10_000_000_000_000, False)
 time.sleep(0.05)
 """
 

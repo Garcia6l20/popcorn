@@ -165,6 +165,7 @@ class System:
         "_opens",
         "_origin",
         "_pausing",
+        "_realtime",
         "_rebuilds",
         "_run_ends",
         "_system_run",
@@ -276,6 +277,7 @@ class System:
         self._flight: asyncio.Future[Pause] | None = None
         self._native: _core.HostFuture | None = None
         self._free = False
+        self._realtime = False
         self._halting = False
         self._halt_task: asyncio.Future[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -755,7 +757,7 @@ class System:
         finally:
             self._system_run = False
 
-    def start(self) -> None:
+    def start(self, *, realtime: bool = False) -> None:
         """Run every member's core until `halt()`, a free run of the system.
 
         Every member runs as inside its own `running()`, all started together at their
@@ -764,10 +766,11 @@ class System:
         others go on, and `halt()` raises it, and that stop becomes its `last_stop`. Every
         member's `last_stop` is None from the start on, until a member stop or one of its waits
         gives it one. `halt()` moves the TIME target to the latest member system time, the base
-        of the next `run(for_=)` or `wait_for(for_=)`. When every member sleeps with nothing due
-        the system sleeps until a command, a stamp, an injection, a cut or a pty byte wakes a
-        member. A `line="break"` cut ahead counts as due until its release and the receiver's
-        IDLE after it, `UartTap.cut`.
+        of the next `run(for_=)` or `wait_for(for_=)`. Unpaced, when every member sleeps with
+        nothing due the system sleeps until a command, a stamp, an injection, a cut or a pty
+        byte wakes a member. A `line="break"` cut ahead counts as due until its release and the
+        receiver's IDLE after it, `UartTap.cut`. Paced with `realtime`, system time follows the
+        wall clock also while nothing is due.
         Inside, a member's `wait_for`, stream reads and `elapse` wait on the free run as inside
         its own `running()`, and return the stop that ended its run once it ended. A member's
         own `running()`, `system.run` and `system.start` raise MachineBusy.
@@ -776,6 +779,20 @@ class System:
         caller's next await starts exactly at the free run's start, a later one at a point
         that depends on wall timing. Call it from a coroutine: the system follows its pauses on
         the running event loop.
+
+        Args:
+            realtime: Pace the free run on wall time, the host's monotonic clock. The members
+                run whole windows while the wall clock is past each window's end and sleep once
+                per 10 ms slice. System time runs ahead of wall time by at most the block or idle
+                step that crosses a window's end, under 512 instruction times of the
+                slowest-clocked member, and lags it by up to one slice plus one quantum plus the
+                host time of one window. Slower than wall time, held back by the slowest member
+                to emulate, the system runs flat out, and time lost beyond one slice is not made
+                up. A pty byte, a command or a wait wakes the members, and input is taken at the
+                next window the wall clock allows. With every member asleep, system time still
+                follows the wall clock, and host input to a sleeping or halted member, such as
+                a pty byte or a command without `at=`, lands at the last completed barrier.
+                Stamped input gives the same virtual results as unpaced.
 
         Raises:
             MachineBusy: The system runs, runs freely, or a member has a goal pending.
@@ -808,6 +825,7 @@ class System:
             raise
         self._set_last_stops({})
         self._free = True
+        self._realtime = realtime
         self._loop = loop
         self._ends = []
         self._free_error = None
@@ -821,7 +839,9 @@ class System:
         wall timing and the quantum, as a lone machine's `halt()` lands at a wall-dependent
         boundary, and so do the member stops it reports: a stop at or before that pause is
         raised, a later one never happens. A wait of a member still pending raises
-        EmulationError. A no-op when no free run is active.
+        EmulationError. A no-op when no free run is active. Paced with `realtime`, the members
+        reach that barrier once the wall clock allows it, within one quantum of wall time plus
+        the host time of one window.
 
         From a thread other than the one running the event loop that started the free run, the
         halt runs on that loop, `call_soon_threadsafe`, and this waits for it with the GIL
@@ -892,24 +912,39 @@ class System:
         return True
 
     @contextlib.asynccontextmanager
-    async def running(self) -> AsyncGenerator[None]:
+    async def running(self, *, realtime: bool = False) -> AsyncGenerator[None]:
         """Run the system freely while the body awaits other things: `start()` on entry,
         `halt()` on exit, without blocking the event loop.
 
-        The system sleeps as in `start()`: a `line="break"` cut ahead, `UartTap.cut`, keeps it
-        awake until its release and the receiver's IDLE after it.
+        Unpaced, the system sleeps as in `start()`: a `line="break"` cut ahead, `UartTap.cut`,
+        keeps it awake until its release and the receiver's IDLE after it. Paced with
+        `realtime`, system time follows the wall clock also while nothing is due.
 
         Leaving the body halts as `halt()` does, moving the TIME target to the latest member
         system time. It raises what `halt()` raises. When the body itself raises, a
         cancellation included, the body's exception wins, with a note naming what leaving the
         free run raised.
 
+        Args:
+            realtime: Pace the free run on wall time, the host's monotonic clock. The members
+                run whole windows while the wall clock is past each window's end and sleep once
+                per 10 ms slice. System time runs ahead of wall time by at most the block or idle
+                step that crosses a window's end, under 512 instruction times of the
+                slowest-clocked member, and lags it by up to one slice plus one quantum plus the
+                host time of one window. Slower than wall time, held back by the slowest member
+                to emulate, the system runs flat out, and time lost beyond one slice is not made
+                up. A pty byte, a command or a wait wakes the members, and input is taken at the
+                next window the wall clock allows. With every member asleep, system time still
+                follows the wall clock, and host input to a sleeping or halted member, such as
+                a pty byte or a command without `at=`, lands at the last completed barrier.
+                Stamped input gives the same virtual results as unpaced.
+
         Raises:
             MachineBusy: As `start()`.
             EmulationError: A member's run ended on a stop, as `halt()`.
             BaseException: The error that stopped the system during the free run.
         """
-        self.start()
+        self.start(realtime=realtime)
         try:
             yield
         except BaseException as error:
@@ -947,6 +982,7 @@ class System:
         """Withdraw the free run's open goals, release the members its waiters left parked and
         move the target to the latest member system time."""
         self._free = False
+        self._realtime = False
         opens, self._opens = self._opens, {}
         self._run_ends.clear()
         self._rebuilds.clear()
@@ -988,7 +1024,9 @@ class System:
         stop, as `Machine.reset` resets a lone machine: memory is kept. Its frame in flight is
         lost, frames reaching it within a link's latency after the reset are dropped, and its
         base moves to the reset's system time, so its system time runs on unchanged while its
-        local time restarts at 0. It is no longer held at a stop: a member stop or its goal's
+        local time restarts at 0. A member that sleeps below the window the system runs first
+        when it resumes moves there first, executing nothing, and is reset there. It is no
+        longer held at a stop: a member stop or its goal's
         stop that left it there, or a stop of it the last run found and did not deliver yet,
         is dropped, and it runs its core on the next `run`, as a lone machine runs on after
         its reset. Without a goal it stays halted while other members' goals run.
@@ -1205,7 +1243,7 @@ class System:
             await asyncio.shield(flight)
 
     def _launch(self, until_ps: int | None) -> asyncio.Future[Pause]:
-        future = self._handle.resume(until_ps)
+        future = self._handle.resume(until_ps, until_ps is None and self._free and self._realtime)
         self._native = future
         flight = asyncio.ensure_future(self._flown(future, until_ps))
         if not flight.done():

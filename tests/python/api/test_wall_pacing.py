@@ -1,5 +1,5 @@
-"""`Machine.start(realtime=True)` and `Machine.running(realtime=True)`: a free run paced on wall
-time, emulated time never ahead of the host's monotonic clock.
+"""`Machine.start(realtime=True)`, `Machine.running(realtime=True)`, `System.start(realtime=True)`
+and `System.running(realtime=True)`: a free run paced on wall time, the host's monotonic clock.
 
 No case bounds wall time from above: load makes emulated time slower, never faster. The cases
 compare virtual results, read the private `paced()` accessor, or bound emulated time by the wall
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, cast
 
 import popcorn
 import pytest
@@ -18,7 +18,7 @@ from popcorn import MachineBusy, StopReason, System, UartLink
 from popcorn.units import VirtualTime, ms, us
 
 from .conftest import BOARD_ELF, Machines
-from .linked import member
+from .linked import Build, Ticker, at, in_flight, logged, member, past_done, ticker, to
 from .test_pty import client
 
 SLICE = ms(10)
@@ -30,6 +30,10 @@ UNWRITTEN = 0x5A5A_A5A5
 
 def paced(m: popcorn.Machine) -> bool:
     return m._handle.paced()  # pyright: ignore[reportPrivateUsage]
+
+
+def system_paced(system: System) -> bool:
+    return system._handle.paced()  # pyright: ignore[reportPrivateUsage]
 
 
 def session_open(m: popcorn.Machine) -> bool:
@@ -227,8 +231,10 @@ def test_a_member_refuses_realtime_and_its_system_runs_on(u575: popcorn.PartDesc
             a.start(realtime=True)
         with pytest.raises(MachineBusy, match=r"use the member's running\(\)"):
             a.start()
-        async with system.running():
+        async with system.running(realtime=True):
             await a.elapse(us(10))
+            await in_flight(system)
+            assert system_paced(system)
         async with a.running():
             await a.elapse(us(10))
             assert not paced(a)
@@ -248,3 +254,188 @@ def test_realtime_is_keyword_only(machines: Machines) -> None:
     with pytest.raises(TypeError):
         start(True)
     assert not session_open(m)
+
+
+def quiet(pair: Build) -> System:
+    """Two linked members asleep in `idle` with nothing due."""
+    return pair(a_entry="idle", b_entry="idle")
+
+
+async def flying(system: System) -> bool:
+    """`system_paced` read from a task once the system's resume flies."""
+    await in_flight(system)
+    return system_paced(system)
+
+
+def test_a_system_free_run_is_paced_only_when_asked(pair: Build) -> None:
+    system = quiet(pair)
+    b = system.members["b"]
+
+    async def body() -> list[bool]:
+        seen: list[bool] = []
+        async with system.running():
+            await b.elapse(us(100))
+            seen.append(await flying(system))
+        async with system.running(realtime=False):
+            await b.elapse(us(100))
+            seen.append(await flying(system))
+        return seen
+
+    assert not system_paced(system)
+    assert asyncio.run(body()) == [False, False]
+
+
+def test_a_paced_system_free_run_reads_paced_until_it_pauses(pair: Build) -> None:
+    system = quiet(pair)
+    b = system.members["b"]
+
+    async def left_normally() -> bool:
+        async with system.running(realtime=True):
+            await b.elapse(us(100))
+            return await flying(system)
+
+    async def left_raising() -> bool:
+        inside = False
+        with pytest.raises(KeyError):
+            async with system.running(realtime=True):
+                await b.elapse(us(100))
+                inside = await flying(system)
+                raise KeyError("body")
+        return inside
+
+    async def halted() -> bool:
+        system.start(realtime=True)
+        await b.elapse(us(100))
+        inside = await flying(system)
+        system.halt()
+        return inside
+
+    async def timed_run() -> tuple[bool, bool]:
+        run = asyncio.ensure_future(system.run(for_=ms(10)))
+        inside = await flying(system)
+        await run
+        return inside, system_paced(system)
+
+    async def unpaced_after() -> bool:
+        async with system.running():
+            await b.elapse(us(100))
+            return await flying(system)
+
+    assert asyncio.run(left_normally()) is True
+    assert not system_paced(system)
+    assert asyncio.run(left_raising()) is True
+    assert not system_paced(system)
+    assert asyncio.run(halted()) is True
+    assert not system_paced(system)
+    assert asyncio.run(timed_run()) == (False, False)
+    assert asyncio.run(left_normally()) is True
+    assert asyncio.run(unpaced_after()) is False
+
+
+def test_a_refused_paced_start_leaves_the_next_run_unpaced(pair: Build) -> None:
+    system = pair(a_entry="link_ping", b_entry="link_echo")
+    a = system.members["a"]
+
+    async def body() -> tuple[bool, bool]:
+        goal = asyncio.create_task(a.run(until="idle", budget=10**12))
+        await asyncio.sleep(0)
+        with pytest.raises(MachineBusy):
+            async with system.running(realtime=True):
+                pass
+        refused = system_paced(system)
+        goal.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await goal
+        run = asyncio.ensure_future(system.run(for_=ms(1)))
+        inside = await flying(system)
+        await run
+        return refused, inside
+
+    assert asyncio.run(body()) == (False, False)
+
+
+def test_a_run_after_a_paced_free_run_s_error_and_a_restore_is_unpaced(
+    u575: popcorn.PartDescription,
+) -> None:
+    a = member(u575, "idle", "a", models={"TIM6": Ticker})
+    b = member(u575, "idle", "b")
+    links = [UartLink("a.USART1", "b.USART1", latency=us(20), baud=460_800)]
+
+    async def failing() -> None:
+        with pytest.raises(popcorn.EmulationError) as raised:
+            async with system.running(realtime=True):
+                await b.elapse(ms(5))
+        assert any("TIM6 tick" in note for note in raised.value.__notes__)
+
+    async def timed_run() -> bool:
+        run = asyncio.ensure_future(system.run(for_=ms(10)))
+        inside = await flying(system)
+        await run
+        return inside
+
+    with System({"a": a, "b": b}, links) as system:
+        asyncio.run(system.run(for_=us(100)))
+        taken = system.snapshot()
+        ticker(a).raise_at = ticker(a).ticks + 5
+        asyncio.run(failing())
+        assert not system_paced(system)
+        system.restore(taken)
+        assert asyncio.run(timed_run()) is False
+        assert not system_paced(system)
+
+
+def test_a_member_elapse_in_a_paced_system_takes_its_duration_less_a_slice_and_a_quantum(
+    pair: Build,
+) -> None:
+    system = quiet(pair)
+    b = system.members["b"]
+
+    async def body() -> float:
+        async with system.running(realtime=True):
+            started = time.monotonic()
+            await b.elapse(ms(200))
+            return time.monotonic() - started
+
+    assert asyncio.run(body()) >= 0.175
+
+
+def stamped_run(pair: Build, realtime: bool) -> tuple[object, ...]:
+    """b's stop on a native Condition, its log and the tap of frames injected at 4, 20 and 35 ms
+    of system time, over a free run to past 50 ms."""
+    system = pair()
+    asyncio.run(to(system, at(3000)))
+    past_done(system)
+    b = system.members["b"]
+    tap = system.tap("b.USART1")
+    tap.frames()
+    for data, micros in ((b"xyz", 4000), (b"pq", 20000), (b"k", 35000)):
+        tap.inject(data, at=at(micros), towards="b.USART1")
+    received = b.ref.var("log_len").ge(len(logged(b)) + 8)
+
+    async def body() -> popcorn.Stop:
+        async with system.running(realtime=realtime):
+            stop = await b.wait_for(received)
+            await b.elapse(ms(50))
+        return stop
+
+    stop = asyncio.run(body())
+    return stop.reason, stop.time, tuple(logged(b)), tuple(tap.frames())
+
+
+def test_paced_and_unpaced_system_free_runs_give_the_same_stamped_results(pair: Build) -> None:
+    unpaced = stamped_run(pair, realtime=False)
+    assert unpaced[0] is StopReason.USER
+    frames = unpaced[3]
+    assert isinstance(frames, tuple) and len(cast(tuple[object, ...], frames)) == 6
+    assert stamped_run(pair, realtime=True) == unpaced
+
+
+def test_system_realtime_is_keyword_only(pair: Build) -> None:
+    system = quiet(pair)
+    running: Any = system.running
+    start: Any = system.start
+    with pytest.raises(TypeError):
+        running(True)
+    with pytest.raises(TypeError):
+        start(True)
+    assert not system._free  # pyright: ignore[reportPrivateUsage]

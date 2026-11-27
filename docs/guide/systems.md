@@ -191,6 +191,38 @@ Leaving the free run, with `halt()` or the exit of `running()`, moves the TIME t
 latest member system time at the halt point. A later `run(for_=)` or `wait_for(for_=)` counts
 from there, and `run(until=)` before it raises ValueError.
 
+A member whose core sleeps, or a halted member with nothing due, keeps its clock where it
+stopped while the other members run on. Host input to it first moves it, executing nothing, to
+the last completed barrier, so the input lands there plus its own delay: a pty byte, a `read`,
+`write` or `sample` without `at=`, a pin or analog level, queued entropy, an ECC error, an RNG
+clock fault or a UART queue send. A halted member takes such input within one window. A member
+whose goal resolved or failed takes it at its own clock. Installing or removing a callback moves
+no member. On a paused system, also after a `load`, that barrier is the start of the window the
+system runs first when it resumes, and a `reset` of a paused member is dated there too. A stamp
+posted from another thread below it raises ValueError, running or paused. A callback of the
+member itself stamps against the member's clock only. After `close()` the members run alone, at
+their own time.
+
+`realtime=True` paces the free run on wall time, for a host tool on a member's pty, as a lone
+machine's [run on wall time](running.md#run-on-wall-time):
+
+```python
+--8<-- "guide/test_systems.py:realtime"
+```
+
+- The system's position is its last completed barrier. A member runs each window once the
+  wall clock is past the window's end, and sleeps once per 10 ms slice.
+- System time runs ahead of wall time by at most the block or idle step that crosses a
+  window's end, and lags it by up to one slice plus one quantum plus the host time of one
+  window. With a latency above 10 ms the quantum dominates the lag.
+- A pty byte, a command or a wait wakes the members, and input is taken at the next window the
+  wall clock allows. A `halt()` takes up to one quantum of wall time.
+- With every member asleep, system time keeps following the wall clock, and input to a
+  sleeping member lands at the last completed barrier as above, which follows the wall clock.
+- Only the free run is paced. `system.run`, `system.wait_for` and a member's goal run flat out.
+  A member's own `running(realtime=True)` raises ValueError.
+- Stamped input gives the same virtual results as an unpaced run.
+
 Each member runs on its own native host thread, and the Python callbacks of different members
 run at the same wall time. Keep callback state per member and couple members through links.
 Shared Python state sees an order that depends on thread timing.

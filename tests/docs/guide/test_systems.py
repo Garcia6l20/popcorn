@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
@@ -133,6 +134,16 @@ async def test_a_member_waits_while_the_system_runs(system: System) -> None:
         await controller.elapse(ms(1))
     assert system.members["responder1"].var("node_id").value == 1
     # --8<-- [end:running]
+
+
+async def test_a_system_runs_on_wall_time(system: System) -> None:
+    # --8<-- [start:realtime]
+    controller = system.members["controller"]
+    async with system.running(realtime=True):
+        started = time.monotonic()
+        await controller.elapse(ms(100))
+        assert time.monotonic() - started >= 0.08
+    # --8<-- [end:realtime]
 
 
 @pytest.mark.parametrize(("line", "errors"), [("idle", 0), ("break", 1)])

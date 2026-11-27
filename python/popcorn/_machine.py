@@ -2663,7 +2663,9 @@ class Machine:
         only the event or a stop does. Parked, it raises ConfigError.
         Inside a free run paced with `realtime`, a wait that ends on `for_` takes at least `for_`
         of wall time, and one that ends on `deadline` at least the virtual time left to it at the
-        call, each minus one 10 ms slice and the block that ends it.
+        call, each minus one 10 ms slice and the block that ends it. A member's wait inside its
+        system's paced free run, `System.running(realtime=True)`, takes as long minus one
+        quantum more.
 
         Raises:
             TypeError: Both `for_` and `deadline` given, or `deadline` is no `VirtualTime`.
@@ -2689,7 +2691,8 @@ class Machine:
         calling `halt()` raises it again, as after `wait_for`, also when the body caught the
         error `elapse` raised.
         Inside a free run paced with `realtime`, it takes at least `duration` of wall time, minus
-        one 10 ms slice and the block that ends it.
+        one 10 ms slice and the block that ends it. A member's `elapse` inside its system's paced
+        free run, `System.running(realtime=True)`, takes as long minus one quantum more.
 
         Returns:
             The virtual time of the TIME stop that ended the wait.

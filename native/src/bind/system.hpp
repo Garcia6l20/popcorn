@@ -448,11 +448,18 @@ public:
   /**
    * @brief core::system::resume().
    * @param until_ps System time every member runs its core to, None to halt them.
+   * @param paced Pace the resume on the host's monotonic clock with the default core::pacing.
    * @return Resolves to a tuple (PauseReason, member or None, at_ps, StopInfo, error or None,
    *         windows, slices). Cancelling it requests a pause.
    */
-  [[= py::doc{"Resume until the next pause, return a HostFuture of the pause tuple."}]] auto
-      resume(std::optional<std::int64_t> until_ps) -> host_future_handle;
+  [[= py::doc{"Resume until the next pause, return a HostFuture of the pause tuple. paced paces "
+              "it on the host's monotonic clock."}]] auto
+      resume(std::optional<std::int64_t> until_ps, bool paced) -> host_future_handle;
+
+  /** @brief core::system::paced(): whether the resume in flight is paced, false while paused.
+   * For tests. */
+  [[= py::doc{"Whether the resume in flight is paced, for tests."}]] [[nodiscard]] auto paced()
+      -> bool;
 
   /**
    * @brief core::system::post_goal().

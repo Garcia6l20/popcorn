@@ -100,6 +100,8 @@ timeouts. The rules:
 - Stamped input gives the same virtual results as an unpaced run.
 - A firmware reset under `on_reset_request="reset"` ends the running slice, and the pacing goes
   on across it.
+- A member of a linked system refuses `realtime`: pace its system with
+  `system.running(realtime=True)`, see [Systems](systems.md#parked-and-running).
 
 ## Read a stop
 

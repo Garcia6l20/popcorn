@@ -976,7 +976,7 @@ auto system_handle::native() const noexcept -> core::system*
   return system_.get();
 }
 
-auto system_handle::resume(std::optional<std::int64_t> until_ps) -> host_future_handle
+auto system_handle::resume(std::optional<std::int64_t> until_ps, bool paced) -> host_future_handle
 {
   system_ref const ref{system()};
   auto&            sys    = *ref;
@@ -986,10 +986,17 @@ auto system_handle::resume(std::optional<std::int64_t> until_ps) -> host_future_
     {
       until = core::sys_time{*until_ps};
     }
-    return sys.resume(held, until);
+    return sys.resume(held, until, paced ? std::optional{core::pacing{}} : std::nullopt);
   });
   return host_future_handle{std::make_shared<detail::future_request<core::pause>>(
       std::move(future), pause_tuple, request_pause_of(system_))};
+}
+
+auto system_handle::paced() -> bool
+{
+  system_ref const ref{system()};
+  auto&            sys = *ref;
+  return locked(sys, [&](core::held_system const& held) { return sys.paced(held); });
 }
 
 auto system_handle::post_goal(
