@@ -4755,10 +4755,14 @@ auto wall_at(std::chrono::nanoseconds since) -> wall_time
 struct fake_wall
 {
   std::atomic<std::int64_t> ns{wall_at({}).time_since_epoch().count()};
+  std::atomic<int>          reads{0};
 
   auto hook() -> std::move_only_function<wall_time()>
   {
-    return [this] { return wall_time{std::chrono::nanoseconds{ns.load()}}; };
+    return [this] {
+      reads.fetch_add(1);
+      return wall_time{std::chrono::nanoseconds{ns.load()}};
+    };
   }
 
   void advance(std::chrono::nanoseconds by)
@@ -5539,13 +5543,14 @@ public:
   auto plan(core::machine&, earliest_stamp) -> std::optional<core::slice_request> override
   {
     planned_early.store(std::exchange(early_, false));
-    deadline_ = wall_time{std::chrono::nanoseconds{wall_.ns.load()}} + pace_s;
+    deadline_ = wall_time{std::chrono::nanoseconds{wall_.ns.load()}} + span;
     if(block_next.exchange(false))
     {
       entered.store(true);
       entered.notify_all();
       gate.wait(false);
     }
+    reads_at_plan.store(wall_.reads.load());
     plans.fetch_add(1);
     plans.notify_all();
     return std::nullopt;
@@ -5599,6 +5604,9 @@ public:
   std::atomic<bool> block_next{false};
   std::atomic<bool> entered{false};
   std::atomic<bool> gate{false};
+  std::atomic<int>  reads_at_plan{0};
+
+  std::chrono::nanoseconds span = pace_s;
 
 private:
   fake_wall& wall_;
@@ -5660,14 +5668,18 @@ struct sleeper_rig
 TEST_CASE("a driver sleeping to a deadline waits on the wall clock and plans again past it")
 {
   sleeper_rig rig{true};
+  rig.driver->span = 1000 * pace_s;
   rig.begin();
   REQUIRE(rig.sleeps_in(core::host_state::pace_wait));
-  rig.wall.advance(pace_s + pace_s / 10);
+  auto const planned = rig.driver->reads_at_plan.load();
+  REQUIRE(settles([&] { return rig.wall.reads.load() > planned; }));
+  rig.wall.advance(rig.driver->span + rig.driver->span / 10);
   rig.h.on->wake(0);
   REQUIRE(rig.driver->settled_plans(2));
   CHECK_FALSE(rig.driver->planned_early.load());
   CHECK(rig.driver->earlies.load() == 0);
   CHECK(rig.sleeps_in(core::host_state::pace_wait));
+  CHECK(rig.driver->plans.load() == 2);
   rig.end();
 }
 
