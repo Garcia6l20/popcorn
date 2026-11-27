@@ -165,14 +165,20 @@ default.
 - The system's position is its last completed barrier, the same for every member. A member's
   own clock does not measure the system's progress: unpaced, or with a goal that is not open, it
   stands while its core sleeps quiescent.
-- While every goal left is open, a paced resume never takes the idle pause and never sleeps.
-  Each member asks its plain windows without `stop_quiescent`, so a core asleep with nothing
-  due jumps to the barrier instead of stopping where it stands. Its clock follows the barrier,
-  and a pty byte or other host input reaching it lands at the system time the wall clock
-  allows. A quiet system keeps opening windows under the gate: for two members at `Q` = 20 us,
-  about 0.2 s of CPU per wall second, measured on a 16-core host with one pty bridge attached.
-  With a goal that is not open, members with nothing due pause as `pause_reason::idle`, paced
-  or not.
+- While every goal left is open, a paced resume never takes the idle pause and never sleeps:
+  the barrier completion skips the idle entry, and the members keep opening windows under the
+  gate. At the start of a window, a member that trails the last completed barrier by one
+  pacing slice or more first moves to it, then asks the window as an unpaced member does,
+  `stop_quiescent` included. A sleeping member's clock then trails the pending barrier by less
+  than `S + Q`, timed goals included, so a pty byte or other host input reaching it lands
+  within `S + Q` of the barrier the wall clock allows. The last completed barrier holds no
+  stop, so at a member stop a sleeping member still parks to the stop's point, and a post the
+  drain at a barrier hands it, due less than one sender instruction period before that
+  barrier, is still ahead of its clock. A stamp on the way is an event of the member's
+  scheduler and runs at its time. Pacing then changes no emulated result. The move costs a
+  sleeping member one more slice per `S`: for two members at `Q` = 20 us, about 0.22 s of
+  CPU per wall second with one pty bridge attached, measured on a 16-core host. With a goal
+  that is not open, members with nothing due pause as `pause_reason::idle`, paced or not.
 - A paced resume anchors the wall clock at the pending barrier. The next paced resume keeps the
   anchor, so wall time spent paused counts as lag, of which the first barrier completion keeps
   one slice. An unpaced resume or a `load` drops it.

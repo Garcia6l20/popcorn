@@ -255,9 +255,11 @@ public:
    *        clock allows B. Until then it sleeps until the wall clock allows B plus one
    *        pacing::slice, or until a command, a stamp, a watched descriptor, wake() or another
    *        member that runs the window wakes it. While every goal left is open, the system
-   *        neither pauses as pause_reason::idle nor sleeps: a member whose core sleeps moves to
-   *        each barrier, so its clock and the input reaching it follow the wall clock as the
-   *        barrier does. A pause request is taken at the barrier of the next window the wall
+   *        neither pauses as pause_reason::idle nor sleeps: at the start of a window a member
+   *        that trails the last completed barrier by one pacing::slice or more moves to it, so
+   *        its clock and the input reaching it follow the wall clock within one pacing::slice
+   *        plus Q of the barrier, and a sleeping member stands where an unpaced run leaves it at
+   *        a member stop. A pause request is taken at the barrier of the next window the wall
    *        clock allows. Each barrier completion drops the lag beyond one pacing::slice. A
    *        member ends a window ahead of the wall clock by at most the block or idle step it
    *        takes across the barrier, and system time lags the wall clock by at most one

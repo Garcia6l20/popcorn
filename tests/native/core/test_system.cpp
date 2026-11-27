@@ -4025,6 +4025,7 @@ using wall_time = std::chrono::steady_clock::time_point;
 constexpr std::int64_t   pace_ps    = 10 * ms_ps;
 constexpr std::uint32_t  tick_kind  = 11;
 constexpr std::uint32_t  input_kind = 12;
+constexpr std::uint32_t  post_kind  = 13;
 constexpr std::uint64_t  tick_each  = 4'000;
 constexpr core::sys_time paced_end{50 * ms_ps};
 
@@ -4198,6 +4199,21 @@ struct paced_rig
       read = true;
     }
     return read;
+  }
+
+  void regoal(std::size_t index, core::member_goal wanted)
+  {
+    {
+      auto const held = r.sys->lock();
+      r.sys->withdraw(held, index);
+    }
+    goals.push_back(r.goal(index, std::move(wanted)));
+  }
+
+  [[nodiscard]] auto time_of(std::size_t index) const -> std::int64_t
+  {
+    auto const held = r.sys->lock();
+    return r.sys->time_of(held, index).ps;
   }
 
   void resume(std::optional<core::sys_time> until = {}, bool paced = true)
@@ -4705,4 +4721,185 @@ TEST_CASE("members with nothing due and goals that are not open pause as IDLE, p
     CHECK(bounded_get(b).stopped.reason == stop_reason::idle);
     CHECK(p.sleeps.load() == 0);
   }
+}
+
+TEST_CASE("a member asleep in a paced window stands at a member stop's point, as unpaced")
+{
+  for(auto const q : {20 * us_ps, ms_ps})
+  {
+    std::optional<std::int64_t> reference;
+    for(auto const paced : {false, true})
+    {
+      CAPTURE(q);
+      CAPTURE(paced);
+      paced_rig p{q, true, false};
+      p.regoal(0, {.exact = icount{40'040}, .open = true});
+      p.resume({}, paced);
+      for(int steps = 0; paced and steps < 10 and not p.pending.done(); ++steps)
+      {
+        p.step(pace_ps);
+      }
+      auto const stopped = bounded_get(p.pending);
+      REQUIRE(stopped.reason == core::pause_reason::delivered);
+      CHECK(stopped.member == 0);
+      CHECK(stopped.at.ps == std::int64_t{40'040} * 250 * 1'000);
+      CHECK(p.time_of(1) == stopped.at.ps);
+      if(reference)
+      {
+        CHECK(p.time_of(1) == *reference);
+      }
+      reference = p.time_of(1);
+    }
+  }
+}
+
+TEST_CASE("a post due just before a barrier reaches a member asleep in a paced window at its due")
+{
+  for(auto const [quiet, q] :
+      std::views::cartesian_product(std::array{false, true}, std::array{20 * us_ps, 500 * us_ps}))
+  {
+    auto const at_barrier = quiet ? pace_ps + q : 2'500 * us_ps;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> reference;
+    for(auto const paced : {false, true})
+    {
+      CAPTURE(quiet);
+      CAPTURE(q);
+      CAPTURE(paced);
+      paced_rig         p{q, quiet, not quiet};
+      std::atomic<bool> posted{false};
+      auto const        due = icount{
+          p.modules[1]
+              ->attached_clock()
+              .to_icount(vtime{static_cast<std::uint64_t>(at_barrier)})
+              .value
+          - 1};
+      p.r.links[0]->on_drain = [&p, &posted, due, at_barrier](std::int64_t at) {
+        p.barrier.store(std::max(p.barrier.load(), at));
+        if(at == at_barrier and not posted.exchange(true))
+        {
+          std::ignore = p.modules[1]->attached_events().schedule(due, post_kind, 0);
+        }
+      };
+      p.resume({}, paced);
+      if(paced)
+      {
+        p.reaches(p.q);
+        p.step(pace_ps);
+        REQUIRE(p.halt().reason == core::pause_reason::requested);
+      }
+      else
+      {
+        REQUIRE(settles([&] { return p.barrier.load() >= at_barrier + ms_ps; }));
+        p.r.sys->request_pause();
+        REQUIRE(bounded_get(p.pending).reason == core::pause_reason::requested);
+      }
+      REQUIRE(posted.load());
+      auto const& module = *p.modules[1];
+      auto const  taken  = std::ranges::find(
+          module.event_log, post_kind, &popcorn::testing::test_arch::logged_event::kind);
+      REQUIRE(taken != module.event_log.end());
+      auto const seen = std::pair{
+          taken->at.value,
+          module.event_times[static_cast<std::size_t>(taken - module.event_log.begin())].ps};
+      CHECK(seen.first == due.value);
+      if(reference)
+      {
+        CHECK(seen == *reference);
+      }
+      reference = seen;
+    }
+  }
+}
+
+TEST_CASE(
+    "input to a paced member asleep in a timed open goal is taken at its wall-equivalent time")
+{
+  paced_rig p{20 * us_ps, false, false};
+  p.regoal(
+      0, {.until      = popcorn::address{0x0800'0001},
+          .until_time = core::sys_time{p.q + 5 * pace_ps},
+          .open       = true});
+  auto const id = p.r.members[0].on->watch(0, p.input[0], [] { return false; });
+  p.pokes.store(true);
+  p.resume();
+  p.reaches(p.q);
+  constexpr std::int64_t k = 3;
+  for(std::int64_t step = 1; step <= k; ++step)
+  {
+    p.step(pace_ps);
+  }
+  p.reaches(p.q + k * pace_ps);
+  char const byte = 'x';
+  REQUIRE(::write(p.input[1], &byte, 1) == 1);
+  REQUIRE(settles([&] { return p.pumped.load() == 1; }));
+  REQUIRE(p.settled());
+  p.step(pace_ps);
+  REQUIRE(settles([&] { return p.modules[0]->inputs.load() == 1; }));
+  p.r.members[0].on->unwatch(id);
+  REQUIRE(p.halt().reason == core::pause_reason::requested);
+  auto const& module = *p.modules[0];
+  auto const  taken  = std::ranges::find(
+      module.event_log, input_kind, &popcorn::testing::test_arch::logged_event::kind);
+  REQUIRE(taken != module.event_log.end());
+  auto const at = static_cast<std::int64_t>(
+      module.event_times[static_cast<std::size_t>(taken - module.event_log.begin())].ps);
+  auto const wall = p.q + k * pace_ps;
+  CHECK(at >= wall - pace_ps - p.q);
+  CHECK(at <= wall + pace_ps + p.q);
+}
+
+TEST_CASE("a stamp below the last completed barrier runs at its stamp on a paced member below it")
+{
+  paced_rig p{ms_ps, false, false};
+  p.resume();
+  p.reaches(p.q);
+  p.step(pace_ps);
+  p.reaches(p.q + pace_ps);
+  p.step(pace_ps - p.q);
+  p.reaches(2 * pace_ps);
+  auto const               at     = vtime{static_cast<std::uint64_t>(2 * pace_ps - pace_ps / 2)};
+  auto const               ran_at = std::make_shared<std::atomic<std::uint64_t>>(0);
+  core::host_future<vtime> stamp;
+  {
+    auto const held = p.r.members[1].on->lock();
+    stamp           = p.r.members[1].on->post(
+        held, 0, [ran_at](core::machine& m) { ran_at->store(m.virtual_clock().time().ps); }, at);
+  }
+  REQUIRE(p.settled());
+  p.step(pace_ps);
+  CHECK(bounded_get(stamp) == at);
+  CHECK(ran_at->load() == at.ps);
+  CHECK(p.halt().reason == core::pause_reason::requested);
+}
+
+TEST_CASE("input to a quiet paced member mid-slice lands more than a quantum back, within a slice")
+{
+  paced_rig  p{20 * us_ps, false, false};
+  auto const id = p.r.members[0].on->watch(0, p.input[0], [] { return false; });
+  p.pokes.store(true);
+  p.resume();
+  p.reaches(p.q);
+  for(int step = 0; step < 3; ++step)
+  {
+    p.step(pace_ps);
+  }
+  p.step(pace_ps / 2);
+  auto const wall = p.q + 3 * pace_ps + pace_ps / 2;
+  p.reaches(wall);
+  char const byte = 'x';
+  REQUIRE(::write(p.input[1], &byte, 1) == 1);
+  REQUIRE(settles([&] { return p.pumped.load() == 1; }));
+  REQUIRE(p.settled());
+  p.step(pace_ps);
+  REQUIRE(settles([&] { return p.modules[0]->inputs.load() == 1; }));
+  p.r.members[0].on->unwatch(id);
+  REQUIRE(p.halt().reason == core::pause_reason::requested);
+  auto const& module = *p.modules[0];
+  auto const  taken  = std::ranges::find(
+      module.event_log, input_kind, &popcorn::testing::test_arch::logged_event::kind);
+  REQUIRE(taken != module.event_log.end());
+  auto const at = static_cast<std::int64_t>(
+      module.event_times[static_cast<std::size_t>(taken - module.event_log.begin())].ps);
+  CHECK(at >= wall - pace_ps - p.q);
+  CHECK(at < wall - p.q);
 }

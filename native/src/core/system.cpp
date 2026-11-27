@@ -852,6 +852,14 @@ private:
     {
       bound = earlier_of(bound, timed->first);
     }
+    if(sys_.follows_wall)
+    {
+      auto const caught = earlier_of(bound, sys_time{sys_.pending.ps - sys_.q.ps});
+      if(std::saturating_add(position(target).ps, sys_.pacer->slice_ps()) <= caught.ps)
+      {
+        return request_to(caught, false, true);
+      }
+    }
     auto const stamped = at and *at <= bound;
     auto const final   = (sys_.until and bound == *sys_.until) or (timed and bound == timed->first);
     auto const plain   = bound == sys_.pending and not timed and not sys_.until and not stamped;
@@ -862,11 +870,10 @@ private:
     {
       bound = earlier_of(bound, *at);
     }
-    auto request =
-        toward(target, bound, (plain and not sys_.follows_wall) or lags, final and not stamped);
-    lagging_   = request and lags and request->stop_quiescent;
-    lag_bound_ = bound;
-    lag_exact_ = final and not stamped;
+    auto request = toward(target, bound, plain or lags, final and not stamped);
+    lagging_     = request and lags and request->stop_quiescent;
+    lag_bound_   = bound;
+    lag_exact_   = final and not stamped;
     return request;
   }
 
@@ -1314,7 +1321,7 @@ void system::impl::complete_a() noexcept
     chosen.pause  = true;
     chosen.target = pending;
   }
-  else if(auto const idle = idle_entry())
+  else if(auto const idle = follows_wall ? std::nullopt : idle_entry())
   {
     set_pause(*idle);
   }
