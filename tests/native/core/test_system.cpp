@@ -231,7 +231,7 @@ public:
   std::optional<std::int64_t>                 fault_at{};
   std::move_only_function<void(std::int64_t)> on_drain{};
   std::move_only_function<void()>             on_pause_drain{};
-  bool                                        busy{};
+  std::atomic<bool>                           busy{};
   std::byte                                   state{};
   bool                                        fail_load{};
   std::vector<std::int64_t>                   finished{};
@@ -1945,7 +1945,7 @@ TEST_CASE("an error a model event raises on a sleeper's way to a member stop's t
   }
 }
 
-TEST_CASE("input landing on a sleeper during its IDLE move is taken at the pause point")
+TEST_CASE("an event a raw boundary hook schedules during an IDLE move is taken at the pause point")
 {
   std::optional<std::vector<std::uint64_t>> reference;
   for(auto const& how : {variants()[0], variants()[1]})
@@ -2167,9 +2167,11 @@ TEST_CASE("an error a model event raises during an IDLE move lands at the pause 
 
 TEST_CASE("an error from host input landed at a sleeper's park lands at the stop plus its delay")
 {
-  std::optional<std::int64_t> reference;
-  for(auto const& how : {variants()[0], variants()[1]})
+  std::array<std::optional<std::int64_t>, 2> references{};
+  for(auto const [timed, how] : std::views::cartesian_product(
+          std::array{false, true}, std::array{variants()[0], variants()[1]}))
   {
+    CAPTURE(timed);
     CAPTURE(how.name);
     park_wake wake;
     wake.timer  = false;
@@ -2180,9 +2182,12 @@ TEST_CASE("an error from host input landed at a sleeper's park lands at the stop
     };
     r.build(how);
     r.links[0]->on_pause_drain = [armed = wake.armed] { armed->store(true); };
-    auto       sleeping        = r.goal(0, {.until = popcorn::address{0x0800'0001}, .open = true});
-    auto       stopping        = r.goal(1, {.until_time = core::sys_time{parking_stop}});
-    auto const stopped         = r.run({});
+    auto sleeping              = r.goal(
+        0, {.until      = popcorn::address{0x0800'0001},
+            .until_time = timed ? std::optional{core::sys_time{100 * parking_stop}} : std::nullopt,
+            .open       = true});
+    auto       stopping = r.goal(1, {.until_time = core::sys_time{parking_stop}});
+    auto const stopped  = r.run({});
     REQUIRE(stopped.reason == core::pause_reason::delivered);
     CHECK(wake.woken->load() == 1);
     CHECK(r.now_of(0) == stopped.at.ps);
@@ -2192,6 +2197,7 @@ TEST_CASE("an error from host input landed at a sleeper's park lands at the stop
     CHECK(next.member == 0);
     CHECK(next.at.ps >= stopped.at.ps + 39 * 250'000);
     CHECK(next.at.ps <= stopped.at.ps + 41 * 250'000);
+    auto& reference = references[timed ? 1 : 0];
     if(reference)
     {
       CHECK(next.at.ps == *reference);
@@ -2238,6 +2244,43 @@ TEST_CASE(
       CHECK(next.at.ps == *reference);
     }
     reference = next.at.ps;
+  }
+}
+
+TEST_CASE("a command that is not host input leaves the IDLE point of sleepers at every Q")
+{
+  std::optional<std::int64_t> reference;
+  for(auto const& how : {variants()[0], variants()[1]})
+  {
+    CAPTURE(how.name);
+    rig r{
+        .members = {sleeper_with_event(400), sleeper_with_event(900)}
+    };
+    r.build(how);
+    r.links[0]->busy                 = true;
+    auto                           a = r.goal(0, {.until = popcorn::address{0x0800'0001}});
+    auto                           b = r.goal(1, {.until = popcorn::address{0x0800'0001}});
+    core::host_future<core::pause> pending;
+    {
+      auto const held = r.sys->lock();
+      pending         = r.sys->resume(held);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    core::host_future<vtime> posted;
+    {
+      auto const held = r.members[0].on->lock();
+      posted          = r.members[0].on->post(held, 0, [](core::machine&) {}, std::nullopt, false);
+    }
+    std::ignore        = bounded_get(posted);
+    r.links[0]->busy   = false;
+    auto const stopped = bounded_get(pending);
+    REQUIRE(stopped.reason == core::pause_reason::idle);
+    CHECK(stopped.at.ps < ms_ps);
+    if(reference)
+    {
+      CHECK(stopped.at.ps == *reference);
+    }
+    reference = stopped.at.ps;
   }
 }
 

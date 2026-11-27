@@ -420,3 +420,120 @@ TEST_CASE("pump_all lands before it delivers a bridge's input")
   std::unique_lock lock{ptys.mutex};
   CHECK(pty::remove_bridge(ptys, lock, bridge.get()) == bridge);
 }
+
+namespace
+{
+class floor_driver final : public core::member_driver
+{
+public:
+  floor_driver(popcorn::vtime floor, popcorn::vtime until, std::atomic<bool> const& done)
+      : floor_{floor}, until_{until}, done_{done}
+  {}
+
+  auto plan(core::machine&, earliest_stamp) -> std::optional<core::slice_request> override
+  {
+    if(done_.load() or aborted_.load() or std::chrono::steady_clock::now() > deadline_)
+    {
+      return std::nullopt;
+    }
+    return core::slice_request{
+        .wall_budget    = std::chrono::seconds{60},
+        .until_time     = until_,
+        .internal_stop  = true,
+        .stop_quiescent = true};
+  }
+
+  void ran(core::machine&, core::slice_result const&) override
+  {}
+
+  void failed(core::machine&, std::exception_ptr) noexcept override
+  {
+    failures.fetch_add(1);
+  }
+
+  void abort() noexcept override
+  {
+    aborted_.store(true);
+  }
+
+  [[nodiscard]] auto input_floor() const -> std::optional<popcorn::vtime> override
+  {
+    return floor_;
+  }
+
+  std::atomic<int> failures{0};
+
+private:
+  popcorn::vtime                        floor_;
+  popcorn::vtime                        until_;
+  std::atomic<bool> const&              done_;
+  std::atomic<bool>                     aborted_{false};
+  std::chrono::steady_clock::time_point deadline_ = std::chrono::steady_clock::now() + 5s;
+};
+
+struct clocked_link final : pty::pty_link
+{
+  core::machine*                 engine;
+  std::optional<popcorn::vtime>* at;
+  std::atomic<bool>*             done;
+
+  clocked_link(core::machine& on, std::optional<popcorn::vtime>& seen, std::atomic<bool>& got)
+      : engine{&on}, at{&seen}, done{&got}
+  {}
+
+  void send(std::span<std::uint8_t const>) override
+  {
+    if(not *at)
+    {
+      *at = engine->virtual_clock().time();
+      done->store(true);
+    }
+  }
+
+  void drain(std::vector<std::uint8_t>&) override
+  {}
+};
+}
+
+TEST_CASE("pump_and_log lands a sleeping member at its driver's floor before the bytes")
+{
+  auto                          member = idle_forever();
+  auto&                         engine = *member;
+  auto const                    start  = engine.virtual_clock().time();
+  auto const                    floor  = popcorn::vtime{start.ps + 1'000'000'000};
+  auto const                    ptys   = std::make_shared<pty::pty_bridges>();
+  std::optional<popcorn::vtime> at;
+  std::atomic<bool>             got{false};
+  auto const                    bridge =
+      std::make_shared<pty::pty_bridge>("USART1", std::make_unique<clocked_link>(engine, at, got));
+  {
+    std::unique_lock lock{ptys->mutex};
+    pty::add_bridge(*ptys, lock, bridge);
+  }
+  auto const client = ::open(bridge->path().c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+  REQUIRE(client >= 0);
+  REQUIRE(::write(client, "x", 1) == 1);
+  std::vector<std::unique_ptr<core::machine>> members;
+  members.push_back(std::move(member));
+  core::host on{
+      std::move(members), {}, {.boundary = [weak = std::weak_ptr{ptys}, &engine](core::member_id) {
+        if(auto const alive = weak.lock())
+        {
+          pty::pump_and_log(*alive, engine);
+        }
+      }}};
+  auto const driver =
+      std::make_shared<floor_driver>(floor, popcorn::vtime{start.ps + 10'000'000'000}, got);
+  core::host_future<core::goal_result> goal;
+  {
+    auto held = on.lock();
+    goal      = on.run(held, 0, core::run_goal{.driver = driver});
+  }
+  CHECK(goal.get().yielded);
+  REQUIRE(at);
+  CHECK(*at == floor);
+  CHECK(driver->failures.load() == 0);
+  ::close(client);
+  std::unique_lock lock{ptys->mutex};
+  CHECK(pty::remove_bridge(*ptys, lock, bridge.get()) == bridge);
+}

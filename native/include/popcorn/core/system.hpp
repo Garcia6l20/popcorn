@@ -240,17 +240,18 @@ public:
    *        pauses as pause_reason::idle at the latest quiescent point and every goal that is not
    *        open resolves there with stop_reason::idle. Members below that point move on to it
    *        executing nothing and with none of their goal's stop conditions. A member whose core
-   *        sleeps keeps its clock where it fell asleep, and host input, a pty byte or an unstamped
-   *        command, first moves it executing nothing to the last completed barrier, or during such
-   *        a move to the pause point, so the input lands there plus its own delay. While the system
-   *        runs, a stamp below that barrier fails as a past stamp. An event a raw boundary hook
-   *        schedules lands at the member's clock and, below the pause point, stays pending and is
-   *        taken there when the system resumes. When every goal left is open, the system sleeps
-   *        instead: each host waits as an idle free run does, and the first member woken, by a
-   *        command, a stamp, a watched descriptor or wake(), wakes the others. Where the run
-   *        resumes then depends on wall time. Every pause drains the wires up to its point before
-   *        it is decided, so an error a wire dates before the delivered entry comes first. A member
-   *        stop delivered without a member goal leaves it undecided as a goal's stop does.
+   *        sleeps keeps its clock where it fell asleep, and host input, a pty byte or a command
+   *        posted as input, first moves it executing nothing to the last completed barrier, or
+   *        during such a move to the pause point, so the input lands there plus its own delay.
+   *        While the system runs, a stamp from another thread below that barrier fails as a past
+   *        stamp. An event a raw boundary hook schedules lands at the member's clock and, below the
+   *        pause point, stays pending and is taken there when the system resumes. When every goal
+   *        left is open, the system sleeps instead: each host waits as an idle free run does, and
+   *        the first member woken, by a command, a stamp, a watched descriptor or wake(), wakes the
+   *        others. Where the run resumes then depends on wall time. Every pause drains the wires up
+   *        to its point before it is decided, so an error a wire dates before the delivered entry
+   *        comes first. A member stop delivered without a member goal leaves it undecided as a
+   *        goal's stop does.
    * @param paced Paces this resume against the wall clock. The system's position is its last
    *        completed barrier. A paced resume anchors the wall clock at the pending barrier, except
    *        after a paced resume with no load() since, whose anchor it keeps: wall time spent paused

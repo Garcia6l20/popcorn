@@ -151,6 +151,7 @@ struct command
 {
   std::move_only_function<void(machine&)> body;
   host_promise<vtime>                     promise;
+  bool                                    input{true};
 };
 
 struct goal_run
@@ -548,7 +549,10 @@ struct host_core
       {
         if(not plan.mail.empty())
         {
-          landed_for_mail(*slot);
+          if(std::ranges::any_of(plan.mail, &command::input))
+          {
+            landed_for_mail(*slot);
+          }
           run_posted(*slot, plan.mail);
         }
         if(plan.cancel or plan.halt)
@@ -985,7 +989,7 @@ struct host_core
     accept_incoming(slot, std::move(fresh));
   }
 
-  static constexpr int land_tries = 2;
+  static constexpr int land_tries = 8;
 
   [[nodiscard]] static auto floor_of(member_slot const& slot) -> std::optional<vtime>
   {
@@ -999,7 +1003,7 @@ struct host_core
   void land_input(member_slot& slot)
   {
     auto const floor = floor_of(slot);
-    if(not floor)
+    if(not floor or machine_internals::request_pending(*slot.engine))
     {
       return;
     }
@@ -1020,8 +1024,10 @@ struct host_core
     {
       until = std::min(until, *stamp);
     }
+    auto mailed = false;
     for(auto tries = 0; tries < land_tries and clock.time() < until; ++tries)
     {
+      mailed           = machine_internals::take_mail(engine) or mailed;
       auto const moved = engine.run_slice(
           {.max_instructions = icount{std::numeric_limits<std::uint64_t>::max()},
            .until_time       = until,
@@ -1033,6 +1039,10 @@ struct host_core
       {
         break;
       }
+    }
+    if(mailed)
+    {
+      engine.interrupt();
     }
     apply_due(slot);
   }
@@ -2098,7 +2108,8 @@ auto host::post(
     held_lock const&                        held,
     member_id                               who,
     std::move_only_function<void(machine&)> body,
-    std::optional<vtime>                    at) -> host_future<vtime>
+    std::optional<vtime>                    at,
+    bool                                    input) -> host_future<vtime>
 {
   auto&                       slot = *core_->members[who];
   detail::host_promise<vtime> promise;
@@ -2135,7 +2146,7 @@ auto host::post(
   }
   else
   {
-    slot.mail.push_back({.body = std::move(body), .promise = promise});
+    slot.mail.push_back({.body = std::move(body), .promise = promise, .input = input});
     core_->notify_locked(slot);
   }
   return promise.future();

@@ -216,10 +216,10 @@ public:
 
   /**
    * @brief The local time host input moves the member to first, executing nothing, while the
-   *        member sleeps between slices: a pty byte land_host_input() lands, an unstamped
-   *        command, or the floor a stamp must reach. Empty to take input at the member's clock.
-   *        A floor at or below the clock moves nothing. Called on the host thread as the engine
-   *        owner, with no host mutex held.
+   *        member sleeps between slices: a pty byte land_host_input() lands, a command posted
+   *        as host::post() input, or the floor a stamp from another thread must reach. Empty to
+   *        take input at the member's clock. A floor at or below the clock moves nothing. Called
+   *        on the host thread as the engine owner, with no host mutex held.
    */
   [[nodiscard]] virtual auto input_floor() const -> std::optional<vtime>
   {
@@ -883,7 +883,8 @@ public:
    * Without @p at: from a thread that owns the engine, and from any thread while parked, the body
    * runs at once on the calling thread and the future is returned done. While running, the
    * command is queued, the slice interrupted, and the body runs on the host thread at the next
-   * boundary, best effort.
+   * boundary, best effort. A queued command that is @p input first lands the member through
+   * land_host_input() when its goal's driver gives an input floor.
    *
    * With @p at, a stamp: the body runs at the first block boundary at or after @p at, exactly at
    * @p at when the core is idle there. Stamps run in time order, equal stamps in posting order.
@@ -907,6 +908,9 @@ public:
    * this host's mutex blocking: native callers only, the binding refuses posts from a host
    * thread.
    *
+   * @param input Whether the body is host input to the machine. False for bookkeeping that feeds
+   *        the machine nothing, such as installing or removing a hook, which then moves no
+   *        sleeping system member.
    * @throws std::invalid_argument when @p at is before the machine's time, checked here unless
    *         the member is running. While running the check happens at the next boundary and
    *         fails the future instead.
@@ -917,7 +921,8 @@ public:
       held_lock const&                        held,
       member_id                               who,
       std::move_only_function<void(machine&)> body,
-      std::optional<vtime> at = {}) -> host_future<vtime> pre(owns_engine() or held.holds(*this))
+      std::optional<vtime>                    at = {},
+      bool input = true) -> host_future<vtime> pre(owns_engine() or held.holds(*this))
       pre(who < members());
 
   /**
@@ -1205,9 +1210,11 @@ private:
  * @brief Moves @p target to the floor its goal's driver gives, member_driver::input_floor(),
  *        before host input reaches it: a slice that executes nothing to the earlier of the
  *        floor, the next event and the next stamp, so the input then lands at that time. Does
- *        nothing without a driver floor above the clock. Called by a boundary hook or a posted
- *        body before it delivers input, on the thread that owns the engine of @p target's host,
- *        holding no host mutex.
+ *        nothing without a driver floor above the clock, or while the engine holds a stop,
+ *        reset or slice-end request. Takes the engine's mail bit before each slice and sets it
+ *        again after when it was set. Called by a boundary hook or a posted body before it
+ *        delivers input, on the thread that owns the engine of @p target's host, holding no
+ *        host mutex.
  * @throws What the slice throws, as a boundary hook's error.
  */
 POPCORN_API void land_host_input(machine& target) pre(detail::engine_owner != nullptr);

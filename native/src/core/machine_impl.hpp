@@ -3198,6 +3198,19 @@ struct machine_internals
     return target.clock_driver_.exact_time();
   }
 
+  /** @brief Clears the mail bit of @p target. @return Whether it was set. */
+  static auto take_mail(machine& target) noexcept -> bool
+  {
+    return target.run_->take_mail();
+  }
+
+  /** @brief Whether @p target holds a stop, reset or slice-end request the next slice takes. */
+  [[nodiscard]] static auto request_pending(machine const& target) noexcept -> bool
+  {
+    auto const& run = *target.run_;
+    return run.stop_requested() or run.reset_requested.has_value() or run.end_requested;
+  }
+
   /** @brief The arch module of @p target. */
   [[nodiscard]] static auto arch(machine const& target) noexcept -> arch::arch const&
   {

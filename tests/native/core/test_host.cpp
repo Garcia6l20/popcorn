@@ -4265,9 +4265,9 @@ TEST_CASE("a driver goal runs the slices its driver plans and yields when it pla
 
 TEST_CASE(
     "land_host_input moves a sleeping member to its driver's floor, "
-    "stopping at the next event")
+    "stopping at the next event or stamp")
 {
-  for(auto const leg : {0, 1, 2})
+  for(auto const leg : {0, 1, 2, 3, 4, 5})
   {
     CAPTURE(leg);
     popcorn::testing::machine_fixture<> f{m33(), "idle", core::machine_options{}};
@@ -4276,6 +4276,7 @@ TEST_CASE(
     auto* const module = f.module;
     auto const  start  = f.target->virtual_clock().time();
     auto const  until  = vtime{start.ps + 10'000'000'000};
+    auto const  stamp  = vtime{start.ps + 500'000'000};
     auto        driver = std::make_shared<test_driver>(
         [until](test_driver& self, core::machine&, core::member_driver::earliest_stamp)
             -> std::optional<core::slice_request> {
@@ -4287,9 +4288,19 @@ TEST_CASE(
               .wall_budget    = long_wall,
               .until_time     = until,
               .internal_stop  = true,
-              .stop_quiescent = true};
+              .stop_quiescent = self.plans == 1};
         });
     driver->floor = vtime{start.ps + (leg == 2 ? 0 : 1'000'000'000)};
+    std::optional<vtime>       after;
+    std::optional<stop_reason> stopped;
+    driver->on_ran = [&driver, &after,
+                      &stopped](core::machine& target, core::slice_result const& result) {
+      if(driver->plans == 2)
+      {
+        after   = target.virtual_clock().time();
+        stopped = result.stopped ? std::optional{result.stopped->reason} : std::nullopt;
+      }
+    };
     std::optional<vtime>       before;
     std::optional<vtime>       landed;
     std::optional<std::size_t> dispatched;
@@ -4306,29 +4317,113 @@ TEST_CASE(
         std::ignore = module->attached_events().schedule(
             icount{target.virtual_clock().now().value + 2'000}, 1, 1);
       }
+      if(leg == 3)
+      {
+        target.interrupt();
+      }
+      if(leg == 4)
+      {
+        module->attached_services().request_stop(stop_reason::user, "pending");
+      }
       core::land_host_input(target);
       landed     = target.virtual_clock().time();
       dispatched = module->event_log.size();
     };
-    hosted h{std::move(f.target), {}, core::host_hooks{.boundary = boundary}};
+    hosted                   h{std::move(f.target), {}, core::host_hooks{.boundary = boundary}};
+    auto const               ran_at = std::make_shared<std::atomic<std::uint64_t>>(0);
+    core::host_future<vtime> stamped;
+    if(leg == 5)
+    {
+      auto const held = h.on->lock();
+      stamped         = h.on->post(
+          held, 0, [ran_at](core::machine& m) { ran_at->store(m.virtual_clock().time().ps); },
+          stamp);
+    }
     on = h.on.get();
     module->event_log.clear();
     CHECK(h.run(driven(driver)).get().yielded);
     REQUIRE(landed);
     CHECK(dispatched == 0);
-    if(leg == 0)
+    switch(leg)
     {
-      CHECK(*landed == *driver->floor);
+      case 0:
+      case 3:
+        CHECK(*landed == *driver->floor);
+        break;
+      case 1:
+        CHECK(landed->ps == before->ps + 2'000 * ps_per_instruction);
+        break;
+      case 5:
+        CHECK(*landed == stamp);
+        CHECK(stamped.get() == stamp);
+        CHECK(ran_at->load() == stamp.ps);
+        break;
+      default:
+        CHECK(*landed == *before);
+        break;
     }
-    else if(leg == 1)
+    if(leg == 3)
     {
-      CHECK(landed->ps == before->ps + 2'000 * ps_per_instruction);
+      CHECK(after == *driver->floor);
+    }
+    if(leg == 4)
+    {
+      CHECK(stopped == stop_reason::user);
+    }
+    CHECK(driver->failures.empty());
+  }
+}
+
+TEST_CASE("a command that is host input lands a sleeping member, a bookkeeping command does not")
+{
+  for(auto const input : {false, true})
+  {
+    CAPTURE(input);
+    popcorn::testing::machine_fixture<> f{m33(), "idle", core::machine_options{}};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    f.set("pc", sym("idle", "idle_forever"));
+    auto const start  = f.target->virtual_clock().time();
+    auto const until  = vtime{start.ps + 10'000'000'000};
+    auto       driver = std::make_shared<test_driver>(
+        [until](test_driver& self, core::machine&, core::member_driver::earliest_stamp)
+            -> std::optional<core::slice_request> {
+          if(self.plans == 2)
+          {
+            self.block_once();
+          }
+          if(self.plans > 2)
+          {
+            return std::nullopt;
+          }
+          return core::slice_request{
+              .wall_budget    = long_wall,
+              .until_time     = until,
+              .internal_stop  = true,
+              .stop_quiescent = true};
+        });
+    driver->floor = vtime{start.ps + 1'000'000'000};
+    hosted     h{std::move(f.target)};
+    auto const goal = h.run(driven(driver));
+    driver->wait_entered();
+    auto const               ran_at = std::make_shared<std::atomic<std::uint64_t>>(0);
+    core::host_future<vtime> posted;
+    {
+      auto const held = h.on->lock();
+      posted          = h.on->post(
+          held, 0, [ran_at](core::machine& m) { ran_at->store(m.virtual_clock().time().ps); },
+          std::nullopt, input);
+    }
+    driver->release();
+    std::ignore = posted.get();
+    CHECK(goal.get().yielded);
+    if(input)
+    {
+      CHECK(ran_at->load() == driver->floor->ps);
     }
     else
     {
-      CHECK(*landed == *before);
+      CHECK(ran_at->load() < driver->floor->ps);
     }
-    CHECK(driver->failures.empty());
   }
 }
 

@@ -829,7 +829,7 @@ void machine_handle::at_boundary(std::move_only_function<void(core::machine&)> b
     auto const held = lock_releasing();
     if(host()->busy(held, core::member_id{}))
     {
-      posted = host()->post(held, core::member_id{}, std::move(body));
+      posted = host()->post(held, core::member_id{}, std::move(body), std::nullopt, false);
     }
   }
   if(not posted)
