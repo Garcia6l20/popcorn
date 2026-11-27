@@ -399,9 +399,10 @@ def test_a_member_elapse_in_a_paced_system_takes_its_duration_less_a_slice_and_a
     assert asyncio.run(body()) >= 0.175
 
 
-def stamped_run(pair: Build, realtime: bool) -> tuple[object, ...]:
-    """b's stop on a native Condition, its log and the tap of frames injected at 4, 20 and 35 ms
-    of system time, over a free run to past 50 ms."""
+def stamped_run(pair: Build, realtime: bool) -> tuple[bool, tuple[object, ...]]:
+    """Whether the free run read paced after b's stop on a native Condition, then that stop, b's
+    log and the tap of frames injected at 4, 20 and 35 ms of system time, over a free run to past
+    50 ms."""
     system = pair()
     asyncio.run(to(system, at(3000)))
     past_done(system)
@@ -412,22 +413,24 @@ def stamped_run(pair: Build, realtime: bool) -> tuple[object, ...]:
         tap.inject(data, at=at(micros), towards="b.USART1")
     received = b.ref.var("log_len").ge(len(logged(b)) + 8)
 
-    async def body() -> popcorn.Stop:
+    async def body() -> tuple[bool, popcorn.Stop]:
         async with system.running(realtime=realtime):
             stop = await b.wait_for(received)
+            was_paced = await flying(system)
             await b.elapse(ms(50))
-        return stop
+        return was_paced, stop
 
-    stop = asyncio.run(body())
-    return stop.reason, stop.time, tuple(logged(b)), tuple(tap.frames())
+    was_paced, stop = asyncio.run(body())
+    return was_paced, (stop.reason, stop.time, tuple(logged(b)), tuple(tap.frames()))
 
 
 def test_paced_and_unpaced_system_free_runs_give_the_same_stamped_results(pair: Build) -> None:
-    unpaced = stamped_run(pair, realtime=False)
+    unpaced_read, unpaced = stamped_run(pair, realtime=False)
+    assert not unpaced_read
     assert unpaced[0] is StopReason.USER
     frames = unpaced[3]
     assert isinstance(frames, tuple) and len(cast(tuple[object, ...], frames)) == 6
-    assert stamped_run(pair, realtime=True) == unpaced
+    assert stamped_run(pair, realtime=True) == (True, unpaced)
 
 
 def test_system_realtime_is_keyword_only(pair: Build) -> None:
@@ -439,3 +442,47 @@ def test_system_realtime_is_keyword_only(pair: Build) -> None:
     with pytest.raises(TypeError):
         start(True)
     assert not system._free  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_host_tool_talks_to_a_paced_system_member_through_its_pty(
+    u575: popcorn.PartDescription,
+) -> None:
+    """A host tool's loop on a system: a pty on one member, a never-holding native wait per
+    member and log reads of 10 ms that rebuild the member's goal, all in one paced free run."""
+    board = popcorn.Machine(u575, image=popcorn.Image.elf(BOARD_ELF), name="board")
+    board.reset()
+    assert asyncio.run(board.run(until="ready", budget=1_000_000)).reason is StopReason.ADDRESS
+    path = board.board.pty("USART1")
+    peer = member(u575, "link_echo", "peer")
+    system = System(
+        {"board": board, "peer": peer},
+        [UartLink("board.USART2", "peer.USART1", latency=us(20), baud=460_800)],
+    )
+    log = board.periph.USART3.port
+
+    async def body() -> tuple[bytes, int, bool]:
+        async with system.running(realtime=True):
+            waits = [
+                asyncio.ensure_future(m.wait_for(m.ref.mem.u32[SRAM].eq(UNWRITTEN), for_=ms(300)))
+                for m in (board, peer)
+            ]
+            reads = 0
+
+            async def show_logs() -> None:
+                nonlocal reads
+                while reads < 5:
+                    await log.read(64, for_=ms(10))
+                    reads += 1
+
+            logs = asyncio.ensure_future(show_logs())
+            reply = await asyncio.to_thread(client, path, b"ping\n")
+            await logs
+            still_paced = await flying(system)
+            for stop in await asyncio.gather(*waits):
+                assert stop.reason is StopReason.TIME
+        return reply, reads, still_paced
+
+    try:
+        assert asyncio.run(body()) == (b"ping\n", 5, True)
+    finally:
+        system.close()

@@ -792,7 +792,11 @@ class System:
                 next window the wall clock allows. With every member asleep, system time still
                 follows the wall clock, and host input to a sleeping or halted member, such as
                 a pty byte or a command without `at=`, lands at the last completed barrier.
-                Stamped input gives the same virtual results as unpaced.
+                A paced free run that follows another, with no unpaced run or `restore` between,
+                keeps the wall clock of the one before and counts the wall time spent stopped as
+                lag, of which it keeps one slice: it starts up to one slice behind the wall clock
+                and runs that slice flat out. Stamped input gives the same virtual results as
+                unpaced.
 
         Raises:
             MachineBusy: The system runs, runs freely, or a member has a goal pending.
@@ -937,7 +941,11 @@ class System:
                 next window the wall clock allows. With every member asleep, system time still
                 follows the wall clock, and host input to a sleeping or halted member, such as
                 a pty byte or a command without `at=`, lands at the last completed barrier.
-                Stamped input gives the same virtual results as unpaced.
+                A paced free run that follows another, with no unpaced run or `restore` between,
+                keeps the wall clock of the one before and counts the wall time spent stopped as
+                lag, of which it keeps one slice: it starts up to one slice behind the wall clock
+                and runs that slice flat out. Stamped input gives the same virtual results as
+                unpaced.
 
         Raises:
             MachineBusy: As `start()`.
@@ -1026,11 +1034,10 @@ class System:
         base moves to the reset's system time, so its system time runs on unchanged while its
         local time restarts at 0. A member that sleeps below the window the system runs first
         when it resumes moves there first, executing nothing, and is reset there. It is no
-        longer held at a stop: a member stop or its goal's
-        stop that left it there, or a stop of it the last run found and did not deliver yet,
-        is dropped, and it runs its core on the next `run`, as a lone machine runs on after
-        its reset. Without a goal it stays halted while other members' goals run.
-        `member.reset()` does the same.
+        longer held at a stop: a member stop or its goal's stop that left it there, or a stop
+        of it the last run found and did not deliver yet, is dropped, and it runs its core on
+        the next `run`, as a lone machine runs on after its reset. Without a goal it stays
+        halted while other members' goals run. `member.reset()` does the same.
 
         Raises:
             KeyError: No such member.
@@ -1855,6 +1862,7 @@ class System:
         self._handle.check_caller()
         self._closed = True
         self._free = False
+        self._realtime = False
         if self._flight is None and self._failed is None:
             with contextlib.suppress(RuntimeError):
                 self._handle.finish()
