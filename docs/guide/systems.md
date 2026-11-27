@@ -227,7 +227,8 @@ machine's [run on wall time](running.md#run-on-wall-time):
   A member's own `running(realtime=True)` raises ValueError.
 - A paced free run that follows another, with no unpaced run or `restore` between, keeps the wall
   clock of the one before: the wall time spent stopped counts as lag, of which it keeps one
-  slice. It starts up to one slice behind the wall clock and runs that slice flat out.
+  slice. It starts up to one slice behind the wall clock and runs its first window and that
+  slice flat out.
 - Stamped input gives the same virtual results as an unpaced run.
 
 Each member runs on its own native host thread, and the Python callbacks of different members

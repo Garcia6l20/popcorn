@@ -795,8 +795,8 @@ class System:
                 A paced free run that follows another, with no unpaced run or `restore` between,
                 keeps the wall clock of the one before and counts the wall time spent stopped as
                 lag, of which it keeps one slice: it starts up to one slice behind the wall clock
-                and runs that slice flat out. Stamped input gives the same virtual results as
-                unpaced.
+                and runs its first window and that slice flat out. Stamped input gives the same
+                virtual results as unpaced.
 
         Raises:
             MachineBusy: The system runs, runs freely, or a member has a goal pending.
@@ -944,8 +944,8 @@ class System:
                 A paced free run that follows another, with no unpaced run or `restore` between,
                 keeps the wall clock of the one before and counts the wall time spent stopped as
                 lag, of which it keeps one slice: it starts up to one slice behind the wall clock
-                and runs that slice flat out. Stamped input gives the same virtual results as
-                unpaced.
+                and runs its first window and that slice flat out. Stamped input gives the same
+                virtual results as unpaced.
 
         Raises:
             MachineBusy: As `start()`.
