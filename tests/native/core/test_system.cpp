@@ -5428,3 +5428,48 @@ TEST_CASE("a command and a watched byte reach a halted member with nothing due w
     CHECK(at >= written_at);
   }
 }
+
+TEST_CASE("a close while a member serves mail at its park leaves it no pause floor")
+{
+  auto const hold    = std::make_shared<std::atomic<bool>>(false);
+  auto const holding = std::make_shared<std::atomic<bool>>(false);
+  auto const go      = std::make_shared<std::atomic<bool>>(false);
+  auto const entered = std::make_shared<std::atomic<bool>>(false);
+  auto const latch   = std::make_shared<std::atomic<bool>>(false);
+  rig        r{.members = sleeper_and_runner(), .arrival = [hold, holding, go](std::size_t index) {
+          if(index != 1 or not hold->exchange(false))
+          {
+            return;
+          }
+          holding->store(true);
+          go->wait(false);
+               }};
+  r.build(variants()[0]);
+  gate_release const             release_go{go};
+  gate_release const             release_latch{latch};
+  core::host_future<core::pause> pending;
+  {
+    auto const held = r.sys->lock();
+    pending         = r.sys->resume(held, core::sys_time{10'000 * ms_ps});
+  }
+  hold->store(true);
+  REQUIRE(settles([&] { return holding->load(); }));
+  std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  r.sys->request_pause();
+  core::host_future<vtime> posted;
+  {
+    auto const held = r.members[0].on->lock();
+    posted          = r.members[0].on->post(held, 0, [entered, latch](core::machine&) {
+      entered->store(true);
+      latch->wait(false);
+    });
+  }
+  release_go.open();
+  REQUIRE(settles([&] { return entered->load(); }));
+  r.sys->close();
+  release_latch.open();
+  std::ignore     = bounded_get(posted);
+  std::ignore     = bounded_get(pending);
+  auto const held = r.members[0].on->lock();
+  CHECK_FALSE(r.members[0].on->pause_floor(held, 0).has_value());
+}
