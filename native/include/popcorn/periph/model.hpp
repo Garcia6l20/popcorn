@@ -402,8 +402,8 @@ struct POPCORN_API model_context
 
   /**
    * @brief Installs the machine's bus firewall, forwarding to services. Only from the model's
-   *        factory or constructor: the machine asks it before every access to a peripheral
-   *        window from then on.
+   *        factory or constructor: from then on the machine asks it before every access to a
+   *        peripheral window, when its bus_firewall::filters_peripherals() is true.
    * @param firewall Firewall, which must live as long as the model.
    * @throws model_error naming the peripheral being built when the machine already has a
    *         firewall, or when the machine no longer builds its models. The machine also raises

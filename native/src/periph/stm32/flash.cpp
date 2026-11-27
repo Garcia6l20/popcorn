@@ -448,6 +448,11 @@ public:
     return bus_verdict::allow;
   }
 
+  [[nodiscard]] auto filters_peripherals() const -> bool override
+  {
+    return false;
+  }
+
   [[nodiscard]] auto filters_memory() const -> bool override
   {
     return true;

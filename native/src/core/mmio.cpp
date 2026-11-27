@@ -524,7 +524,7 @@ void machine::run_state::install_firewall(periph::bus_firewall& installed)
     throw model_error(building->name, "firewall", 0);
   }
   firewall            = &installed;
-  peripheral_firewall = &installed;
+  peripheral_firewall = installed.filters_peripherals() ? &installed : nullptr;
 }
 
 void machine::do_install_firewall(periph::bus_firewall& firewall)

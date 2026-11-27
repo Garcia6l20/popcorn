@@ -93,7 +93,8 @@ public:
     memory_op   op{};
   };
 
-  explicit probe_firewall(periph::model_context& ctx) : context{ctx}
+  explicit probe_firewall(periph::model_context& ctx, bool peripherals = true)
+      : context{ctx}, peripherals{peripherals}
   {
     ctx.install_firewall(*this);
   }
@@ -104,7 +105,13 @@ public:
     return verdict;
   }
 
+  [[nodiscard]] auto filters_peripherals() const -> bool override
+  {
+    return peripherals and bus_firewall::filters_peripherals();
+  }
+
   periph::model_context& context;
+  bool                   peripherals{};
   std::vector<call>      calls{};
   bus_verdict            verdict = bus_verdict::allow;
 };
@@ -135,7 +142,8 @@ auto unit_of(std::string_view name) -> std::size_t
 auto booted(
     bool                        trustzone,
     bool                        firewall,
-    popcorn::arch::fault_policy faults = popcorn::arch::fault_policy::stop) -> rig
+    popcorn::arch::fault_policy faults      = popcorn::arch::fault_policy::stop,
+    bool                        peripherals = true) -> rig
 {
   rig  out;
   auto options   = trustzone ? trustzone_options() : core::machine_options{};
@@ -151,9 +159,9 @@ auto booted(
   {
     options.models.emplace(
         "UNMODELLED",
-        [&out](periph::model_context& ctx, popcorn::peripheral_desc const&)
+        [&out, peripherals](periph::model_context& ctx, popcorn::peripheral_desc const&)
             -> std::shared_ptr<periph::model> {
-          out.firewall = std::make_shared<probe_firewall>(ctx);
+          out.firewall = std::make_shared<probe_firewall>(ctx, peripherals);
           return out.firewall;
         });
   }
@@ -325,6 +333,45 @@ TEST_CASE("the firewall is asked first, read_zero_write_ignore keeps the model o
   r.firewall->verdict = bus_verdict::allow;
   CHECK(r.f->word(testdev + data) == 0x1234);
   CHECK(r.model->accesses.size() == before + 1);
+}
+
+TEST_CASE(
+    "a firewall whose filters_peripherals() is false is never asked for a peripheral access, "
+    "one left at the default is asked for each")
+{
+  for(auto const peripherals : {true, false})
+  {
+    CAPTURE(peripherals);
+    auto r = booted(false, true, popcorn::arch::fault_policy::stop, peripherals);
+    r.firewall->calls.clear();
+    r.firewall->verdict = bus_verdict::bus_error;
+    auto const before   = r.model->accesses.size();
+    auto&      services = r.model->context().services;
+
+    auto const loaded = run_cpu(r, {.insn = load, .at = testdev + data});
+    auto const stored = run_cpu(r, {.insn = store, .at = testdev + data, .value = 0x55});
+    auto const wrote  = services.write(testdev + data, 4, 7, bus_attrs{.by = initiator::dma});
+    auto const read   = services.read(testdev + data, 4, bus_attrs{.by = initiator::dma});
+
+    if(peripherals)
+    {
+      CHECK(loaded.reason != stop_reason::user);
+      CHECK(r.firewall->calls.size() == 4);
+      CHECK_FALSE(wrote.has_value());
+      CHECK_FALSE(read.has_value());
+      CHECK(r.model->accesses.size() == before);
+    }
+    else
+    {
+      CHECK(loaded.reason == stop_reason::user);
+      CHECK(stored.reason == stop_reason::user);
+      CHECK(wrote.has_value());
+      REQUIRE(read.has_value());
+      CHECK(*read == 7);
+      CHECK(r.firewall->calls.empty());
+      CHECK(r.model->accesses.size() == before + 4);
+    }
+  }
 }
 
 TEST_CASE("a firewall bus_error is a precise BusFault at the access, BFAR its address, B3.27")

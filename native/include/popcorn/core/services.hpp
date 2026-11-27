@@ -410,7 +410,8 @@ public:
 
   /**
    * @brief Installs the machine's bus firewall, which MMIO dispatch asks before every access to
-   *        a peripheral window. Called through periph::model_context::install_firewall.
+   *        a peripheral window when its periph::bus_firewall::filters_peripherals() is true.
+   *        Called through periph::model_context::install_firewall.
    * @param firewall Firewall, which must outlive every access of the machine.
    * @throws model_error when the machine already has a firewall or no longer builds its
    *         models, and config_error from an implementation without a firewall.
