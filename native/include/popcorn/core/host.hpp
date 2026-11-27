@@ -213,6 +213,18 @@ public:
    */
   virtual void woke_early() noexcept
   {}
+
+  /**
+   * @brief The local time host input moves the member to first, executing nothing, while the
+   *        member sleeps between slices: a pty byte land_host_input() lands, an unstamped
+   *        command, or the floor a stamp must reach. Empty to take input at the member's clock.
+   *        A floor at or below the clock moves nothing. Called on the host thread as the engine
+   *        owner, with no host mutex held.
+   */
+  [[nodiscard]] virtual auto input_floor() const -> std::optional<vtime>
+  {
+    return std::nullopt;
+  }
 };
 
 /** @brief A run to a stop, carried across slices by the host as one request. */
@@ -1188,6 +1200,17 @@ private:
   std::weak_ptr<void const> running_;
   std::jthread              thread_;
 };
+
+/**
+ * @brief Moves @p target to the floor its goal's driver gives, member_driver::input_floor(),
+ *        before host input reaches it: a slice that executes nothing to the earlier of the
+ *        floor, the next event and the next stamp, so the input then lands at that time. Does
+ *        nothing without a driver floor above the clock. Called by a boundary hook or a posted
+ *        body before it delivers input, on the thread that owns the engine of @p target's host,
+ *        holding no host mutex.
+ * @throws What the slice throws, as a boundary hook's error.
+ */
+POPCORN_API void land_host_input(machine& target) pre(detail::engine_owner != nullptr);
 
 /**
  * @brief Runs @p body on member @p who synchronously: inline for the engine owner, directly under

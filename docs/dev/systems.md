@@ -137,24 +137,50 @@ time. A halted member's time counts in its instruction count but not in a goal's
 
 ## Members asleep at a member stop
 
-A member whose goal runs and whose core sleeps stops a slice where it fell asleep, so its
-position at a pause depends on `Q`. When a pause delivers a member stop at `P`, every such member
-below `P` runs on to `P` after the third completion fixed the outcome as that member stop, past
-the pause's drain. Its slice runs with `execute` off and none of its goal's stop conditions:
-the clock, the events and the peripherals advance to `P` as for a sleeping core, the core
-executes no instruction and enters no exception, and its goal stops nothing before `P`. The
-core stays out of Debug state, so SysTick, CYCCNT and the timers that stop in Debug state keep
-counting. The slice holds at `P` with `hold_from_until`, `stop_quiescent` off. Input that lands
-on the way, such as a byte a pty pump hands at a slice boundary, stays pending and is taken at
-`P` when the system resumes. A stop or an error that a model event raises on the way is recorded
-at `P`, once per member, and joins the system's entries before the pause completes, so resume,
-`withdraw` and `reset` see it. A member asleep past `P` stays where it fell asleep. A sleeper
-runs on to `P` at delivered member stops only.
+A member whose goal runs and whose core sleeps stops a slice where it fell asleep, so its position
+at a pause depends on `Q`. When a pause delivers a member stop at `P`, every such member below `P`
+runs on to `P` after the third completion fixed the outcome as that member stop, past the pause's
+drain. Its slice runs with `execute` off and none of its goal's stop conditions: the clock, the
+events and the peripherals advance to `P` as for a sleeping core, the core executes no instruction
+and enters no exception, and its goal stops nothing before `P`. The core stays out of Debug state,
+so SysTick, CYCCNT and the timers that stop in Debug state keep counting. The slice holds at `P`
+with `hold_from_until`, `stop_quiescent` off. A pty byte or an unstamped command that reaches the
+member during the move lands at `P` plus its own delay, see "Host input to a sleeping member". An
+event a raw boundary hook schedules on the way stays pending and is taken at `P` when the system
+resumes. A stop or an error that a model event raises on the way is recorded at `P`, once per
+member, and joins the system's entries before the pause completes, so resume, `withdraw` and `reset`
+see it. A member asleep past `P` stays where it fell asleep. A sleeper runs on to `P` at delivered
+member stops only.
 
-An IDLE pause moves every member below its point the same way, with `execute` off and no goal
-stop conditions, so input that lands during the move is taken at the IDLE point when the system
-resumes, and a stop or an error raised on the way is recorded at that point. The IDLE decision
-stands: the members' quiet state fixed it before the move.
+An IDLE pause moves every member below its point the same way, with `execute` off and no goal stop
+conditions. A pty byte or an unstamped command that reaches a member during the move lands at the
+IDLE point plus its own delay. An event a raw boundary hook schedules on the way is taken at the
+IDLE point when the system resumes, and a stop or an error raised on the way is recorded at that
+point. The IDLE decision stands: the members' quiet state fixed it before the move.
+
+## Host input to a sleeping member
+
+A member whose core sleeps keeps its clock where it fell asleep, so every position the system
+compares stays independent of `Q`. Host input moves it first: `land_host_input` runs a slice
+that executes nothing, to the earlier of the runner's `member_driver::input_floor()`, the next
+event and the next stamp, and the input then lands at the member's clock plus its own delay.
+
+- The floor is the last completed barrier while the member stands asleep in a window, `P` during
+  a park, the IDLE point during an IDLE move, the lag target during a catch-up. A member that
+  executes, a halted member and a parked one have none.
+- The pty pump calls `land_host_input` before it delivers bytes or session edges. The host calls
+  it before the unstamped commands of a turn, so a body posted without a stamp runs at the
+  floor.
+- The last completed barrier holds no stop, so at a member stop a moved member still parks to
+  the stop's point, and a post the drain at a barrier hands it, due less than one sender
+  instruction period before that barrier, is still ahead of its clock: the move stops at the
+  next event.
+- Input that lands after a member's quiescent stop, from the boundary pump after the slice, is
+  due inside the window: `ran()` then takes the stop as not quiescent, and the member runs the
+  input in that window.
+- While the system runs, a stamp below the later of the member's clock and its floor fails with
+  `past_stamp`, as on a busy member. A parked member takes a stamp at or after its clock.
+- A raw `host_hooks::boundary` hook that schedules an event schedules it at the member's clock.
 
 ## Pacing on wall time
 
@@ -167,18 +193,12 @@ default.
   stands while its core sleeps quiescent.
 - While every goal left is open, a paced resume never takes the idle pause and never sleeps:
   the barrier completion skips the idle entry, and the members keep opening windows under the
-  gate. At the start of a window, a member that trails the last completed barrier by one
-  pacing slice or more first moves to it, then asks the window as an unpaced member does,
-  `stop_quiescent` included. A sleeping member's clock then trails the pending barrier by less
-  than `S + Q`, timed goals included, so a pty byte or other host input reaching it lands
-  within `S + Q` of the barrier the wall clock allows. The last completed barrier holds no
-  stop, so at a member stop a sleeping member still parks to the stop's point, and a post the
-  drain at a barrier hands it, due less than one sender instruction period before that
-  barrier, is still ahead of its clock. A stamp on the way is an event of the member's
-  scheduler and runs at its time. Pacing then changes no emulated result. The move costs a
-  sleeping member one more slice per `S`: for two members at `Q` = 20 us, about 0.22 s of
-  CPU per wall second with one pty bridge attached, measured on a 16-core host. With a goal
-  that is not open, members with nothing due pause as `pause_reason::idle`, paced or not.
+  gate. A sleeping member stops quiescent each window as unpaced, and host input reaching it
+  lands at the last completed barrier, which follows the wall clock. Pacing then changes no
+  emulated result. A quiet system costs one slice per member per window: for two members at
+  `Q` = 20 us, about 0.38 s of CPU per wall second with one pty bridge attached and 0.31 s
+  without, measured on a 16-core host at a load average of 4 to 8. With a goal that is not open,
+  members with nothing due pause as `pause_reason::idle`, paced or not.
 - A paced resume anchors the wall clock at the pending barrier. The next paced resume keeps the
   anchor, so wall time spent paused counts as lag, of which the first barrier completion keeps
   one slice. An unpaced resume or a `load` drops it.

@@ -746,7 +746,7 @@ void pty_bridge::discard() noexcept
   link_->discard();
 }
 
-auto pump_all(pty_bridges& ptys) -> std::vector<pty_warning>
+auto pump_all(pty_bridges& ptys, std::function_ref<void()> landing) -> std::vector<pty_warning>
 {
   struct arrival
   {
@@ -768,6 +768,10 @@ auto pump_all(pty_bridges& ptys) -> std::vector<pty_warning>
       }
     }
   }
+  if(not arrivals.empty())
+  {
+    landing();
+  }
   for(auto const& [bridge, sessions, incoming] : arrivals)
   {
     bridge->deliver(sessions, incoming);
@@ -786,9 +790,14 @@ auto pump_all(pty_bridges& ptys) -> std::vector<pty_warning>
   return warnings;
 }
 
+auto pump_all(pty_bridges& ptys) -> std::vector<pty_warning>
+{
+  return pump_all(ptys, [] {});
+}
+
 void pump_and_log(pty_bridges& ptys, core::machine& engine)
 {
-  for(auto& warned : pump_all(ptys))
+  for(auto& warned : pump_all(ptys, [&engine] { core::land_host_input(engine); }))
   {
     engine.log(
         {.kind       = core::log_kind::model_warning,

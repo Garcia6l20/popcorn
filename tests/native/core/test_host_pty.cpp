@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -385,4 +386,37 @@ TEST_CASE("pty input wakes a paced member waiting for the wall clock up to the w
   std::ignore = on.halt(0);
   std::unique_lock lock{ptys->mutex};
   std::ignore = pty::remove_bridge(*ptys, lock, bridge.get());
+}
+
+TEST_CASE("pump_all lands before it delivers a bridge's input")
+{
+  pty::pty_bridges           ptys;
+  std::atomic<std::uint64_t> received{0};
+  auto                       bridge =
+      std::make_shared<pty::pty_bridge>("USART1", std::make_unique<counting_link>(received));
+  {
+    std::unique_lock lock{ptys.mutex};
+    pty::add_bridge(ptys, lock, bridge);
+  }
+  auto                         landed = 0;
+  std::optional<std::uint64_t> before_landing;
+  auto const                   landing = [&] {
+    ++landed;
+    if(not before_landing)
+    {
+      before_landing = received.load();
+    }
+  };
+  auto const client = ::open(bridge->path().c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+  REQUIRE(client >= 0);
+  REQUIRE(::write(client, "x", 1) == 1);
+  CHECK(settles([&] {
+    std::ignore = pty::pump_all(ptys, landing);
+    return received.load() > 0;
+  }));
+  CHECK(landed >= 1);
+  CHECK(before_landing == std::uint64_t{0});
+  ::close(client);
+  std::unique_lock lock{ptys.mutex};
+  CHECK(pty::remove_bridge(ptys, lock, bridge.get()) == bridge);
 }

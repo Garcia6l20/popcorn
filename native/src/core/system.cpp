@@ -467,6 +467,11 @@ public:
         lag_off_ = true;
         return;
       }
+      if(auto const next = target.next_event();
+         next and *next < target.virtual_clock().to_icount(until_last_))
+      {
+        return;
+      }
       one.rep.quiescent = true;
       return;
     }
@@ -533,6 +538,35 @@ public:
   void woke_early() noexcept override
   {
     woke_early_ = true;
+  }
+
+  [[nodiscard]] auto input_floor() const -> std::optional<vtime> override
+  {
+    auto const& one = sys_.slots[index_];
+    if(not one.running())
+    {
+      return std::nullopt;
+    }
+    auto floor = sys_time{sys_.pending.ps - sys_.q.ps};
+    switch(phase_)
+    {
+      case phase::park:
+        floor = sys_.chosen.head->at;
+        break;
+      case phase::idle_to:
+        floor = sys_.chosen.target;
+        break;
+      case phase::catch_up:
+        floor = catch_to_;
+        break;
+      default:
+        if(floor >= member_bound())
+        {
+          return std::nullopt;
+        }
+        break;
+    }
+    return one.map.to_local(floor);
   }
 
 private:
@@ -838,28 +872,8 @@ private:
     {
       return std::move(*due);
     }
-    auto bound = sys_.pending;
-    if(not sys_.held.empty())
-    {
-      bound = earlier_of(bound, sys_.held.front().at);
-    }
-    if(sys_.until)
-    {
-      bound = earlier_of(bound, *sys_.until);
-    }
-    auto const timed = time_bound();
-    if(timed)
-    {
-      bound = earlier_of(bound, timed->first);
-    }
-    if(sys_.follows_wall)
-    {
-      auto const caught = earlier_of(bound, sys_time{sys_.pending.ps - sys_.q.ps});
-      if(std::saturating_add(position(target).ps, sys_.pacer->slice_ps()) <= caught.ps)
-      {
-        return request_to(caught, false, true);
-      }
-    }
+    auto       bound   = member_bound();
+    auto const timed   = time_bound();
     auto const stamped = at and *at <= bound;
     auto const final   = (sys_.until and bound == *sys_.until) or (timed and bound == timed->first);
     auto const plain   = bound == sys_.pending and not timed and not sys_.until and not stamped;
@@ -875,6 +889,24 @@ private:
     lag_bound_   = bound;
     lag_exact_   = final and not stamped;
     return request;
+  }
+
+  [[nodiscard]] auto member_bound() const -> sys_time
+  {
+    auto bound = sys_.pending;
+    if(not sys_.held.empty())
+    {
+      bound = earlier_of(bound, sys_.held.front().at);
+    }
+    if(sys_.until)
+    {
+      bound = earlier_of(bound, *sys_.until);
+    }
+    if(auto const timed = time_bound())
+    {
+      bound = earlier_of(bound, timed->first);
+    }
+    return bound;
   }
 
   auto toward(machine const& target, sys_time bound, bool quiescent, bool exact)

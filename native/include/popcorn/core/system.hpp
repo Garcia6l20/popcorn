@@ -233,38 +233,39 @@ public:
   /**
    * @brief Runs the system until the next pause, every member on its own host. Without
    *        @p system_until the members are halted. With it every member runs its core to that
-   *        system time, and the pause comes when the last one reached it, at the latest stop
-   *        point, unless an earlier entry comes first: a goal's stop or an error. Members with a
-   *        goal run it, the others are halted, or with @p system_until run their core as a system
-   *        TIME goal unless release() halted them. When every member sleeps with nothing due, the
-   *        system pauses as pause_reason::idle at the latest quiescent point and every goal that
-   *        is not open resolves there with stop_reason::idle. Members below that point move on to
-   *        it executing nothing and with none of their goal's stop conditions, so input landing
-   *        on the way stays pending and is taken at the point when the system resumes. When every
-   *        goal left is open, the system sleeps instead: each host waits as an idle free run
-   *        does, and the first member woken, by a command, a stamp, a watched descriptor or
-   *        wake(), wakes the others. Where the run resumes then depends on wall time. Every pause
-   *        drains the wires up to its point before it is decided, so an error a wire dates before
-   *        the delivered entry comes first. A member stop delivered without a member goal leaves
-   *        it undecided as a goal's stop does.
+   *        system time, and the pause comes when the last one reached it, at the latest stop point,
+   *        unless an earlier entry comes first: a goal's stop or an error. Members with a goal run
+   *        it, the others are halted, or with @p system_until run their core as a system TIME goal
+   *        unless release() halted them. When every member sleeps with nothing due, the system
+   *        pauses as pause_reason::idle at the latest quiescent point and every goal that is not
+   *        open resolves there with stop_reason::idle. Members below that point move on to it
+   *        executing nothing and with none of their goal's stop conditions. A member whose core
+   *        sleeps keeps its clock where it fell asleep, and host input, a pty byte or an unstamped
+   *        command, first moves it executing nothing to the last completed barrier, or during such
+   *        a move to the pause point, so the input lands there plus its own delay. While the system
+   *        runs, a stamp below that barrier fails as a past stamp. An event a raw boundary hook
+   *        schedules lands at the member's clock and, below the pause point, stays pending and is
+   *        taken there when the system resumes. When every goal left is open, the system sleeps
+   *        instead: each host waits as an idle free run does, and the first member woken, by a
+   *        command, a stamp, a watched descriptor or wake(), wakes the others. Where the run
+   *        resumes then depends on wall time. Every pause drains the wires up to its point before
+   *        it is decided, so an error a wire dates before the delivered entry comes first. A member
+   *        stop delivered without a member goal leaves it undecided as a goal's stop does.
    * @param paced Paces this resume against the wall clock. The system's position is its last
-   *        completed barrier. A paced resume anchors the wall clock at the pending barrier,
-   *        except after a paced resume with no load() since, whose anchor it keeps: wall time
-   *        spent paused counts as lag, of which the first barrier completion keeps one
-   *        pacing::slice. Each member runs the window ending at barrier B only once the wall
-   *        clock allows B. Until then it sleeps until the wall clock allows B plus one
-   *        pacing::slice, or until a command, a stamp, a watched descriptor, wake() or another
-   *        member that runs the window wakes it. While every goal left is open, the system
-   *        neither pauses as pause_reason::idle nor sleeps: at the start of a window a member
-   *        that trails the last completed barrier by one pacing::slice or more moves to it, so
-   *        its clock and the input reaching it follow the wall clock within one pacing::slice
-   *        plus Q of the barrier, and a sleeping member stands where an unpaced run leaves it at
-   *        a member stop. A pause request is taken at the barrier of the next window the wall
-   *        clock allows. Each barrier completion drops the lag beyond one pacing::slice. A
-   *        member ends a window ahead of the wall clock by at most the block or idle step it
-   *        takes across the barrier, and system time lags the wall clock by at most one
-   *        pacing::slice plus Q plus the host time of one window. Empty for a resume as fast as
-   *        the members emulate, which also drops the anchor.
+   *        completed barrier. A paced resume anchors the wall clock at the pending barrier, except
+   *        after a paced resume with no load() since, whose anchor it keeps: wall time spent paused
+   *        counts as lag, of which the first barrier completion keeps one pacing::slice. Each
+   *        member runs the window ending at barrier B only once the wall clock allows B. Until then
+   *        it sleeps until the wall clock allows B plus one pacing::slice, or until a command, a
+   *        stamp, a watched descriptor, wake() or another member that runs the window wakes it.
+   *        While every goal left is open, the system neither pauses as pause_reason::idle nor
+   *        sleeps: its windows keep running, so host input reaching a sleeping member lands at the
+   *        last completed barrier as the wall clock allows it. A pause request is taken at the
+   *        barrier of the next window the wall clock allows. Each barrier completion drops the lag
+   *        beyond one pacing::slice. A member ends a window ahead of the wall clock by at most the
+   *        block or idle step it takes across the barrier, and system time lags the wall clock by
+   *        at most one pacing::slice plus Q plus the host time of one window. Empty for a resume as
+   *        fast as the members emulate, which also drops the anchor.
    * @return Completes once every member parked, from the last host thread to park.
    * @throws std::invalid_argument when @p paced has a pacing::slice of 0 or less.
    * @throws std::logic_error before start(), while a resume is in flight, with an undecided

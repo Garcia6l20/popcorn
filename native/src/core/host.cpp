@@ -548,6 +548,7 @@ struct host_core
       {
         if(not plan.mail.empty())
         {
+          landed_for_mail(*slot);
           run_posted(*slot, plan.mail);
         }
         if(plan.cancel or plan.halt)
@@ -912,6 +913,20 @@ struct host_core
     return static_cast<member_id>(found - members.begin());
   }
 
+  void landed_for_mail(member_slot& slot)
+  {
+    try
+    {
+      owner_scope const owning{this};
+      land_input(slot);
+    }
+    catch(...)
+    {
+      owner_scope const owning{this};
+      slot.goal->goal.driver->failed(*slot.engine, std::current_exception());
+    }
+  }
+
   void at_boundary(member_slot const& slot)
   {
     if(not hooks.boundary)
@@ -970,13 +985,66 @@ struct host_core
     accept_incoming(slot, std::move(fresh));
   }
 
+  static constexpr int land_tries = 2;
+
+  [[nodiscard]] static auto floor_of(member_slot const& slot) -> std::optional<vtime>
+  {
+    if(not slot.goal or not slot.goal->goal.driver)
+    {
+      return std::nullopt;
+    }
+    return slot.goal->goal.driver->input_floor();
+  }
+
+  void land_input(member_slot& slot)
+  {
+    auto const floor = floor_of(slot);
+    if(not floor)
+    {
+      return;
+    }
+    auto&       engine = *slot.engine;
+    auto const& clock  = engine.virtual_clock();
+    auto        until  = *floor;
+    if(auto const next = engine.next_event())
+    {
+      auto const epoch = clock.epoch_time();
+      until            = std::min(
+          until, vtime{
+                     epoch.ps
+                     + vtime_from_instructions(
+                           next->value - clock.to_icount(epoch).value, clock.instruction_hz())
+                           .ps});
+    }
+    if(auto const stamp = next_stamp(slot))
+    {
+      until = std::min(until, *stamp);
+    }
+    for(auto tries = 0; tries < land_tries and clock.time() < until; ++tries)
+    {
+      auto const moved = engine.run_slice(
+          {.max_instructions = icount{std::numeric_limits<std::uint64_t>::max()},
+           .until_time       = until,
+           .hold_from_until  = true,
+           .exact_idle_stop  = true,
+           .internal_stop    = true,
+           .execute          = false});
+      if(moved.stopped and moved.stopped->reason != stop_reason::time)
+      {
+        break;
+      }
+    }
+    apply_due(slot);
+  }
+
   void accept_incoming(member_slot& slot, std::vector<stamped> fresh)
   {
     if(fresh.empty())
     {
       return;
     }
-    auto const           now = slot.engine->virtual_clock().time();
+    auto const now =
+        std::max(slot.engine->virtual_clock().time(), floor_of(slot).value_or(vtime{}));
     std::vector<stamped> late;
     {
       std::scoped_lock const lock{mutex};
@@ -2556,6 +2624,19 @@ void host::stop_unless_joining()
 auto host::state(member_id who) const noexcept -> host_state
 {
   return core_->members[who]->state.load(std::memory_order_relaxed);
+}
+
+void land_host_input(machine& target)
+{
+  auto* const owner = const_cast<detail::host_core*>(detail::engine_owner);
+  for(auto const& slot : owner->members)
+  {
+    if(slot->engine.get() == &target)
+    {
+      owner->land_input(*slot);
+      return;
+    }
+  }
 }
 
 auto host::owns_engine() const noexcept -> bool

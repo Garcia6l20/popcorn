@@ -620,13 +620,19 @@ struct pty_bridges
 /**
  * @brief Pumps every bridge of @p ptys, as the engine owner: input read under the mutex, sent
  *        after it, output flushed under it again.
+ * @param landing Called once, after the mutex was released and before the first delivery, when
+ *        a bridge has input, a session edge or settling to deliver.
  * @return The warnings to log, after the mutex was released.
  */
+auto pump_all(pty_bridges& ptys, std::function_ref<void()> landing) -> std::vector<pty_warning>;
+
+/** @brief pump_all() with a landing that does nothing, for a machine outside any system. */
 auto pump_all(pty_bridges& ptys) -> std::vector<pty_warning>;
 
 /**
- * @brief pump_all(), then sends each warning to the log sinks of @p engine as a model_warning
- *        of its bridge, as the engine owner between slices. What a sink throws propagates.
+ * @brief pump_all() with core::land_host_input() on @p engine as its landing, then sends each
+ *        warning to the log sinks of @p engine as a model_warning of its bridge, as the engine
+ *        owner between slices. What the landing or a sink throws propagates.
  */
 void pump_and_log(pty_bridges& ptys, core::machine& engine);
 

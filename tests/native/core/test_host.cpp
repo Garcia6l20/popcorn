@@ -4180,6 +4180,11 @@ public:
     gate.notify_all();
   }
 
+  [[nodiscard]] auto input_floor() const -> std::optional<vtime> override
+  {
+    return floor;
+  }
+
   void block_once()
   {
     entered.store(true);
@@ -4199,6 +4204,7 @@ public:
   }
 
   std::move_only_function<void(core::machine&, core::slice_result const&)> on_ran{};
+  std::optional<vtime>                                                     floor{};
   std::atomic<bool>                                                        aborted{false};
   std::atomic<bool>                                                        entered{false};
   std::atomic<bool>                                                        gate{false};
@@ -4255,6 +4261,75 @@ TEST_CASE("a driver goal runs the slices its driver plans and yields when it pla
   std::weak_ptr<test_driver> const released = driver;
   driver.reset();
   CHECK(released.expired());
+}
+
+TEST_CASE(
+    "land_host_input moves a sleeping member to its driver's floor, "
+    "stopping at the next event")
+{
+  for(auto const leg : {0, 1, 2})
+  {
+    CAPTURE(leg);
+    popcorn::testing::machine_fixture<> f{m33(), "idle", core::machine_options{}};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    f.set("pc", sym("idle", "idle_forever"));
+    auto* const module = f.module;
+    auto const  start  = f.target->virtual_clock().time();
+    auto const  until  = vtime{start.ps + 10'000'000'000};
+    auto        driver = std::make_shared<test_driver>(
+        [until](test_driver& self, core::machine&, core::member_driver::earliest_stamp)
+            -> std::optional<core::slice_request> {
+          if(self.plans > 2)
+          {
+            return std::nullopt;
+          }
+          return core::slice_request{
+              .wall_budget    = long_wall,
+              .until_time     = until,
+              .internal_stop  = true,
+              .stop_quiescent = true};
+        });
+    driver->floor = vtime{start.ps + (leg == 2 ? 0 : 1'000'000'000)};
+    std::optional<vtime>       before;
+    std::optional<vtime>       landed;
+    std::optional<std::size_t> dispatched;
+    core::host*                on       = nullptr;
+    auto const                 boundary = [&](core::member_id) {
+      if(driver->plans != 2 or landed)
+      {
+        return;
+      }
+      auto& target = on->member_inline(0);
+      before       = target.virtual_clock().time();
+      if(leg == 1)
+      {
+        std::ignore = module->attached_events().schedule(
+            icount{target.virtual_clock().now().value + 2'000}, 1, 1);
+      }
+      core::land_host_input(target);
+      landed     = target.virtual_clock().time();
+      dispatched = module->event_log.size();
+    };
+    hosted h{std::move(f.target), {}, core::host_hooks{.boundary = boundary}};
+    on = h.on.get();
+    module->event_log.clear();
+    CHECK(h.run(driven(driver)).get().yielded);
+    REQUIRE(landed);
+    CHECK(dispatched == 0);
+    if(leg == 0)
+    {
+      CHECK(*landed == *driver->floor);
+    }
+    else if(leg == 1)
+    {
+      CHECK(landed->ps == before->ps + 2'000 * ps_per_instruction);
+    }
+    else
+    {
+      CHECK(*landed == *before);
+    }
+    CHECK(driver->failures.empty());
+  }
 }
 
 TEST_CASE("a command posted while a driver blocks in plan runs at the next boundary")
