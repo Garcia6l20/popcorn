@@ -1,0 +1,63 @@
+format = 1
+source = "RM0456 Rev 7, chapter 19 Chrom-ART Accelerator controller (DMA2D), 19.5 register description. The SVDs of the STM32U575 and STM32U585 place SB one bit too high, misspell ALPHA and give the set and clear bits a plain read-write access"
+
+[match]
+parts = ["STM32U575*", "STM32U585*"]
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["OPFCCR"]
+fields = ["SB"]
+drop = true
+source = "RM0456 Rev 7, 19.5.14 DMA2D output PFC control register (DMA2D_OPFCCR): SB is bit 8, bits 19:9 are reserved. The SVDs place it at bit 9. Dropped here and added at its position by the next rule, a rule cannot move a field"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["OPFCCR"]
+add = { name = "SB", lsb = 8, width = 1, acc = "read_write", reset = 0 }
+source = "RM0456 Rev 7, 19.5.14 DMA2D output PFC control register (DMA2D_OPFCCR): Bit 8 SB, Swap bytes, rw, reset 0"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["OCOLR_RGB888", "FGCLUT", "BGCLUT"]
+rename = { APLHA = "ALPHA" }
+source = "RM0456 Rev 7, 19.5.15 DMA2D_OCOLR, 19.5.24 DMA2D_FGCLUTx and 19.5.25 DMA2D_BGCLUTx: the alpha field is ALPHA, bits 31:24. The SVDs spell it APLHA"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["CR"]
+fields = ["START", "ABORT"]
+acc = "read_write"
+on_write = "one_to_set"
+source = "RM0456 Rev 7, 19.5.1 DMA2D control register (DMA2D_CR): START and ABORT are rs, software sets them by writing 1, a write of 0 keeps them and hardware clears them. SUSP is rw and stays. The SVDs give read-write with a plain write"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["FGPFCCR"]
+fields = ["START"]
+acc = "read_write"
+on_write = "one_to_set"
+source = "RM0456 Rev 7, 19.5.8 DMA2D foreground PFC control register (DMA2D_FGPFCCR): START, bit 5, is rs, software sets it by writing 1 and hardware clears it. The SVDs give read-write with a plain write"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["BGPFCCR"]
+fields = ["START"]
+acc = "read_write"
+on_write = "one_to_set"
+source = "RM0456 Rev 7, 19.5.10 DMA2D background PFC control register (DMA2D_BGPFCCR): START, bit 5, is rs, software sets it by writing 1 and hardware clears it. The SVDs give read-write with a plain write"
+
+[[fields]]
+instances = ["DMA2D"]
+registers = ["IFCR"]
+fields = ["CCEIF", "CCTCIF", "CAECIF", "CTWIF", "CTCIF", "CTEIF"]
+on_write = "one_to_clear"
+source = "RM0456 Rev 7, 19.5.3 DMA2D interrupt flag clear register (DMA2D_IFCR): all six bits are rc_w1, a write of 1 clears the matching DMA2D_ISR flag. The bit holds no state of its own, so it reads 0, inferred from rc_w1 in the RM0456 abbreviation table, software can read as well as clear this bit by writing 1. The SVDs give a plain read-write that reads back the written value"
+
+[[cross]]
+instances = ["DMA2D", "SEC_DMA2D"]
+reg = "IFCR"
+target_reg = "ISR"
+effect = "clear"
+pairs = { CCEIF = "CEIF", CCTCIF = "CTCIF", CAECIF = "CAEIF", CTWIF = "TWIF", CTCIF = "TCIF", CTEIF = "TEIF" }
+source = "RM0456 Rev 7, 19.5.2 DMA2D interrupt status register (DMA2D_ISR) and 19.5.3 DMA2D_IFCR: programming a clear bit to 1 clears the ISR flag it names. IFCR.CTCIF clears ISR.TCIF, IFCR.CCTCIF clears ISR.CTCIF"
