@@ -186,6 +186,9 @@ dfilter_chain.private.include_dirs.append(private_dir)
 cordic_engine = add_doctest("stm32-cordic-engine", [here / "test_cordic_engine.cpp"], static)
 cordic_engine.private.include_dirs.append(private_dir)
 
+dma2d_engine = add_doctest("stm32-dma2d-engine", [here / "test_dma2d_engine.cpp"], static)
+dma2d_engine.private.include_dirs.append(private_dir)
+
 fmac_filter = add_doctest("stm32-fmac-filter", [here / "test_fmac_filter.cpp"], static)
 fmac_filter.private.include_dirs.append(private_dir)
 
