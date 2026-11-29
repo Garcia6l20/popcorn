@@ -231,9 +231,17 @@ public:
   /**
    * @brief Whether a securable peripheral is Secure, its `<NAME>SEC` bit in a TZSC SECCFGRx.
    * @param unit Index of the peripheral in part_description::peripherals.
-   * @return The bit, empty when no TZSC field names the peripheral.
+   * @return The bit, empty when no TZSC field names the peripheral or its TZSC is not built.
    */
   [[nodiscard]] virtual auto peripheral_secure(std::size_t unit) -> std::optional<bool> = 0;
+
+  /**
+   * @brief Whether a securable peripheral is privileged, its `<NAME>PRIV` bit in a TZSC
+   *        PRIVCFGRx.
+   * @param unit Index of the peripheral in part_description::peripherals.
+   * @return The bit, empty when no TZSC field names the peripheral or its TZSC is not built.
+   */
+  [[nodiscard]] virtual auto peripheral_privileged(std::size_t unit) -> std::optional<bool> = 0;
 
 protected:
   /** @brief Destroys the interface, only through its model. */
@@ -282,7 +290,8 @@ protected:
 
 /**
  * @brief Security of a peripheral of the part under TrustZone: its TZSC bit when a TZSC field
- *        names it, else the security feature of its TrustZone-aware model.
+ *        names it, else the security feature of its TrustZone-aware model. Without TrustZone no
+ *        TZSC exists and the answer is false.
  * @param peers Models of the machine.
  * @param part Description.
  * @param unit Index of the peripheral in part_description::peripherals.
@@ -290,6 +299,21 @@ protected:
  */
 [[nodiscard]] auto
     unit_secure(peer_directory const& peers, part_description const& part, std::size_t unit)
+        -> bool;
+
+/**
+ * @brief Privilege of a peripheral of the part under TrustZone: its TZSC `<NAME>PRIV` bit when a
+ *        TZSC field names it. A bus master of the peripheral issues its transactions with it,
+ *        RM0456 3.5. Without TrustZone no TZSC exists and the answer is false, while the default
+ *        `bus_attrs` is privileged, so a bus master states its own TZEN=0 branch.
+ * @param peers Models of the machine.
+ * @param part Description.
+ * @param unit Index of the peripheral in part_description::peripherals.
+ * @return Whether it is privileged, false when no TZSC field names it or the models are not
+ *         built yet.
+ */
+[[nodiscard]] auto
+    unit_privileged(peer_directory const& peers, part_description const& part, std::size_t unit)
         -> bool;
 
 /**

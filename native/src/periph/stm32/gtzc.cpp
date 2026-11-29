@@ -716,6 +716,25 @@ public:
     return rule.sec.of(regs->peek(rule.sec.offset)) != 0;
   }
 
+  [[nodiscard]] auto peripheral_privileged(std::size_t unit) -> std::optional<bool> override
+  {
+    if(not resolved_)
+    {
+      resolve();
+    }
+    if(unit >= rules_.size() or not rules_[unit].present)
+    {
+      return std::nullopt;
+    }
+    auto const& rule = rules_[unit];
+    auto const* regs = owners_[rule.owner];
+    if(regs == nullptr)
+    {
+      return std::nullopt;
+    }
+    return rule.priv.of(regs->peek(rule.priv.offset)) != 0;
+  }
+
 private:
   [[nodiscard]] auto word_at(std::uint32_t offset) const -> tzsc_word const*
   {
@@ -1678,6 +1697,21 @@ auto unit_secure(peer_directory const& peers, part_description const& part, std:
   auto const* const owner = peers.find(part.peripherals[unit].name);
   auto const* const aware = dynamic_cast<trustzone_aware const*>(owner);
   return aware != nullptr and aware->secure_function();
+}
+
+auto unit_privileged(peer_directory const& peers, part_description const&, std::size_t unit) -> bool
+{
+  for(auto* const peer : peers.all())
+  {
+    if(auto* const firewall = dynamic_cast<peripheral_security*>(peer))
+    {
+      if(auto const privileged = firewall->peripheral_privileged(unit))
+      {
+        return *privileged;
+      }
+    }
+  }
+  return false;
 }
 
 void illegal_event::raise(peer_directory const& peers, std::size_t unit, initiator by)

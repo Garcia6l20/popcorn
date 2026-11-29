@@ -68,6 +68,11 @@ public:
     return ctx_.services;
   }
 
+  [[nodiscard]] auto peers() const -> periph::peer_directory&
+  {
+    return ctx_.peers;
+  }
+
 private:
   periph::model_context& ctx_;
 };
@@ -111,10 +116,12 @@ struct on_u575
     return u575();
   }
 
+  static constexpr stm32::gtzc_variant         variant            = stm32::u5_gtzc;
   static constexpr std::string_view            host               = "LPGPIO1";
   static constexpr std::string_view            lock_register      = "CFGLOCKR1";
   static constexpr std::uint32_t               mpcbb1_superblocks = 12;
   static constexpr std::uint32_t               lock_mask          = 0xfff;
+  static constexpr std::size_t                 securable_units    = 69;
   static constexpr popcorn::testing::clock_bit gtzc1_mpcbb1{"AHB1ENR", "GTZC1EN"};
   static constexpr popcorn::testing::clock_bit gtzc1_tzic{"AHB1ENR", "GTZC1EN"};
   static constexpr popcorn::testing::clock_bit gtzc1_tzsc{"AHB1ENR", "GTZC1EN"};
@@ -128,10 +135,12 @@ struct on_h573
     return h573();
   }
 
+  static constexpr stm32::gtzc_variant         variant            = stm32::h5_gtzc;
   static constexpr std::string_view            host               = "OTFDEC1";
   static constexpr std::string_view            lock_register      = "CFGLOCK1";
   static constexpr std::uint32_t               mpcbb1_superblocks = 16;
   static constexpr std::uint32_t               lock_mask          = 0xffff;
+  static constexpr std::size_t                 securable_units    = 80;
   static constexpr popcorn::testing::clock_bit gtzc1_mpcbb1{"AHB1ENR", "TZSC1EN"};
   static constexpr popcorn::testing::clock_bit gtzc1_tzic{"AHB1ENR", "TZSC1EN"};
   static constexpr popcorn::testing::clock_bit gtzc1_tzsc{"AHB1ENR", "TZSC1EN"};
@@ -397,6 +406,197 @@ TEST_CASE_TEMPLATE(
   CHECK(r.peek("GTZC1_TZIC", "SR1") == r.bit("GTZC1_TZIC", "SR1", "TIM2F"));
   r.write("TIM2", "CR1", 0x1, bus_attrs{.by = initiator::dma, .secure = true});
   CHECK(r.peek("TIM2", "CR1") == 0x1);
+}
+
+auto firewall_of(periph::peer_directory const& peers) -> stm32::peripheral_security*
+{
+  for(auto* const peer : peers.all())
+  {
+    if(auto* const found = dynamic_cast<stm32::peripheral_security*>(peer))
+    {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+TEST_CASE_TEMPLATE(
+    "RM0456 5.6.2 and 5.6.5: the TZSC privilege of TIM2 reads from its PRIVCFGR1 bit, apart from "
+    "its SECCFGR1 bit",
+    P,
+    on_u575,
+    on_h573)
+{
+  rig const  r{P{}, true};
+  auto const tim2 = stm32::unit_named(P::part(), "TIM2");
+  REQUIRE(tim2.has_value());
+  auto&       peers    = r.bus->peers();
+  auto* const firewall = firewall_of(peers);
+  REQUIRE(firewall != nullptr);
+  popcorn::testing::enable_clocks(*r.target, {P::gtzc1_tzsc, P::tim2});
+  auto const sec  = r.bit("GTZC1_TZSC", "SECCFGR1", "TIM2SEC");
+  auto const priv = r.bit("GTZC1_TZSC", "PRIVCFGR1", "TIM2PRIV");
+
+  CHECK(firewall->peripheral_privileged(*tim2) == std::optional{false});
+  CHECK_FALSE(stm32::unit_privileged(peers, P::part(), *tim2));
+
+  r.write("GTZC1_TZSC", "PRIVCFGR1", priv, secure_priv);
+  CHECK(firewall->peripheral_privileged(*tim2) == std::optional{true});
+  CHECK(stm32::unit_privileged(peers, P::part(), *tim2));
+  CHECK_FALSE(stm32::unit_secure(peers, P::part(), *tim2));
+
+  r.write("GTZC1_TZSC", "PRIVCFGR1", 0, secure_priv);
+  CHECK(firewall->peripheral_privileged(*tim2) == std::optional{false});
+  CHECK_FALSE(stm32::unit_privileged(peers, P::part(), *tim2));
+
+  r.write("GTZC1_TZSC", "SECCFGR1", sec, secure_priv);
+  CHECK(stm32::unit_secure(peers, P::part(), *tim2));
+  CHECK_FALSE(stm32::unit_privileged(peers, P::part(), *tim2));
+
+  r.write("GTZC1_TZSC", "PRIVCFGR1", priv, secure_priv);
+  CHECK(stm32::unit_secure(peers, P::part(), *tim2));
+  CHECK(stm32::unit_privileged(peers, P::part(), *tim2));
+}
+
+TEST_CASE_TEMPLATE(
+    "RM0456 3.5: a peripheral no TZSC field names has no privilege answer and is unprivileged",
+    P,
+    on_u575,
+    on_h573)
+{
+  rig const   r{P{}, true};
+  auto&       peers    = r.bus->peers();
+  auto* const firewall = firewall_of(peers);
+  REQUIRE(firewall != nullptr);
+  for(auto const name : {"GTZC1_TZSC", "GTZC1_TZIC", "SCB"})
+  {
+    CAPTURE(name);
+    auto const index = stm32::unit_named(P::part(), name);
+    if(not index)
+    {
+      continue;
+    }
+    CHECK_FALSE(firewall->peripheral_privileged(*index).has_value());
+    CHECK_FALSE(firewall->peripheral_secure(*index).has_value());
+    CHECK_FALSE(stm32::unit_privileged(peers, P::part(), *index));
+  }
+  CHECK_FALSE(firewall->peripheral_privileged(P::part().peripherals.size()).has_value());
+}
+
+TEST_CASE_TEMPLATE(
+    "RM0456 5.6.2 and 5.6.5: every securable peripheral of the TZSC answers its privilege from a "
+    "PRIV bit paired with its SEC bit",
+    P,
+    on_u575,
+    on_h573)
+{
+  rig const   r{P{}, true};
+  auto&       peers    = r.bus->peers();
+  auto* const firewall = firewall_of(peers);
+  REQUIRE(firewall != nullptr);
+  std::size_t named = 0;
+  for(auto const& field : stm32::gtzc_fields(P::part(), P::variant))
+  {
+    if(field.target != stm32::gtzc_target::peripheral or not field.owner.ends_with("_TZSC"))
+    {
+      continue;
+    }
+    CAPTURE(field.owner);
+    CAPTURE(field.field);
+    REQUIRE(field.field.ends_with("SEC"));
+    REQUIRE(field.reg.starts_with("SECCFGR"));
+    auto const  priv_register = "PRIVCFGR" + field.reg.substr(std::string_view{"SECCFGR"}.size());
+    auto const  priv_field    = field.field.substr(0, field.field.size() - 3) + "PRIV";
+    auto const* paired        = popcorn::find_register(unit(field.owner, P::part()), priv_register);
+    REQUIRE(paired != nullptr);
+    auto const priv = std::ranges::find(paired->fields, priv_field, &popcorn::field_desc::name);
+    REQUIRE(priv != paired->fields.end());
+    REQUIRE(priv->width == 1);
+    auto&      owner  = r.target->peripheral(field.owner);
+    auto const offset = paired->offset & ~3u;
+    auto const word   = owner.peek(offset);
+    for(auto const index : field.units)
+    {
+      CHECK(firewall->peripheral_secure(index).has_value());
+      CHECK(firewall->peripheral_privileged(index) == std::optional{false});
+      owner.poke(offset, word | (std::uint32_t{1} << priv->lsb));
+      CHECK(firewall->peripheral_privileged(index) == std::optional{true});
+      owner.poke(offset, word);
+      ++named;
+    }
+  }
+  CHECK(named == P::securable_units);
+}
+
+TEST_CASE("RM0456 5.6.5: each TZSC of the U575 answers its own privilege bits, GTZC2 for LPUART1")
+{
+  rig const r{true};
+  popcorn::testing::enable_clocks(
+      *r.target, {
+                     on_u575::gtzc1_tzsc, {"AHB3ENR", "GTZC2EN"}
+  });
+  auto&      peers  = r.bus->peers();
+  auto const tim2   = stm32::unit_named(u575(), "TIM2");
+  auto const lpuart = stm32::unit_named(u575(), "LPUART1");
+  REQUIRE(tim2.has_value());
+  REQUIRE(lpuart.has_value());
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *lpuart));
+
+  r.write("GTZC1_TZSC", "PRIVCFGR1", r.bit("GTZC1_TZSC", "PRIVCFGR1", "TIM2PRIV"), secure_priv);
+  CHECK(stm32::unit_privileged(peers, u575(), *tim2));
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *lpuart));
+
+  r.write("GTZC2_TZSC", "PRIVCFGR1", r.bit("GTZC2_TZSC", "PRIVCFGR1", "LPUART1PRIV"), secure_priv);
+  CHECK(stm32::unit_privileged(peers, u575(), *lpuart));
+  CHECK(stm32::unit_privileged(peers, u575(), *tim2));
+
+  r.write("GTZC1_TZSC", "PRIVCFGR1", 0, secure_priv);
+  CHECK(stm32::unit_privileged(peers, u575(), *lpuart));
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *tim2));
+}
+
+TEST_CASE("RM0456 3.5: the units of one TZSC field, DCMI and PSSI, answer the same privilege")
+{
+  rig const r{true};
+  popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_tzsc});
+  auto&      peers = r.bus->peers();
+  auto const dcmi  = stm32::unit_named(u575(), "DCMI");
+  auto const pssi  = stm32::unit_named(u575(), "PSSI");
+  REQUIRE(dcmi.has_value());
+  REQUIRE(pssi.has_value());
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *dcmi));
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *pssi));
+  r.write("GTZC1_TZSC", "PRIVCFGR3", r.bit("GTZC1_TZSC", "PRIVCFGR3", "DCMIPRIV"), secure_priv);
+  CHECK(stm32::unit_privileged(peers, u575(), *dcmi));
+  CHECK(stm32::unit_privileged(peers, u575(), *pssi));
+}
+
+TEST_CASE("RM0456 3.5: without TrustZone no TZSC exists and no peripheral is privileged")
+{
+  rig const  r{false};
+  auto&      peers = r.bus->peers();
+  auto const tim2  = stm32::unit_named(u575(), "TIM2");
+  REQUIRE(tim2.has_value());
+  CHECK(firewall_of(peers) == nullptr);
+  CHECK_FALSE(stm32::unit_privileged(peers, u575(), *tim2));
+  CHECK_FALSE(stm32::unit_secure(peers, u575(), *tim2));
+}
+
+TEST_CASE("RM0456 3.5: the privilege reads after a restore into a machine that never reset")
+{
+  rig const first{true};
+  popcorn::testing::enable_clocks(*first.target, {on_u575::gtzc1_tzsc});
+  auto const tim2 = stm32::unit_named(u575(), "TIM2");
+  REQUIRE(tim2.has_value());
+  first.write(
+      "GTZC1_TZSC", "PRIVCFGR1", first.bit("GTZC1_TZSC", "PRIVCFGR1", "TIM2PRIV"), secure_priv);
+  CHECK(stm32::unit_privileged(first.bus->peers(), u575(), *tim2));
+  auto const saved =
+      core::snapshot{core::decode_snapshot(core::encode_snapshot(first.target->snapshot().data()))};
+
+  rig const second{u575(), true, "LPGPIO1", {}, popcorn::arch::fault_policy::stop, false};
+  second.target->restore(saved);
+  CHECK(stm32::unit_privileged(second.bus->peers(), u575(), *tim2));
 }
 
 TEST_CASE_TEMPLATE(
