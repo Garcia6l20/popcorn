@@ -1,3 +1,4 @@
+#include "dma2d_engine.hpp"
 #include "dma2d_rows.hpp"
 #include "model_base.hpp"
 
@@ -17,11 +18,23 @@ namespace popcorn::periph::stm32
 {
 namespace
 {
-constexpr std::uint32_t clut_first      = 0x400;
-constexpr std::uint32_t clut_bank_bytes = 0x400;
-constexpr std::uint32_t clut_bank_words = 256;
-constexpr unsigned      clut_banks      = 2;
-constexpr std::uint32_t clut_end        = clut_first + clut_banks * clut_bank_bytes;
+namespace pix = popcorn::periph::stm32::dma2d;
+
+constexpr std::uint32_t clut_first       = 0x400;
+constexpr std::uint32_t clut_bank_bytes  = 0x400;
+constexpr std::uint32_t clut_bank_words  = 256;
+constexpr unsigned      clut_banks       = 2;
+constexpr std::uint32_t clut_end         = clut_first + clut_banks * clut_bank_bytes;
+constexpr std::uint32_t last_mode        = 5;
+constexpr std::uint32_t last_input       = 10;
+constexpr std::uint32_t last_output      = 4;
+constexpr std::uint32_t reserved_alpha   = 3;
+constexpr std::uint32_t memory_to_memory = 0;
+constexpr std::uint32_t with_pfc         = 1;
+constexpr std::uint32_t blend            = 2;
+constexpr std::uint32_t register_fill    = 3;
+constexpr std::uint32_t blend_fixed_fg   = 4;
+constexpr std::uint32_t blend_fixed_bg   = 5;
 
 struct dma2d_state
 {
@@ -30,9 +43,127 @@ struct dma2d_state
   friend auto operator==(dma2d_state const&, dma2d_state const&) -> bool = default;
 };
 
+struct layer_config
+{
+  std::uint32_t format{};
+  std::uint32_t alpha_mode{};
+  std::uint32_t address{};
+  std::uint32_t offset{};
+};
+
+struct transfer_config
+{
+  std::uint32_t mode{};
+  bool          byte_offsets{};
+  std::uint32_t pixels{};
+  std::uint32_t lines{};
+  layer_config  fg;
+  layer_config  bg;
+  std::uint32_t output_format{};
+  std::uint32_t output_address{};
+  std::uint32_t output_offset{};
+  bool          swap_bytes{};
+};
+
+struct clut_config
+{
+  std::uint32_t address{};
+  bool          rgb888{};
+};
+
 constexpr auto clut_name(std::uint32_t offset) -> std::string_view
 {
   return offset < clut_first + clut_bank_bytes ? "FGCLUT" : "BGCLUT";
+}
+
+constexpr auto alignment(unsigned bits) -> std::uint32_t
+{
+  return bits == 32 ? 4 : bits == 16 ? 2 : 1;
+}
+
+constexpr auto fetches_foreground(std::uint32_t mode) -> bool
+{
+  return mode == memory_to_memory or mode == with_pfc or mode == blend or mode == blend_fixed_bg;
+}
+
+constexpr auto fetches_background(std::uint32_t mode) -> bool
+{
+  return mode == blend or mode == blend_fixed_fg;
+}
+
+constexpr auto four_bit(std::uint32_t format) -> bool
+{
+  return format == static_cast<std::uint32_t>(pix::in_format::l4)
+      or format == static_cast<std::uint32_t>(pix::in_format::a4);
+}
+
+constexpr auto layer_valid(layer_config const& layer, transfer_config const& transfer) -> bool
+{
+  if(layer.format > last_input or layer.alpha_mode == reserved_alpha)
+  {
+    return false;
+  }
+  auto const bits = pix::bits_per_pixel(static_cast<pix::in_format>(layer.format));
+  if(layer.address % alignment(bits) != 0)
+  {
+    return false;
+  }
+  if(four_bit(layer.format))
+  {
+    auto const offset = transfer.byte_offsets ? 0 : layer.offset;
+    return transfer.pixels % 2 == 0 and offset % 2 == 0;
+  }
+  return true;
+}
+
+constexpr auto output_bits(transfer_config const& transfer) -> unsigned
+{
+  return transfer.mode == memory_to_memory
+           ? pix::bits_per_pixel(static_cast<pix::in_format>(transfer.fg.format))
+           : pix::bits_per_pixel(static_cast<pix::out_format>(transfer.output_format));
+}
+
+constexpr auto output_valid(transfer_config const& transfer) -> bool
+{
+  if(transfer.mode != memory_to_memory and transfer.output_format > last_output)
+  {
+    return false;
+  }
+  auto const bits = output_bits(transfer);
+  if(transfer.mode != memory_to_memory
+     and transfer.mode != blend_fixed_fg
+     and transfer.output_address % alignment(bits) != 0)
+  {
+    return false;
+  }
+  if(not transfer.swap_bytes)
+  {
+    return true;
+  }
+  auto const line_bits = transfer.output_offset * (transfer.byte_offsets ? 8u : bits);
+  return transfer.pixels % 2 == 0 and transfer.output_address % 2 == 0 and line_bits % 16 == 0;
+}
+
+constexpr auto transfer_valid(transfer_config const& transfer) -> bool
+{
+  if(transfer.mode > last_mode or transfer.pixels == 0 or transfer.lines == 0)
+  {
+    return false;
+  }
+  if(fetches_foreground(transfer.mode) and not layer_valid(transfer.fg, transfer))
+  {
+    return false;
+  }
+  if(fetches_background(transfer.mode) and not layer_valid(transfer.bg, transfer))
+  {
+    return false;
+  }
+  return output_valid(transfer);
+}
+
+constexpr auto clut_valid(clut_config const& clut) -> bool
+{
+  return clut.rgb888 or clut.address % 4 == 0;
 }
 
 struct layer_regs
@@ -41,6 +172,9 @@ struct layer_regs
   reg_ref   offset;
   reg_ref   pfc;
   reg_ref   clut_memory;
+  field_ref format;
+  field_ref alpha_mode;
+  field_ref clut_format;
   field_ref clut_start;
 };
 
@@ -67,9 +201,9 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
 
 /**
  * @brief Chrom-ART accelerator of the STM32U575 and STM32U585, RM0456 chapter 19: the registers,
- *        the flags and `DMA2D_IRQn` and the two CLUT memories. A START that no running block
- *        refuses keeps START set, logs one warning and raises model_error under
- *        strict_peripherals.
+ *        the flags and `DMA2D_IRQn`, the two CLUT memories and the configuration check of a
+ *        START. A START that passes the check and that no running block refuses keeps START set,
+ *        logs one warning and raises model_error under strict_peripherals.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -83,9 +217,16 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        and never cleared by a written 0.
  *
  *        A START of a data transfer while a CLUT loading runs, or of a CLUT loading while another
- *        loading or a data transfer runs, clears START and sets no flag, inferred. A data START
- *        refused this way also clears `ABORT` and `SUSP`, a refused CLUT loading START leaves
- *        them, inferred.
+ *        loading or a data transfer runs, clears START and sets no flag whatever its configuration,
+ *        inferred. A START that fails the configuration check of RM0456 19.3.13 sets `CEIF`, clears
+ *        START and leaves memory untouched. A data START that fails the check, and one refused as
+ *        busy, also clears `ABORT` and `SUSP`, a refused CLUT loading START leaves them, inferred.
+ *        The check reads the foreground registers in modes 0, 1, 2 and 5 and the background
+ *        registers in modes 2 and 4, inferred from the conflicting lists of 19.3.13. It checks
+ *        `OPFCCR.CM` in modes 1 to 5 and the alignment of `OMAR` against it in modes 1, 2, 3 and 5.
+ *        An RGB888 pixel and a 24-bit CLUT entry need byte alignment, inferred. A reserved `AM` of
+ *        a fetched layer is a configuration error, inferred. `LO[15:14]` of a line offset in
+ *        pixels, multiples of 16384 pixels, change none of these checks.
  *
  *        `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800, their first word is the
  *        register of that name. A 32-bit access reaches their words. A byte or half-word write
@@ -140,6 +281,7 @@ private:
       std::uint32_t    offset,
       std::uint32_t    old,
       std::string      what);
+  void               set_flag(field_ref flag);
   void               update_interrupt();
   void               restore_reset_values();
   void               store_clut(std::uint32_t index, std::uint32_t value);
@@ -149,6 +291,8 @@ private:
       clut_write(std::uint32_t offset, std::uint8_t size, std::uint32_t value, access_ctx access)
           -> std::expected<void, bus_error>;
   [[nodiscard]] auto clut_busy() const -> bool;
+  [[nodiscard]] auto read_transfer() const -> transfer_config;
+  [[nodiscard]] auto read_layer(layer_regs const& layer) const -> layer_config;
 
   dma2d_variant                 variant_;
   register_file&                regs_;
@@ -159,12 +303,19 @@ private:
   std::array<interrupt_pair, 6> pairs_{};
   reg_ref                       control_;
   reg_ref                       clear_;
+  reg_ref                       output_memory_;
+  reg_ref                       output_offset_;
   std::array<reg_ref, 2>        clut_window_{};
   field_ref                     mode_;
   field_ref                     byte_offsets_;
   field_ref                     start_;
   field_ref                     abort_;
   field_ref                     suspend_;
+  field_ref                     pixels_;
+  field_ref                     line_count_;
+  field_ref                     output_format_;
+  field_ref                     swap_bytes_;
+  field_ref                     config_error_;
   bool                          transfer_logged_{};
   bool                          clut_logged_{};
   bool                          narrow_logged_{};
@@ -203,8 +354,11 @@ dma2d_model::dma2d_model(
     dma2d_variant const&   variant)
     : dispatch_model{ctx, desc, "DMA2D", dma2d_writes}, variant_{variant}, regs_{ctx.regs},
       line_{irq("DMA2D_IRQn")}, clears_{crosses_from("IFCR")}, control_{reg("CR")},
-      clear_{reg("IFCR")}, mode_{field("CR", "MODE")}, byte_offsets_{field("CR", "LOM")},
-      start_{field("CR", "START")}, abort_{field("CR", "ABORT")}, suspend_{field("CR", "SUSP")}
+      clear_{reg("IFCR")}, output_memory_{reg("OMAR")}, output_offset_{reg("OOR")},
+      mode_{field("CR", "MODE")}, byte_offsets_{field("CR", "LOM")}, start_{field("CR", "START")},
+      abort_{field("CR", "ABORT")}, suspend_{field("CR", "SUSP")}, pixels_{field("NLR", "PL")},
+      line_count_{field("NLR", "NL")}, output_format_{field("OPFCCR", "CM")},
+      swap_bytes_{field("OPFCCR", "SB")}, config_error_{field("ISR", "CEIF")}
 {
   if(clears_.size() != flag_names.size())
   {
@@ -221,6 +375,9 @@ dma2d_model::dma2d_model(
         .offset      = reg(name("OR")),
         .pfc         = reg(name("PFCCR")),
         .clut_memory = reg(name("CMAR")),
+        .format      = field(name("PFCCR"), "CM"),
+        .alpha_mode  = field(name("PFCCR"), "AM"),
+        .clut_format = field(name("PFCCR"), "CCM"),
         .clut_start  = field(name("PFCCR"), "START")};
     clut_window_[bank] = reg(name("CLUT"));
     auto const pfc     = name("PFCCR");
@@ -405,6 +562,36 @@ auto dma2d_model::clut_busy() const -> bool
       layers_, [&](layer_regs const& layer) { return get(regs_, layer.clut_start) != 0; });
 }
 
+auto dma2d_model::read_layer(layer_regs const& layer) const -> layer_config
+{
+  return {
+      .format     = get(regs_, layer.format),
+      .alpha_mode = get(regs_, layer.alpha_mode),
+      .address    = regs_.peek(layer.memory.offset),
+      .offset     = regs_.peek(layer.offset.offset) & 0xFFFFu};
+}
+
+auto dma2d_model::read_transfer() const -> transfer_config
+{
+  return {
+      .mode           = get(regs_, mode_),
+      .byte_offsets   = get(regs_, byte_offsets_) != 0,
+      .pixels         = get(regs_, pixels_),
+      .lines          = get(regs_, line_count_),
+      .fg             = read_layer(layers_[0]),
+      .bg             = read_layer(layers_[1]),
+      .output_format  = get(regs_, output_format_),
+      .output_address = regs_.peek(output_memory_.offset),
+      .output_offset  = regs_.peek(output_offset_.offset) & 0xFFFFu,
+      .swap_bytes     = get(regs_, swap_bytes_) != 0};
+}
+
+void dma2d_model::set_flag(field_ref flag)
+{
+  update(regs_, flag, 1);
+  update_interrupt();
+}
+
 void dma2d_model::update_interrupt()
 {
   auto active = false;
@@ -444,6 +631,12 @@ void dma2d_model::data_start(std::uint32_t old)
     refuse_start();
     return;
   }
+  if(not transfer_valid(read_transfer()))
+  {
+    set_flag(config_error_);
+    refuse_start();
+    return;
+  }
   unsupported_start(
       transfer_logged_, "CR", control_.offset, old,
       std::format(
@@ -471,10 +664,18 @@ void dma2d_model::clut_control_written(unsigned bank, std::uint32_t old, std::ui
   regs_.poke(layer.pfc.offset, start.with(now, start.of(old) | start.of(now)));
   if(start.of(old) == 0 and start.of(now) != 0)
   {
+    auto const config = clut_config{
+        .address = regs_.peek(layer.clut_memory.offset),
+        .rgb888  = get(regs_, layer.clut_format) != 0};
     if(get(regs_, start_) != 0 or std::ranges::any_of(layers_, [&](layer_regs const& other) {
          return &other != &layer and get(regs_, other.clut_start) != 0;
        }))
     {
+      refuse_clut_start(bank);
+    }
+    else if(not clut_valid(config))
+    {
+      set_flag(config_error_);
       refuse_clut_start(bank);
     }
     else

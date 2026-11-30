@@ -32,6 +32,21 @@ def test_the_dma2d_has_a_builtin_model(part: str) -> None:
 
 
 @pytest.mark.parametrize("part", PARTS)
+def test_a_start_with_no_lines_sets_the_configuration_error_flag(part: str) -> None:
+    m = machine(part)
+    dma2d = m.periph.DMA2D
+    assert dma2d.ISR.read() == 0
+    dma2d.CR.write(3 << 16)
+    dma2d.NLR.write(16 << 16)
+    dma2d.CR.write((3 << 16) | 1)
+    assert dma2d.ISR.read() == CEIF
+    assert dma2d.CR.read() == 3 << 16
+    dma2d.IFCR.write(CEIF)
+    assert dma2d.ISR.read() == 0
+    assert dma2d.IFCR.read() == 0
+
+
+@pytest.mark.parametrize("part", PARTS)
 def test_ifcr_clears_a_flag_through_the_register_views(part: str) -> None:
     m = machine(part)
     dma2d = m.periph.DMA2D

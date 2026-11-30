@@ -211,6 +211,144 @@ constexpr std::array<std::uint32_t, 20> register_offsets{
     cr,     isr,    ifcr,   fgmar,  fgor,  bgmar, bgor, fgpfccr, fgcolr, bgpfccr,
     bgcolr, fgcmar, bgcmar, opfccr, ocolr, omar,  oor,  nlr,     lwr,    amtcr};
 
+constexpr std::uint32_t no_mode    = 0;
+constexpr std::uint32_t every_mode = 0x3F;
+constexpr std::uint32_t fg_modes   = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5);
+constexpr std::uint32_t bg_modes   = (1u << 2) | (1u << 4);
+constexpr std::uint32_t out_modes  = 0x3E;
+constexpr std::uint32_t addr_modes = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5);
+
+struct condition
+{
+  std::string_view name;
+  void (*apply)(config&);
+  std::uint32_t modes;
+};
+
+auto conditions() -> std::vector<condition>
+{
+  std::vector<condition> list;
+  auto const add = [&](std::string_view name, std::uint32_t modes, void (*apply)(config&)) {
+    list.push_back({name, apply, modes});
+  };
+  add("NL is 0", every_mode, [](config& c) { c.lines = 0; });
+  add("PL is 0", every_mode, [](config& c) { c.pixels = 0; });
+  add("the foreground CM is 11", fg_modes, [](config& c) { c.fg_format = 11; });
+  add("the foreground CM is 15", fg_modes, [](config& c) { c.fg_format = 15; });
+  add("FGMAR is misaligned for ARGB8888", fg_modes, [](config& c) { c.fg_address += 2; });
+  add("FGMAR is odd for RGB565", fg_modes, [](config& c) {
+    c.fg_format = 2;
+    c.fg_address += 1;
+  });
+  add("FGMAR is odd for RGB888, inferred byte alignment", no_mode, [](config& c) {
+    c.fg_format = 1;
+    c.fg_address += 1;
+  });
+  add("the foreground L4 has an odd PL", fg_modes, [](config& c) {
+    c.fg_format = 8;
+    c.pixels    = 7;
+  });
+  add("the foreground A4 has an odd PL", fg_modes, [](config& c) {
+    c.fg_format = 10;
+    c.pixels    = 7;
+  });
+  add("the foreground L4 has an odd LO in pixels", fg_modes, [](config& c) {
+    c.fg_format = 8;
+    c.fg_offset = 3;
+  });
+  add("the foreground L4 has an odd LO in bytes", no_mode, [](config& c) {
+    c.fg_format = 8;
+    c.fg_offset = 3;
+    c.bytes     = true;
+  });
+  add("the foreground L4 LO bit 14 is ignored in pixels", no_mode, [](config& c) {
+    c.fg_format = 8;
+    c.fg_offset = 0x4000;
+  });
+  add("the foreground L4 LO bit 14 and an odd low part", fg_modes, [](config& c) {
+    c.fg_format = 8;
+    c.fg_offset = 0x4001;
+  });
+  add("the foreground AM is reserved", fg_modes, [](config& c) { c.fg_alpha = 3; });
+  add("the background CM is 11", bg_modes, [](config& c) { c.bg_format = 11; });
+  add("BGMAR is misaligned for ARGB8888", bg_modes, [](config& c) { c.bg_address += 2; });
+  add("BGMAR is odd for ARGB4444", bg_modes, [](config& c) {
+    c.bg_format = 4;
+    c.bg_address += 1;
+  });
+  add("the background A4 has an odd PL", bg_modes, [](config& c) {
+    c.bg_format = 10;
+    c.pixels    = 7;
+  });
+  add("the background L4 has an odd LO in pixels", bg_modes, [](config& c) {
+    c.bg_format = 8;
+    c.bg_offset = 1;
+  });
+  add("the background AM is reserved", bg_modes, [](config& c) { c.bg_alpha = 3; });
+  add("OPFCCR CM is 5", out_modes, [](config& c) { c.out_format = 5; });
+  add("OPFCCR CM is 7", out_modes, [](config& c) { c.out_format = 7; });
+  add("OMAR is misaligned for ARGB8888", addr_modes, [](config& c) { c.out_address += 2; });
+  add("OMAR is odd for RGB565", addr_modes, [](config& c) {
+    c.out_format = 2;
+    c.out_address += 1;
+  });
+  add("OMAR is odd for RGB888, inferred byte alignment", no_mode, [](config& c) {
+    c.out_format = 1;
+    c.out_address += 1;
+  });
+  add("SB with an odd PL for RGB565", every_mode, [](config& c) {
+    c.out_format = 2;
+    c.pixels     = 7;
+    c.swap       = true;
+  });
+  add("SB with an odd PL for RGB888", every_mode, [](config& c) {
+    c.out_format = 1;
+    c.fg_format  = 1;
+    c.pixels     = 7;
+    c.swap       = true;
+  });
+  add("SB with an odd OMAR", every_mode, [](config& c) {
+    c.out_format = 1;
+    c.fg_format  = 1;
+    c.out_address += 1;
+    c.swap = true;
+  });
+  add("SB with an odd OOR in bytes", every_mode, [](config& c) {
+    c.out_format = 2;
+    c.out_offset = 3;
+    c.bytes      = true;
+    c.swap       = true;
+  });
+  add("SB with an odd OOR in RGB888 pixels", every_mode, [](config& c) {
+    c.out_format = 1;
+    c.fg_format  = 1;
+    c.out_offset = 1;
+    c.swap       = true;
+  });
+  add("SB with an even PL, OMAR and OOR", no_mode, [](config& c) {
+    c.out_format = 1;
+    c.fg_format  = 1;
+    c.out_offset = 2;
+    c.swap       = true;
+  });
+  return list;
+}
+
+void expect_outcome(rig const& r, config const& c, bool error)
+{
+  r.pulse_reset();
+  r.launch(c);
+  if(error)
+  {
+    CHECK(r.read(isr) == ceif);
+    CHECK((r.read(cr) & start) == 0);
+  }
+  else
+  {
+    CHECK(r.read(isr) == 0);
+    CHECK((r.read(cr) & start) != 0);
+  }
+}
 }
 
 TEST_CASE("DMA2D registers and CLUT words read their reset values on both lines")
@@ -438,6 +576,120 @@ TEST_CASE("a CLUT loading START locks CS and CCM of its own bank and OCOLR and b
   }
 }
 
+TEST_CASE(
+    "each configuration error of RM0456 19.3.13 sets CEIF in the modes that check it, inferred")
+{
+  rig const r;
+  for(auto const& entry : conditions())
+  {
+    for(auto m = 0u; m < 6; ++m)
+    {
+      CAPTURE(entry.name);
+      CAPTURE(m);
+      config c{.mode = m};
+      entry.apply(c);
+      expect_outcome(r, c, ((entry.modes >> m) & 1u) != 0);
+    }
+  }
+}
+
+TEST_CASE("a MODE of 6 or 7 sets CEIF and clears START")
+{
+  rig const r;
+  for(auto const m : {6u, 7u})
+  {
+    CAPTURE(m);
+    expect_outcome(r, {.mode = m}, true);
+  }
+}
+
+TEST_CASE("every mode takes a valid configuration")
+{
+  rig const r;
+  for(auto m = 0u; m < 6; ++m)
+  {
+    CAPTURE(m);
+    expect_outcome(r, {.mode = m}, false);
+  }
+}
+
+TEST_CASE("every input format, output format and AM of RM0456 19.5 is accepted")
+{
+  rig const r;
+  for(auto const m : {0u, 1u, 2u, 5u})
+  {
+    for(auto cm = 0u; cm <= 10; ++cm)
+    {
+      CAPTURE(m);
+      CAPTURE(cm);
+      expect_outcome(r, {.mode = m, .fg_format = cm}, false);
+    }
+    for(auto am = 0u; am <= 2; ++am)
+    {
+      CAPTURE(m);
+      CAPTURE(am);
+      expect_outcome(r, {.mode = m, .fg_alpha = am}, false);
+    }
+  }
+  for(auto const m : {2u, 4u})
+  {
+    for(auto cm = 0u; cm <= 10; ++cm)
+    {
+      CAPTURE(m);
+      CAPTURE(cm);
+      expect_outcome(r, {.mode = m, .bg_format = cm}, false);
+    }
+    for(auto am = 0u; am <= 2; ++am)
+    {
+      CAPTURE(m);
+      CAPTURE(am);
+      expect_outcome(r, {.mode = m, .bg_alpha = am}, false);
+    }
+  }
+  for(auto m = 1u; m < 6; ++m)
+  {
+    for(auto cm = 0u; cm <= 4; ++cm)
+    {
+      CAPTURE(m);
+      CAPTURE(cm);
+      expect_outcome(r, {.mode = m, .out_format = cm}, false);
+    }
+  }
+}
+
+TEST_CASE("an odd PL with SB gives CEIF and leaves memory untouched for RGB565 and RGB888")
+{
+  for(auto const format : {2u, 1u})
+  {
+    for(auto const m : {1u, 3u})
+    {
+      CAPTURE(format);
+      CAPTURE(m);
+      rig const                 r;
+      constexpr std::uint32_t   out = 0x2002'0000;
+      std::array<std::byte, 64> sentinel;
+      sentinel.fill(std::byte{0xA5});
+      REQUIRE(r.f.target->mem().write_block(out, sentinel).has_value());
+      r.launch({.mode = m, .pixels = 7, .fg_format = format, .out_format = format, .swap = true});
+      CHECK(r.read(isr) == ceif);
+      CHECK((r.read(cr) & start) == 0);
+      std::array<std::byte, 64> after{};
+      REQUIRE(r.f.target->mem().read_block(out, after).has_value());
+      CHECK(after == sentinel);
+      CHECK(r.logged.empty());
+    }
+  }
+}
+
+TEST_CASE("a failing START clears ABORT and SUSP with START, inferred")
+{
+  rig const r;
+  r.apply({.mode = 3, .lines = 0});
+  r.write(cr, mode(3) | abort_bit | suspend | start);
+  CHECK(r.read(cr) == mode(3));
+  CHECK(r.read(isr) == ceif);
+}
+
 TEST_CASE("a START no running block refuses warns once and leaves START set")
 {
   rig const r;
@@ -464,6 +716,29 @@ TEST_CASE("under strict_peripherals a START raises model_error and leaves the ol
   CHECK(r.read(fgpfccr) == 0);
   CHECK_THROWS_AS(r.write(bgpfccr, clut_start | 2), popcorn::model_error);
   CHECK(r.read(bgpfccr) == 0);
+}
+
+TEST_CASE("a failing START raises nothing under strict_peripherals")
+{
+  rig const r{true};
+  r.launch({.mode = 3, .lines = 0});
+  CHECK(r.read(isr) == ceif);
+  r.write(fgcmar, 2);
+  r.write(fgpfccr, clut_start);
+  CHECK(r.read(fgpfccr) == 0);
+}
+
+TEST_CASE("CEIE raises IRQ 118 when a START fails and CEIF clears through IFCR")
+{
+  rig const r;
+  r.launch({.mode = 3, .control = enable_of(ceif), .lines = 0});
+  CHECK(r.line());
+  r.write(ifcr, ceif);
+  CHECK_FALSE(r.line());
+  r.pulse_reset();
+  r.launch({.mode = 3, .lines = 0});
+  CHECK(r.read(isr) == ceif);
+  CHECK_FALSE(r.line());
 }
 
 TEST_CASE("a CLUT loading START warns once for both banks and leaves START set")
@@ -511,6 +786,72 @@ TEST_CASE("a START that meets a running block clears START and sets no flag, inf
   CHECK((r.read(fgpfccr) & clut_start) != 0);
   CHECK(r.read(isr) == 0);
   CHECK(r.logged.empty());
+}
+
+TEST_CASE("a START refused as busy sets no flag whatever its configuration, inferred")
+{
+  rig const r;
+  r.apply({.mode = 3, .lines = 0});
+  r.poke(fgpfccr, clut_start);
+  r.write(cr, mode(3) | abort_bit | suspend | start);
+  CHECK(r.read(cr) == mode(3));
+  CHECK(r.read(isr) == 0);
+  CHECK((r.read(fgpfccr) & clut_start) != 0);
+
+  r.pulse_reset();
+  r.write(fgcmar, 0x2000'0002);
+  r.apply({.mode = 3, .out_format = 2});
+  r.poke(cr, mode(3) | start);
+  r.write(fgpfccr, clut_start);
+  CHECK((r.read(fgpfccr) & clut_start) == 0);
+  CHECK(r.read(cr) == (mode(3) | start));
+  CHECK(r.read(isr) == 0);
+
+  r.pulse_reset();
+  r.write(bgcmar, 0x2000'0002);
+  r.poke(fgpfccr, clut_start);
+  r.write(bgpfccr, clut_start);
+  CHECK((r.read(bgpfccr) & clut_start) == 0);
+  CHECK((r.read(fgpfccr) & clut_start) != 0);
+  CHECK(r.read(isr) == 0);
+  CHECK(r.logged.empty());
+}
+
+TEST_CASE("a CLUT START checks the CMAR against CCM and leaves ABORT and SUSP alone, inferred")
+{
+  rig const r;
+  struct bank
+  {
+    std::uint32_t pfc;
+    std::uint32_t cmar;
+  };
+  for(auto const& b : {
+          bank{fgpfccr, fgcmar},
+          bank{bgpfccr, bgcmar}
+  })
+  {
+    CAPTURE(b.pfc);
+    r.pulse_reset();
+    r.write(cr, abort_bit | suspend);
+    r.write(b.cmar, 0x2000'0002);
+    r.write(b.pfc, clut_start);
+    CHECK(r.read(isr) == ceif);
+    CHECK((r.read(b.pfc) & clut_start) == 0);
+    CHECK(r.read(cr) == (abort_bit | suspend));
+
+    r.pulse_reset();
+    r.write(b.cmar, 0x2000'0004);
+    r.write(b.pfc, clut_start);
+    CHECK(r.read(isr) == 0);
+    CHECK((r.read(b.pfc) & clut_start) != 0);
+
+    r.pulse_reset();
+    r.write(b.cmar, 0x2000'0001);
+    r.write(b.pfc, clut_start | 0x10);
+    CHECK(r.read(isr) == 0);
+    CHECK((r.read(b.pfc) & clut_start) != 0);
+  }
+  CHECK(r.logged.size() == 1);
 }
 
 TEST_CASE("both CLUT banks hold 256 independent words")
