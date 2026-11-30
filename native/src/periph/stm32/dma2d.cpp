@@ -13,6 +13,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -48,7 +49,12 @@ constexpr std::uint32_t pixel_offset_mask = 0x3FFF;
 struct dma2d_state
 {
   std::array<std::uint32_t, clut_banks * clut_bank_words> clut{};
-  std::uint64_t                                           start_ps{};
+  std::uint64_t                                           anchor_ps{};
+  std::uint64_t                                           anchor_cycles{};
+  std::uint64_t                                           line_end{};
+  std::uint64_t                                           line_len{};
+  std::uint64_t                                           queued{};
+  std::uint32_t                                           written{};
   std::uint32_t                                           generation{};
   std::uint32_t                                           rate_hz{};
   std::uint32_t                                           line{};
@@ -228,8 +234,9 @@ constexpr auto
   return static_cast<std::uint32_t>(first);
 }
 
-constexpr auto line_cycles(transfer_config const& transfer, dma2d_variant const& variant)
-    -> std::uint64_t
+constexpr auto
+    line_cycles(transfer_config const& transfer, dma2d_variant const& variant, std::uint32_t dead)
+        -> std::uint64_t
 {
   auto words = words_of(transfer.pixels, output_bits(transfer));
   if(fetches_foreground(transfer.mode))
@@ -240,7 +247,23 @@ constexpr auto line_cycles(transfer_config const& transfer, dma2d_variant const&
   {
     words += words_of(transfer.pixels, layer_bits(transfer.bg));
   }
-  return words * variant.cycles_per_word + variant.line_overhead;
+  return words * (std::uint64_t{variant.cycles_per_word} + dead) + variant.line_overhead;
+}
+
+constexpr auto cycles_in(std::uint64_t ps, std::uint32_t hz) -> std::uint64_t
+{
+  return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ps) * hz / ps_per_second);
+}
+
+constexpr auto ps_of(std::uint64_t cycles, std::uint32_t hz) -> std::uint64_t
+{
+  return static_cast<std::uint64_t>(
+      (static_cast<unsigned __int128>(cycles) * ps_per_second + hz - 1) / hz);
+}
+
+constexpr auto copy_granule(unsigned bits, bool swap_bytes) -> std::uint32_t
+{
+  return swap_bytes ? std::lcm(16u, bits) / bits : 1u;
 }
 
 struct layer_regs
@@ -284,29 +307,43 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        one warning and raises model_error under strict_peripherals.
  *
  *        A transfer moves one line per event. Line `i` of `NL` completes `start_latency + (i + 1) *
- *        line_cycles` HCLK cycles after START at the HCLK of the START, where `line_cycles` is
- *        `cycles_per_word` times the 32-bit words of the line plus `line_overhead`, the words being
- *        the output line and, in memory-to-memory, the source line. RM0456 gives no cycle count, so
- *        the three constants and the one-word-per-cycle default are inferred. A HCLK rate change
- *        after START does not move the end, inferred. A START with the HCLK stopped stays set, logs
- *        one warning and moves no pixel, and raises model_error under strict_peripherals. `SUSP`
- *        and `ABORT` written while a transfer runs are stored and change nothing. The source line
- *        is read and the destination line written at that completion, so a read of the destination
- *        between two events sees the earlier lines only. Line addresses advance by the line bytes
- *        plus `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
+ *        line_cycles` HCLK cycles after START, where `line_cycles` is the 32-bit words of the line
+ *        times `cycles_per_word + dead time` plus `line_overhead`, the words being the output line
+ *        and, in memory-to-memory, the source line. The dead time is `AMTCR.DT` while `AMTCR.EN` is
+ *        1 and 0 otherwise, one access being one 32-bit word, and a `DT` written while the transfer
+ *        runs applies from the next line. RM0456 gives no cycle count, so the three constants, the
+ *        one-word-per-cycle default and the dead time rule are inferred. An HCLK change after START
+ *        keeps the whole cycles elapsed and runs the rest at the new rate, the cycles of the old
+ *        rate rounded down at the change, an HCLK of 0 Hz holds the transfer until the clock
+ *        returns, inferred. A START with the HCLK stopped logs one warning, raises model_error
+ *        under strict_peripherals and otherwise starts the transfer held. The source line is read
+ *        and the destination line written at that completion, so a read of the destination between
+ *        two events sees the earlier lines only. Line addresses advance by the line bytes plus
+ *        `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
  *        Register-to-memory writes `OCOLR` in the `OPFCCR` format with `RBS` and `AI`.
  *        Memory-to-memory copies the source bytes, the formats of `OPFCCR` are not applied, `SB`
  *        swaps the bytes two by two in the written line, inferred. When the last line has been
- *        written START, ABORT and SUSP clear and `TCIF` sets. A refused access of either block
- *        call, an address that leaves the 32-bit space, or an unmapped, closed or write-refused
- *        target ends the transfer at that line with `TEIF` and START cleared, and the bytes of the
- *        line before the failing access stay written, none of an unreadable source line, inferred,
- *        board rows 16 and 26. A firewall verdict that reads zero and drops writes is no error. The
- *        block calls carry the DMA master attributes: Secure and privileged as the TZSC `DMA2DSEC`
- *        and `DMA2DPRIV` bits say under TrustZone, Non-secure and privileged without TrustZone
- *        since no TZSC exists to set the privilege, inferred and not measurable, since no
- *        unprivileged Non-secure master exists without TrustZone. A 4-bit memory-to-memory transfer
- *        with an odd `OOR` in pixels is unsupported.
+ *        written START, ABORT and SUSP clear and `TCIF` sets. `TWIF` sets with the write of line
+ *        `LW`, counted from 0 and never for `LW` of `NL` or more, inferred, so the reset `LW` of 0
+ *        sets it with the first line of every transfer. A written ABORT clears START, ABORT and
+ *        SUSP with no `TCIF`. A written SUSP freezes the elapsed cycles until it is cleared and
+ *        START ends at the last line as if the transfer had started later by the time suspended. At
+ *        an ABORT and at a SUSP the pixels of the current line the elapsed cycles cover, `elapsed *
+ *        PL / line_cycles` rounded down, are written, rounded down to a count whose bytes pair
+ *        whole under `SB` (2 pixels for RGB888 and for 8-bit pixels, 4 for 4-bit) and in
+ *        memory-to-memory to whole bytes, inferred. Resuming writes the rest of the line at its
+ *        end, inferred. ABORT or SUSP written while no START is set stay set, a START that then
+ *        passes the check aborts at once with ABORT and starts suspended with SUSP, inferred. A
+ *        refused access of either block call, an address that leaves the 32-bit space, or an
+ *        unmapped, closed or write-refused target ends the transfer at that line with `TEIF` and
+ *        START cleared, and the bytes of the line before the failing access stay written, none of
+ *        an unreadable source line, inferred. The same ends an ABORT or a SUSP whose pixels reach
+ *        a refused address, inferred. A firewall verdict that reads zero and drops writes is no
+ *        error. The block calls carry the DMA master attributes: Secure and privileged as the TZSC
+ *        `DMA2DSEC` and `DMA2DPRIV` bits say under TrustZone, Non-secure and privileged without
+ *        TrustZone since no TZSC exists to set the privilege, inferred and not measurable, since no
+ *        unprivileged Non-secure master exists without TrustZone. A 4-bit
+ *        memory-to-memory transfer with an odd `OOR` in pixels is unsupported.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -338,7 +375,9 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        RCC reset of `DMA2DRST` included, inferred. An RCC reset of `DMA2DRST` returns the
  *        registers, the flags and the CLUT words to their reset values.
  */
-class dma2d_model final : public dispatch_model<dma2d_model, dma2d_state>, public bus_reset_listener
+class dma2d_model final : public dispatch_model<dma2d_model, dma2d_state>,
+                          public bus_reset_listener,
+                          public clock_listener
 {
 public:
   dma2d_model(model_context& ctx, peripheral_desc const& desc, dma2d_variant const& variant);
@@ -347,6 +386,7 @@ public:
       -> std::vector<std::pair<std::uint32_t, std::uint32_t>> override;
   void reset(register_file& regs, reset_kind kind) override;
   void on_bus_reset() override;
+  void on_clock_change() override;
   void on_poked(std::uint32_t offset) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   auto on_read(register_file& regs, std::uint32_t offset, std::uint8_t size, access_ctx ctx)
@@ -376,10 +416,22 @@ private:
   void               clut_control_written(unsigned bank, std::uint32_t old, std::uint32_t now);
   void               data_start(std::uint32_t old);
   void               begin_transfer(std::uint32_t old, transfer_config const& transfer);
-  void               schedule_line(transfer_config const& transfer);
+  void               arm();
+  void               withdraw();
+  void               advance();
+  void               retime();
+  void               drop_transfer();
   void               stop_transfer();
   void               end_transfer(field_ref flag);
-  [[nodiscard]] auto move_line(transfer_config const& transfer) -> bool;
+  void               abort_transfer();
+  void               suspend_changed(bool suspended);
+  [[nodiscard]] auto position() const -> std::uint64_t;
+  [[nodiscard]] auto effective_rate() const -> std::uint32_t;
+  [[nodiscard]] auto dead_time() const -> std::uint32_t;
+  [[nodiscard]] auto stopped_bytes(transfer_config const& transfer) const -> std::uint32_t;
+  [[nodiscard]] auto write_stopped() -> bool;
+  [[nodiscard]] auto
+      move_span(transfer_config const& transfer, std::uint32_t from, std::uint32_t to) -> bool;
   [[nodiscard]] auto master_attrs() const -> popcorn::bus_attrs;
   void               clear_start();
   void               refuse_clut_start(unsigned bank);
@@ -432,6 +484,10 @@ private:
   field_ref                     config_error_;
   field_ref                     complete_flag_;
   field_ref                     error_flag_;
+  field_ref                     watermark_flag_;
+  field_ref                     watermark_line_;
+  field_ref                     dead_time_enable_;
+  field_ref                     dead_time_cycles_;
   bool                          transfer_logged_{};
   bool                          stopped_logged_{};
   bool                          clut_logged_{};
@@ -479,7 +535,9 @@ dma2d_model::dma2d_model(
       output_format_{field("OPFCCR", "CM")}, swap_bytes_{field("OPFCCR", "SB")},
       output_rbs_{field("OPFCCR", "RBS")}, output_ai_{field("OPFCCR", "AI")},
       config_error_{field("ISR", "CEIF")}, complete_flag_{field("ISR", "TCIF")},
-      error_flag_{field("ISR", "TEIF")}
+      error_flag_{field("ISR", "TEIF")}, watermark_flag_{field("ISR", "TWIF")},
+      watermark_line_{field("LWR", "LW")}, dead_time_enable_{field("AMTCR", "EN")},
+      dead_time_cycles_{field("AMTCR", "DT")}
 {
   if(clears_.size() != flag_names.size())
   {
@@ -674,6 +732,10 @@ void dma2d_model::on_poked(std::uint32_t offset)
       state_.clut[bank * clut_bank_words] = regs_.peek(offset);
     }
   }
+  if(offset == control_.offset)
+  {
+    retime();
+  }
   update_interrupt();
 }
 
@@ -745,6 +807,17 @@ void dma2d_model::control_written(std::uint32_t old, std::uint32_t now)
   {
     data_start(old);
   }
+  else if(start_.of(old) != 0)
+  {
+    if(abort_.of(word) != 0)
+    {
+      abort_transfer();
+    }
+    else if(suspend_.of(now) != suspend_.of(old))
+    {
+      suspend_changed(suspend_.of(now) != 0);
+    }
+  }
   update_interrupt();
 }
 
@@ -759,6 +832,11 @@ void dma2d_model::data_start(std::uint32_t old)
   if(not transfer_valid(transfer))
   {
     set_flag(config_error_);
+    clear_start();
+    return;
+  }
+  if(get(regs_, abort_) != 0)
+  {
     clear_start();
     return;
   }
@@ -787,31 +865,90 @@ void dma2d_model::data_start(std::uint32_t old)
 void dma2d_model::begin_transfer(std::uint32_t old, transfer_config const& transfer)
 {
   stop_transfer();
-  auto const hz = ctx_.clock.hz(hclk_);
-  if(hz == 0)
+  if(ctx_.clock.hz(hclk_) == 0)
   {
     unsupported_start(
         stopped_logged_, "CR", control_.offset, old,
-        std::format(
-            "HCLK is stopped, START stays set and no pixel moves, {}", variant_.transfer_rule));
-    return;
+        std::format("HCLK is stopped, the transfer waits, {}", variant_.transfer_rule));
   }
-  state_.running  = true;
-  state_.start_ps = ctx_.clock.time().ps;
-  state_.rate_hz  = static_cast<std::uint32_t>(hz);
-  state_.line     = 0;
-  schedule_line(transfer);
+  state_.running       = true;
+  state_.anchor_ps     = ctx_.clock.time().ps;
+  state_.anchor_cycles = 0;
+  state_.line          = 0;
+  state_.written       = 0;
+  state_.line_len      = line_cycles(transfer, variant_, dead_time());
+  state_.line_end      = variant_.start_latency + state_.line_len;
+  state_.rate_hz       = effective_rate();
+  arm();
 }
 
-void dma2d_model::schedule_line(transfer_config const& transfer)
+auto dma2d_model::effective_rate() const -> std::uint32_t
 {
-  auto const cycles = std::uint64_t{variant_.start_latency}
-                    + (std::uint64_t{state_.line} + 1) * line_cycles(transfer, variant_);
-  auto const ps     = (static_cast<unsigned __int128>(cycles) * ps_per_second + state_.rate_hz - 1)
-                    / state_.rate_hz;
-  ctx_.events.schedule_at(
-      vtime{state_.start_ps + static_cast<std::uint64_t>(ps)}, line_done, state_.generation,
-      ctx_.clock);
+  if(get(regs_, suspend_) != 0)
+  {
+    return 0;
+  }
+  return static_cast<std::uint32_t>(ctx_.clock.hz(hclk_));
+}
+
+auto dma2d_model::dead_time() const -> std::uint32_t
+{
+  return get(regs_, dead_time_enable_) != 0 ? get(regs_, dead_time_cycles_) : 0u;
+}
+
+auto dma2d_model::position() const -> std::uint64_t
+{
+  auto const now = ctx_.clock.time().ps;
+  if(state_.rate_hz == 0 or now <= state_.anchor_ps)
+  {
+    return state_.anchor_cycles;
+  }
+  return state_.anchor_cycles + cycles_in(now - state_.anchor_ps, state_.rate_hz);
+}
+
+void dma2d_model::advance()
+{
+  state_.anchor_cycles = position();
+  state_.anchor_ps     = ctx_.clock.time().ps;
+}
+
+void dma2d_model::arm()
+{
+  if(state_.rate_hz == 0)
+  {
+    return;
+  }
+  auto const left =
+      state_.line_end > state_.anchor_cycles ? state_.line_end - state_.anchor_cycles : 0;
+  auto const due = state_.anchor_ps + ps_of(left, state_.rate_hz);
+  state_.queued = ctx_.events.schedule_at(vtime{due}, line_done, state_.generation, ctx_.clock) + 1;
+}
+
+void dma2d_model::withdraw()
+{
+  if(auto const seq = std::exchange(state_.queued, 0); seq != 0)
+  {
+    ctx_.events.cancel(seq - 1);
+  }
+  ++state_.generation;
+}
+
+void dma2d_model::retime()
+{
+  auto const rate = effective_rate();
+  if(not state_.running or rate == state_.rate_hz)
+  {
+    return;
+  }
+  advance();
+  withdraw();
+  state_.rate_hz = rate;
+  arm();
+}
+
+void dma2d_model::on_clock_change()
+{
+  retime();
 }
 
 void dma2d_model::on_event(std::uint32_t kind, std::uint64_t payload)
@@ -820,24 +957,32 @@ void dma2d_model::on_event(std::uint32_t kind, std::uint64_t payload)
   {
     return;
   }
+  state_.queued = 0;
   if(get(regs_, start_) == 0)
   {
     stop_transfer();
     return;
   }
   auto const transfer = read_transfer();
-  if(not move_line(transfer))
+  auto const whole = static_cast<std::uint32_t>(bytes_of(transfer.pixels, output_bits(transfer)));
+  if(not move_span(transfer, state_.written, whole))
   {
     end_transfer(error_flag_);
+    return;
   }
-  else if(++state_.line >= transfer.lines)
+  if(state_.line == get(regs_, watermark_line_))
+  {
+    set_flag(watermark_flag_);
+  }
+  if(++state_.line >= transfer.lines)
   {
     end_transfer(complete_flag_);
+    return;
   }
-  else
-  {
-    schedule_line(transfer);
-  }
+  state_.written  = 0;
+  state_.line_len = line_cycles(transfer, variant_, dead_time());
+  state_.line_end += state_.line_len;
+  arm();
 }
 
 auto dma2d_model::master_attrs() const -> popcorn::bus_attrs
@@ -852,8 +997,13 @@ auto dma2d_model::master_attrs() const -> popcorn::bus_attrs
       .privileged = unit_privileged(ctx_.peers, ctx_.part, *unit_)};
 }
 
-auto dma2d_model::move_line(transfer_config const& transfer) -> bool
+auto dma2d_model::move_span(transfer_config const& transfer, std::uint32_t from, std::uint32_t to)
+    -> bool
 {
+  if(from >= to)
+  {
+    return true;
+  }
   auto const bits        = output_bits(transfer);
   auto const bytes       = bytes_of(transfer.pixels, bits);
   auto const destination = line_start(
@@ -864,13 +1014,13 @@ auto dma2d_model::move_line(transfer_config const& transfer) -> bool
     return false;
   }
   auto const attrs = master_attrs();
-  line_buffer_.resize(bytes);
+  line_buffer_.resize(to - from);
   if(transfer.mode == memory_to_memory)
   {
     auto const source = line_start(
         transfer.fg.address, bytes, offset_bytes(transfer.fg.offset, transfer.byte_offsets, bits),
         state_.line);
-    if(not source or not ctx_.services.read_block(*source, line_buffer_, attrs))
+    if(not source or not ctx_.services.read_block(*source + from, line_buffer_, attrs))
     {
       return false;
     }
@@ -888,16 +1038,64 @@ auto dma2d_model::move_line(transfer_config const& transfer) -> bool
          .swap_bytes = transfer.swap_bytes},
         transfer.output_color, line_buffer_);
   }
-  return ctx_.services.write_block(*destination, line_buffer_, attrs).has_value();
+  return ctx_.services.write_block(*destination + from, line_buffer_, attrs).has_value();
+}
+
+auto dma2d_model::stopped_bytes(transfer_config const& transfer) const -> std::uint32_t
+{
+  auto const begin = state_.line_end - state_.line_len;
+  auto const at    = position();
+  auto const into  = at > begin ? std::min(at - begin, state_.line_len) : std::uint64_t{0};
+  auto       count = state_.line_len == 0
+                       ? transfer.pixels
+                       : static_cast<std::uint32_t>(into * transfer.pixels / state_.line_len);
+  auto const bits  = output_bits(transfer);
+  if(transfer.mode == register_fill)
+  {
+    auto const sink = pix::sink{
+        .fmt        = static_cast<pix::out_format>(transfer.output_format),
+        .rbs        = transfer.output_rbs,
+        .ai         = transfer.output_ai,
+        .swap_bytes = transfer.swap_bytes};
+    count -= count % pix::stop_granule(sink);
+  }
+  else
+  {
+    count -= count % copy_granule(bits, transfer.swap_bytes);
+  }
+  return count * bits / 8;
+}
+
+auto dma2d_model::write_stopped() -> bool
+{
+  auto const transfer = read_transfer();
+  auto const to       = stopped_bytes(transfer);
+  if(not move_span(transfer, state_.written, to))
+  {
+    return false;
+  }
+  state_.written = std::max(state_.written, to);
+  return true;
+}
+
+void dma2d_model::drop_transfer()
+{
+  ++state_.generation;
+  state_.running       = false;
+  state_.anchor_ps     = 0;
+  state_.anchor_cycles = 0;
+  state_.line_end      = 0;
+  state_.line_len      = 0;
+  state_.queued        = 0;
+  state_.written       = 0;
+  state_.rate_hz       = 0;
+  state_.line          = 0;
 }
 
 void dma2d_model::stop_transfer()
 {
-  ++state_.generation;
-  state_.running  = false;
-  state_.start_ps = 0;
-  state_.rate_hz  = 0;
-  state_.line     = 0;
+  withdraw();
+  drop_transfer();
 }
 
 void dma2d_model::end_transfer(field_ref flag)
@@ -905,6 +1103,31 @@ void dma2d_model::end_transfer(field_ref flag)
   stop_transfer();
   clear_start();
   set_flag(flag);
+}
+
+void dma2d_model::abort_transfer()
+{
+  auto const written = not state_.running or write_stopped();
+  stop_transfer();
+  clear_start();
+  if(not written)
+  {
+    set_flag(error_flag_);
+  }
+}
+
+void dma2d_model::suspend_changed(bool suspended)
+{
+  if(not state_.running)
+  {
+    return;
+  }
+  if(suspended and not write_stopped())
+  {
+    end_transfer(error_flag_);
+    return;
+  }
+  retime();
 }
 
 void dma2d_model::clear_start()
@@ -996,7 +1219,7 @@ void dma2d_model::restore_reset_values()
     }
   }
   state_.clut.fill(0);
-  stop_transfer();
+  drop_transfer();
   for(auto const& window : clut_window_)
   {
     regs_.poke(window.offset, 0);
