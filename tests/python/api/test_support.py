@@ -23,6 +23,7 @@ U575_BUILTIN = [
     "ADC4",
     "CORDIC",
     "DAC1",
+    "DMA2D",
     "EXTI",
     "FLASH",
     "FMAC",

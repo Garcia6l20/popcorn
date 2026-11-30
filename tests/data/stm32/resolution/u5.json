@@ -11,6 +11,7 @@
     "DAC/dacif_v2_0_U5*/u5/*": ["u5"],
     "DBGMCU/-/u5,h5,l1,l4/*": ["u5"],
     "DCACHE/STM32U5xx1_v0_0/u5,h5/*": ["u5"],
+    "DMA2D/dma2d1_v1_0/u5:STM32U575*,STM32U585*/*": ["u5"],
     "EXTI/-/u5,h5/*": ["u5"],
     "FMAC/matrix1_v1_0_*/u5,h5/*": ["u5"],
     "GPDMA/STM32U5_dma3_*/u5/*": ["u5"],
@@ -152,7 +153,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["DMA2D/dma2d1_v1_0/u5:STM32U575*,STM32U585*/*", "row", "dma2d_factory", "u5_dma2d", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }},
@@ -253,7 +254,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["DMA2D/dma2d1_v1_0/u5:STM32U575*,STM32U585*/*", "row", "dma2d_factory", "u5_dma2d", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }},
@@ -356,7 +357,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["DMA2D/dma2d1_v1_0/u5:STM32U575*,STM32U585*/*", "row", "dma2d_factory", "u5_dma2d", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }},
@@ -459,7 +460,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["DMA2D/dma2d1_v1_0/u5:STM32U575*,STM32U585*/*", "row", "dma2d_factory", "u5_dma2d", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }}
@@ -562,7 +563,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["", "none_part_refused", "", "", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }},
@@ -663,7 +664,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["", "none_part_refused", "", "", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U535*,STM32U545*,STM32U575*,STM32U585*/*", "row", "ramcfg_factory", "u5_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }},
@@ -764,7 +765,7 @@
       "PSSI": ["", "none_no_row", "", "", ""],
       "OTFDEC1": ["", "none_no_row", "", "", ""],
       "OTFDEC2": ["", "none_no_row", "", "", ""],
-      "DMA2D": ["", "none_no_row", "", "", ""],
+      "DMA2D": ["", "none_part_refused", "", "", ""],
       "RAMCFG": ["RAMCFG/v1_0_Cube/u5:STM32U59*,STM32U5A*,STM32U5F*,STM32U5G*/*", "row", "ramcfg_factory", "u59_ramcfg", ""],
       "DCMI": ["", "none_no_row", "", "", ""]
     }}

@@ -1,0 +1,33 @@
+#pragma once
+
+#include "row_of.hpp"
+
+#include <popcorn/periph/stm32/board.hpp>
+
+#include <span>
+#include <string_view>
+
+namespace popcorn::periph::stm32
+{
+/** @brief Differences between the DMA2D units the model rows serve. */
+struct dma2d_variant
+{
+  /** @brief Manual section that states the access sizes of the slave port, named in the log
+   *         records. */
+  std::string_view access_rule = "RM0456 19.2";
+  /** @brief Manual section that describes the start of a transfer, named in the log records. */
+  std::string_view transfer_rule = "RM0456 19.3.14";
+};
+
+/** @brief STM32U575 and STM32U585 DMA2D, RM0456 chapter 19. */
+inline constexpr dma2d_variant u5_dma2d{};
+
+/**
+ * @brief Factory of the DMA2D model, RM0456 chapter 19.
+ * @param variant What differs between the DMA2D of the lines the row serves.
+ */
+[[nodiscard]] auto dma2d_factory(dma2d_variant variant) -> model_factory;
+
+/** @brief The DMA2D model rows. */
+[[nodiscard]] auto dma2d_rows() -> std::span<builtin const>;
+}

@@ -221,6 +221,7 @@ u575_programs = [
         ("stm32-dac-u5", "test_dac_u5.cpp"),
         ("stm32-cordic-u5", "test_cordic_u5.cpp"),
         ("stm32-fmac-u5", "test_fmac_u5.cpp"),
+        ("stm32-dma2d", "test_dma2d_u5.cpp"),
         ("stm32-lptim-v2", "test_lptim_u5.cpp"),
         ("stm32-rtc", "test_rtc_u5.cpp"),
         ("stm32-spi", "test_spi_u5.cpp"),

@@ -1681,7 +1681,7 @@ TEST_CASE("an RCC reset returns a modelled register to its reset value and holds
     std::uint32_t    reset;
     bool             storage = false;
   };
-  constexpr std::array<target, 17> targets{
+  constexpr std::array<target, 18> targets{
       {
        {"CRC", "POL", "RCC_AHB1RSTR", "CRCRST", 0x1021, 0x04C1'1DB7},
        {"HASH", "IMR", "RCC_AHB2RSTR1", "HASHRST", 0x1, 0},
@@ -1700,6 +1700,7 @@ TEST_CASE("an RCC reset returns a modelled register to its reset value and holds
        {"GPDMA1", "GPDMA_C0LLR", "RCC_AHB1RSTR", "GPDMA1RST", 0x4, 0},
        {"LPDMA1", "LPDMA_C0LLR", "RCC_AHB3RSTR", "LPDMA1RST", 0x4, 0},
        {"TIM2", "ARR", "RCC_APB1RSTR1", "TIM2RST", 0x100, 0xFFFF'FFFF},
+       {"DMA2D", "FGMAR", "RCC_AHB1RSTR", "DMA2DRST", 0x2000'0040, 0},
        }
   };
   auto const f = idle_fixture();
