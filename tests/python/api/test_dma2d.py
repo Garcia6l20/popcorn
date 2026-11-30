@@ -6,12 +6,14 @@ from pathlib import Path
 import popcorn
 import pytest
 from popcorn.stm32 import mcu, support
+from popcorn.units import us
 
 PREBUILT = Path(__file__).parents[2] / "firmware" / "periph" / "prebuilt"
 PARTS = ("STM32U575QGIx", "STM32U585AIIx")
 ELF = PREBUILT / "rcc_ll.elf"
 CEIF = 1 << 5
 TCIF = 1 << 1
+TWIF = 1 << 2
 FGCLUT = 0x400
 IRQ = 118
 NVIC_ISPR0 = 0xE000_E200
@@ -93,3 +95,30 @@ def test_a_poke_moves_the_irq_line_and_reaches_the_clut_word(part: str) -> None:
     assert irq_pending(m)
     dma2d.FGCLUT.poke(0x12345678)
     assert struct.unpack("<I", m.mem.read(base + FGCLUT, 4))[0] == 0x12345678
+
+
+@pytest.mark.parametrize("part", PARTS)
+async def test_a_blend_of_an_argb8888_foreground_over_an_rgb565_background_lands_in_memory(
+    part: str,
+) -> None:
+    m = machine(part)
+    dma2d = m.periph.DMA2D
+    foreground, background, output = 0x2000_0000, 0x2000_0100, 0x2000_0200
+    m.mem.write(foreground, bytes([0x00, 0x00, 0xFF, 0x80, 0x00, 0xFF, 0x00, 0xFF]))
+    m.mem.write(background, struct.pack("<2H", 0x001F, 0xF800))
+    m.mem.write(output, bytes([0xA5] * 8))
+    dma2d.FGPFCCR.write(0)
+    dma2d.FGMAR.write(foreground)
+    dma2d.BGPFCCR.write(2)
+    dma2d.BGMAR.write(background)
+    dma2d.OPFCCR.write(2)
+    dma2d.OMAR.write(output)
+    dma2d.NLR.write((2 << 16) | 1)
+    dma2d.CR.write(2 << 16)
+    dma2d.CR.write((2 << 16) | 1)
+    assert dma2d.ISR.read() == 0
+    assert m.mem.read(output, 8) == bytes([0xA5] * 8)
+    await m.run(for_=us(20))
+    assert dma2d.ISR.read() == TCIF | TWIF
+    assert dma2d.CR.read() == 2 << 16
+    assert m.mem.read(output, 8) == bytes([0x0F, 0x80, 0xE0, 0x07]) + bytes([0xA5] * 4)

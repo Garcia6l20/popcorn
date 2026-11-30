@@ -67,8 +67,13 @@ struct layer_config
 {
   std::uint32_t format{};
   std::uint32_t alpha_mode{};
+  std::uint32_t alpha{};
   std::uint32_t address{};
   std::uint32_t offset{};
+  std::uint32_t color{};
+  bool          rbs{};
+  bool          ai{};
+  bool          clut_rgb888{};
 };
 
 struct transfer_config
@@ -181,6 +186,11 @@ constexpr auto transfer_valid(transfer_config const& transfer) -> bool
   {
     return false;
   }
+  if((transfer.mode == blend_fixed_fg and transfer.fg.alpha_mode == reserved_alpha)
+     or (transfer.mode == blend_fixed_bg and transfer.bg.alpha_mode == reserved_alpha))
+  {
+    return false;
+  }
   return output_valid(transfer);
 }
 
@@ -189,9 +199,57 @@ constexpr auto clut_valid(clut_config const& clut) -> bool
   return clut.rgb888 or clut.address % 4 == 0;
 }
 
-constexpr auto runs_data_transfer(std::uint32_t mode) -> bool
+constexpr auto clut_format(std::uint32_t format) -> bool
 {
-  return mode == memory_to_memory or mode == register_fill;
+  return format == static_cast<std::uint32_t>(pix::in_format::l8)
+      or format == static_cast<std::uint32_t>(pix::in_format::al44)
+      or format == static_cast<std::uint32_t>(pix::in_format::al88)
+      or format == static_cast<std::uint32_t>(pix::in_format::l4);
+}
+
+constexpr auto fetches_clut(transfer_config const& transfer) -> bool
+{
+  if(transfer.mode == memory_to_memory)
+  {
+    return false;
+  }
+  return (fetches_foreground(transfer.mode) and clut_format(transfer.fg.format))
+      or (fetches_background(transfer.mode) and clut_format(transfer.bg.format));
+}
+
+constexpr auto output_sink(transfer_config const& transfer) -> pix::sink
+{
+  return {
+      .fmt        = static_cast<pix::out_format>(transfer.output_format),
+      .rbs        = transfer.output_rbs,
+      .ai         = transfer.output_ai,
+      .swap_bytes = transfer.swap_bytes};
+}
+
+auto input_layer(layer_config const& config, std::span<std::uint32_t const, 256> clut) -> pix::layer
+{
+  return {
+      .fmt         = static_cast<pix::in_format>(config.format),
+      .am          = static_cast<pix::alpha_mode>(config.alpha_mode),
+      .alpha       = static_cast<std::uint8_t>(config.alpha),
+      .rbs         = config.rbs,
+      .ai          = config.ai,
+      .color       = config.color,
+      .clut_rgb888 = config.clut_rgb888,
+      .clut        = clut};
+}
+
+auto fixed_pixel(layer_config const& config) -> std::uint32_t
+{
+  auto layer        = input_layer(config, pix::empty_clut);
+  layer.fmt         = pix::in_format::argb8888;
+  auto const source = std::to_array<std::byte>(
+      {static_cast<std::byte>(config.color & 0xFFu),
+       static_cast<std::byte>((config.color >> 8) & 0xFFu),
+       static_cast<std::byte>((config.color >> 16) & 0xFFu), std::byte{0xFF}});
+  std::uint32_t pixel{};
+  pix::decode_line(layer, source, 0, std::span{&pixel, 1});
+  return pixel;
 }
 
 constexpr auto bytes_of(std::uint32_t pixels, unsigned bits) -> std::uint64_t
@@ -271,9 +329,13 @@ struct layer_regs
   reg_ref   memory;
   reg_ref   offset;
   reg_ref   pfc;
+  reg_ref   color;
   reg_ref   clut_memory;
   field_ref format;
   field_ref alpha_mode;
+  field_ref alpha;
+  field_ref rbs;
+  field_ref ai;
   field_ref clut_format;
   field_ref clut_start;
 };
@@ -302,9 +364,9 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
 /**
  * @brief Chrom-ART accelerator of the STM32U575 and STM32U585, RM0456 chapter 19: the registers,
  *        the flags and `DMA2D_IRQn`, the two CLUT memories, the configuration check of a START and
- *        the register-to-memory and memory-to-memory transfers of `CR.MODE` 3 and 0. A START of
- *        another mode that passes the check and that no running block refuses keeps START set, logs
- *        one warning and raises model_error under strict_peripherals.
+ *        the six transfer modes of `CR.MODE`. A START of mode 1, 2, 4 or 5 whose fetched layer has
+ *        a CLUT input format (L8, AL44, AL88, L4), that passes the check and that no running block
+ *        refuses keeps START set, logs one warning and raises model_error under strict_peripherals.
  *
  *        A transfer moves one line per event. Line `i` of `NL` completes `start_latency + (i + 1) *
  *        line_cycles` HCLK cycles after START, where `line_cycles` is the 32-bit words of the line
@@ -321,29 +383,44 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        two events sees the earlier lines only. Line addresses advance by the line bytes plus
  *        `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
  *        Register-to-memory writes `OCOLR` in the `OPFCCR` format with `RBS` and `AI`.
- *        Memory-to-memory copies the source bytes, the formats of `OPFCCR` are not applied, `SB`
- *        swaps the bytes two by two in the written line, inferred. When the last line has been
- *        written START, ABORT and SUSP clear and `TCIF` sets. `TWIF` sets with the write of line
- *        `LW`, counted from 0 and never for `LW` of `NL` or more, inferred, so the reset `LW` of 0
- *        sets it with the first line of every transfer. A written ABORT clears START, ABORT and
- *        SUSP with no `TCIF`. A written SUSP freezes the elapsed cycles until it is cleared and
- *        START ends at the last line as if the transfer had started later by the time suspended. At
- *        an ABORT and at a SUSP the pixels of the current line the elapsed cycles cover, `elapsed *
- *        PL / line_cycles` rounded down, are written, rounded down to a count whose bytes pair
- *        whole under `SB` (2 pixels for RGB888 and for 8-bit pixels, 4 for 4-bit) and in
- *        memory-to-memory to whole bytes, inferred. Resuming writes the rest of the line at its
- *        end, inferred. ABORT or SUSP written while no START is set stay set, a START that then
- *        passes the check aborts at once with ABORT and starts suspended with SUSP, inferred. A
- *        refused access of either block call, an address that leaves the 32-bit space, or an
- *        unmapped, closed or write-refused target ends the transfer at that line with `TEIF` and
- *        START cleared, and the bytes of the line before the failing access stay written, none of
- *        an unreadable source line, inferred. The same ends an ABORT or a SUSP whose pixels reach
- *        a refused address, inferred. A firewall verdict that reads zero and drops writes is no
- *        error. The block calls carry the DMA master attributes: Secure and privileged as the TZSC
- *        `DMA2DSEC` and `DMA2DPRIV` bits say under TrustZone, Non-secure and privileged without
- *        TrustZone since no TZSC exists to set the privilege, inferred and not measurable, since no
- *        unprivileged Non-secure master exists without TrustZone. A 4-bit
+ *        Memory-to-memory copies the source bytes, the formats of `OPFCCR` and `RBS`, `AI` and `AM`
+ *        of the layer are not applied, `SB` swaps the bytes two by two in the written line,
+ *        inferred. When the last line has been written START, ABORT and SUSP clear and `TCIF` sets.
+ *        `TWIF` sets with the write of line `LW`, counted from 0 and never for `LW` of `NL` or
+ *        more, inferred, so the reset `LW` of 0 sets it with the first line of every transfer. A
+ *        written ABORT clears START, ABORT and SUSP with no `TCIF`. A written SUSP freezes the
+ *        elapsed cycles until it is cleared and START ends at the last line as if the transfer had
+ *        started later by the time suspended. At an ABORT and at a SUSP the pixels of the current
+ *        line the elapsed cycles cover, `elapsed * PL / line_cycles` rounded down, are written,
+ *        rounded down to a count whose bytes pair whole under `SB` (2 pixels for RGB888 and for
+ *        8-bit pixels, 4 for 4-bit) and in memory-to-memory to whole bytes, inferred. Resuming
+ *        writes the rest of the line at its end, inferred. ABORT or SUSP written while no START is
+ *        set stay set, a START that then passes the check aborts at once with ABORT and starts
+ *        suspended with SUSP, inferred. A refused access of either block call, an address that
+ *        leaves the 32-bit space, or an unmapped, closed or write-refused target ends the transfer
+ *        at that line with `TEIF` and START cleared, and the bytes of the line before the failing
+ *        access stay written, none of an unreadable source line, inferred. The same ends an ABORT
+ *        or a SUSP whose pixels reach a refused address, inferred. A firewall verdict that reads
+ *        zero and drops writes is no error. The block calls carry the DMA master attributes: Secure
+ *        and privileged as the TZSC `DMA2DSEC` and `DMA2DPRIV` bits say under TrustZone, Non-secure
+ *        and privileged without TrustZone since no TZSC exists to set the privilege, inferred and
+ *        not measurable, since no unprivileged Non-secure master exists without TrustZone. A 4-bit
  *        memory-to-memory transfer with an odd `OOR` in pixels is unsupported.
+ *
+ *        Modes 1, 2, 4 and 5 convert each line. A fetched layer expands to ARGB8888 with `RBS`,
+ *        then `AI` on its alpha and on `ALPHA`, then `AM`, in that order, inferred. `AM` replaces
+ *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, inferred. Mode 1
+ *        writes that layer. Modes 2, 4 and 5 blend the
+ *        foreground over the background with both divisions of the blend equation rounded down and
+ *        the pixel 0 when the output alpha is 0, inferred, and the layer that fetches nothing in
+ *        modes 4 and 5 is the pixel of its `xxCOLR` with alpha 0xFF, `RBS`, `AI`, `AM` and `ALPHA`
+ *        of that layer applied and its `CM` ignored, inferred. The output pixel narrows to the
+ *        `OPFCCR` format by dropping the low bits, inferred, with `RBS` and `AI` applied first and
+ *        `SB` after. The foreground, the background and the output each follow their own `xxOR` and
+ *        format, `PL` and `NL` are shared, and a line is read from every fetched layer before it is
+ *        written, so an output that overlaps a source sees the lines written before it, inferred.
+ *        A line stopped by ABORT or SUSP reads the rest of its sources when it resumes, so an
+ *        overlapping output sees the stopped prefix, inferred.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -365,8 +442,9 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        registers in modes 2 and 4, inferred from the conflicting lists of 19.3.13. It checks
  *        `OPFCCR.CM` in modes 1 to 5 and the alignment of `OMAR` against it in modes 1, 2, 3 and 5.
  *        An RGB888 pixel and a 24-bit CLUT entry need byte alignment, inferred. A reserved `AM` of
- *        a fetched layer is a configuration error, inferred. `LO[15:14]` of a line offset in
- *        pixels, multiples of 16384 pixels, change none of these checks.
+ *        a fetched layer, or of the fixed layer of mode 4 or 5, is a configuration error,
+ *        inferred. `LO[15:14]` of a line offset in pixels, multiples of 16384 pixels, change none
+ *        of these checks.
  *
  *        `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800, their first word is the
  *        register of that name. A 32-bit access reaches their words. A byte or half-word write of
@@ -432,6 +510,17 @@ private:
   [[nodiscard]] auto write_stopped() -> bool;
   [[nodiscard]] auto
       move_span(transfer_config const& transfer, std::uint32_t from, std::uint32_t to) -> bool;
+  [[nodiscard]] auto source_pixels(
+      transfer_config const&    transfer,
+      unsigned                  bank,
+      std::uint32_t             first,
+      std::span<std::uint32_t>  pixels,
+      popcorn::bus_attrs const& attrs) -> bool;
+  [[nodiscard]] auto convert_span(
+      transfer_config const&    transfer,
+      popcorn::bus_attrs const& attrs,
+      std::uint32_t             first,
+      std::uint32_t             last) -> bool;
   [[nodiscard]] auto master_attrs() const -> popcorn::bus_attrs;
   void               clear_start();
   void               refuse_clut_start(unsigned bank);
@@ -459,6 +548,10 @@ private:
   core::clock_domain            hclk_;
   std::optional<std::size_t>    unit_;
   std::vector<std::byte>        line_buffer_;
+  std::vector<std::byte>        source_buffer_;
+  std::vector<std::uint32_t>    foreground_pixels_;
+  std::vector<std::uint32_t>    background_pixels_;
+  std::vector<std::uint32_t>    blended_pixels_;
   irq_line&                     line_;
   std::vector<cross_ref>        clears_;
   std::vector<lock_row>         locks_;
@@ -553,9 +646,13 @@ dma2d_model::dma2d_model(
         .memory      = reg(name("MAR")),
         .offset      = reg(name("OR")),
         .pfc         = reg(name("PFCCR")),
+        .color       = reg(name("COLR")),
         .clut_memory = reg(name("CMAR")),
         .format      = field(name("PFCCR"), "CM"),
         .alpha_mode  = field(name("PFCCR"), "AM"),
+        .alpha       = field(name("PFCCR"), "ALPHA"),
+        .rbs         = field(name("PFCCR"), "RBS"),
+        .ai          = field(name("PFCCR"), "AI"),
         .clut_format = field(name("PFCCR"), "CCM"),
         .clut_start  = field(name("PFCCR"), "START")};
     clut_window_[bank] = reg(name("CLUT"));
@@ -748,10 +845,15 @@ auto dma2d_model::clut_busy() const -> bool
 auto dma2d_model::read_layer(layer_regs const& layer) const -> layer_config
 {
   return {
-      .format     = get(regs_, layer.format),
-      .alpha_mode = get(regs_, layer.alpha_mode),
-      .address    = regs_.peek(layer.memory.offset),
-      .offset     = regs_.peek(layer.offset.offset) & 0xFFFFu};
+      .format      = get(regs_, layer.format),
+      .alpha_mode  = get(regs_, layer.alpha_mode),
+      .alpha       = get(regs_, layer.alpha),
+      .address     = regs_.peek(layer.memory.offset),
+      .offset      = regs_.peek(layer.offset.offset) & 0xFFFFu,
+      .color       = regs_.peek(layer.color.offset) & 0xFFFFFFu,
+      .rbs         = get(regs_, layer.rbs) != 0,
+      .ai          = get(regs_, layer.ai) != 0,
+      .clut_rgb888 = get(regs_, layer.clut_format) != 0};
 }
 
 auto dma2d_model::read_transfer() const -> transfer_config
@@ -840,13 +942,14 @@ void dma2d_model::data_start(std::uint32_t old)
     clear_start();
     return;
   }
-  if(not runs_data_transfer(transfer.mode))
+  if(fetches_clut(transfer))
   {
     unsupported_start(
         transfer_logged_, "CR", control_.offset, old,
         std::format(
-            "DMA2D MODE {} unsupported, START stays set and no pixel moves, {}", transfer.mode,
-            variant_.transfer_rule));
+            "DMA2D MODE {} with a CLUT input format unsupported, START stays set and no pixel "
+            "moves, {}",
+            transfer.mode, variant_.transfer_rule));
     return;
   }
   if(odd_nibble_offset(transfer))
@@ -1029,16 +1132,89 @@ auto dma2d_model::move_span(transfer_config const& transfer, std::uint32_t from,
       pix::swap_pairs(line_buffer_);
     }
   }
-  else
+  else if(transfer.mode == register_fill)
   {
-    pix::fill_line(
-        {.fmt        = static_cast<pix::out_format>(transfer.output_format),
-         .rbs        = transfer.output_rbs,
-         .ai         = transfer.output_ai,
-         .swap_bytes = transfer.swap_bytes},
-        transfer.output_color, line_buffer_);
+    pix::fill_line(output_sink(transfer), transfer.output_color, line_buffer_);
+  }
+  else if(not convert_span(
+              transfer, attrs, static_cast<std::uint32_t>(std::uint64_t{from} * 8 / bits),
+              static_cast<std::uint32_t>(std::uint64_t{to} * 8 / bits)))
+  {
+    return false;
   }
   return ctx_.services.write_block(*destination + from, line_buffer_, attrs).has_value();
+}
+
+auto dma2d_model::source_pixels(
+    transfer_config const&    transfer,
+    unsigned                  bank,
+    std::uint32_t             first,
+    std::span<std::uint32_t>  pixels,
+    popcorn::bus_attrs const& attrs) -> bool
+{
+  auto const& config = bank == 0 ? transfer.fg : transfer.bg;
+  auto const  bits   = layer_bits(config);
+  auto const  line   = line_start(
+      config.address, bytes_of(transfer.pixels, bits),
+      offset_bytes(config.offset, transfer.byte_offsets, bits), state_.line);
+  if(not line)
+  {
+    return false;
+  }
+  auto const begin = std::uint64_t{first} * bits / 8;
+  auto const end   = (std::uint64_t{first + pixels.size()} * bits + 7) / 8;
+  source_buffer_.resize(end - begin);
+  if(not ctx_.services.read_block(static_cast<std::uint32_t>(*line + begin), source_buffer_, attrs))
+  {
+    return false;
+  }
+  pix::decode_line(
+      input_layer(config, std::span{state_.clut}.subspan(bank * clut_bank_words).first<256>()),
+      source_buffer_, first, pixels);
+  return true;
+}
+
+auto dma2d_model::convert_span(
+    transfer_config const&    transfer,
+    popcorn::bus_attrs const& attrs,
+    std::uint32_t             first,
+    std::uint32_t             last) -> bool
+{
+  auto const count = last - first;
+  foreground_pixels_.resize(count);
+  if(fetches_foreground(transfer.mode))
+  {
+    if(not source_pixels(transfer, 0, first, foreground_pixels_, attrs))
+    {
+      return false;
+    }
+  }
+  else
+  {
+    std::ranges::fill(foreground_pixels_, fixed_pixel(transfer.fg));
+  }
+  auto const sink = output_sink(transfer);
+  if(transfer.mode == with_pfc)
+  {
+    pix::encode_line(sink, foreground_pixels_, line_buffer_);
+    return true;
+  }
+  background_pixels_.resize(count);
+  if(fetches_background(transfer.mode))
+  {
+    if(not source_pixels(transfer, 1, first, background_pixels_, attrs))
+    {
+      return false;
+    }
+  }
+  else
+  {
+    std::ranges::fill(background_pixels_, fixed_pixel(transfer.bg));
+  }
+  blended_pixels_.resize(count);
+  pix::blend_line(foreground_pixels_, background_pixels_, blended_pixels_);
+  pix::encode_line(sink, blended_pixels_, line_buffer_);
+  return true;
 }
 
 auto dma2d_model::stopped_bytes(transfer_config const& transfer) const -> std::uint32_t
@@ -1050,18 +1226,13 @@ auto dma2d_model::stopped_bytes(transfer_config const& transfer) const -> std::u
                        ? transfer.pixels
                        : static_cast<std::uint32_t>(into * transfer.pixels / state_.line_len);
   auto const bits  = output_bits(transfer);
-  if(transfer.mode == register_fill)
+  if(transfer.mode == memory_to_memory)
   {
-    auto const sink = pix::sink{
-        .fmt        = static_cast<pix::out_format>(transfer.output_format),
-        .rbs        = transfer.output_rbs,
-        .ai         = transfer.output_ai,
-        .swap_bytes = transfer.swap_bytes};
-    count -= count % pix::stop_granule(sink);
+    count -= count % copy_granule(bits, transfer.swap_bytes);
   }
   else
   {
-    count -= count % copy_granule(bits, transfer.swap_bytes);
+    count -= count % pix::stop_granule(output_sink(transfer));
   }
   return count * bits / 8;
 }

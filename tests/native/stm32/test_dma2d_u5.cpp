@@ -308,12 +308,14 @@ constexpr std::array<std::uint32_t, 20> register_offsets{
     cr,     isr,    ifcr,   fgmar,  fgor,  bgmar, bgor, fgpfccr, fgcolr, bgpfccr,
     bgcolr, fgcmar, bgcmar, opfccr, ocolr, omar,  oor,  nlr,     lwr,    amtcr};
 
-constexpr std::uint32_t no_mode    = 0;
-constexpr std::uint32_t every_mode = 0x3F;
-constexpr std::uint32_t fg_modes   = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5);
-constexpr std::uint32_t bg_modes   = (1u << 2) | (1u << 4);
-constexpr std::uint32_t out_modes  = 0x3E;
-constexpr std::uint32_t addr_modes = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5);
+constexpr std::uint32_t no_mode     = 0;
+constexpr std::uint32_t every_mode  = 0x3F;
+constexpr std::uint32_t fg_modes    = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5);
+constexpr std::uint32_t bg_modes    = (1u << 2) | (1u << 4);
+constexpr std::uint32_t out_modes   = 0x3E;
+constexpr std::uint32_t fg_am_modes = fg_modes | (1u << 4);
+constexpr std::uint32_t bg_am_modes = bg_modes | (1u << 5);
+constexpr std::uint32_t addr_modes  = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5);
 
 struct condition
 {
@@ -366,7 +368,8 @@ auto conditions() -> std::vector<condition>
     c.fg_format = 8;
     c.fg_offset = 0x4001;
   });
-  add("the foreground AM is reserved", fg_modes, [](config& c) { c.fg_alpha = 3; });
+  add("the foreground AM is reserved, the fixed layer of mode 4 included", fg_am_modes,
+      [](config& c) { c.fg_alpha = 3; });
   add("the background CM is 11", bg_modes, [](config& c) { c.bg_format = 11; });
   add("BGMAR is misaligned for ARGB8888", bg_modes, [](config& c) { c.bg_address += 2; });
   add("BGMAR is odd for ARGB4444", bg_modes, [](config& c) {
@@ -381,7 +384,8 @@ auto conditions() -> std::vector<condition>
     c.bg_format = 8;
     c.bg_offset = 1;
   });
-  add("the background AM is reserved", bg_modes, [](config& c) { c.bg_alpha = 3; });
+  add("the background AM is reserved, the fixed layer of mode 5 included", bg_am_modes,
+      [](config& c) { c.bg_alpha = 3; });
   add("OPFCCR CM is 5", out_modes, [](config& c) { c.out_format = 5; });
   add("OPFCCR CM is 7", out_modes, [](config& c) { c.out_format = 7; });
   add("OMAR is misaligned for ARGB8888", addr_modes, [](config& c) { c.out_address += 2; });
@@ -787,10 +791,10 @@ TEST_CASE("a failing START clears ABORT and SUSP with START, inferred")
   CHECK(r.read(isr) == ceif);
 }
 
-TEST_CASE("a START of a mode with a pixel format conversion warns once and leaves START set")
+TEST_CASE("a START of a mode that fetches a CLUT format warns once and leaves START set")
 {
   rig const r;
-  r.launch({.mode = 1, .out_format = 2});
+  r.launch({.mode = 1, .fg_format = 5, .out_format = 2});
   REQUIRE(r.logged.size() == 1);
   CHECK(r.logged[0].kind == core::log_kind::model_warning);
   CHECK(r.logged[0].peripheral == "DMA2D");
@@ -798,19 +802,19 @@ TEST_CASE("a START of a mode with a pixel format conversion warns once and leave
   CHECK((r.read(cr) & start) != 0);
   CHECK(r.read(isr) == 0);
   r.pulse_reset();
-  r.launch({.mode = 1, .out_format = 2});
+  r.launch({.mode = 1, .fg_format = 5, .out_format = 2});
   CHECK(r.logged.size() == 1);
 }
 
-TEST_CASE("under strict_peripherals a START of mode 1 raises model_error and leaves the old word")
+TEST_CASE("under strict_peripherals a START of mode 1 with a CLUT input raises model_error")
 {
   rig const r{true};
-  r.apply({.mode = 1, .out_format = 2});
+  r.apply({.mode = 1, .fg_format = 5, .out_format = 2});
   CHECK_THROWS_AS(r.write(cr, mode(1) | start), popcorn::model_error);
   CHECK(r.read(cr) == mode(1));
   CHECK(r.read(isr) == 0);
   CHECK_THROWS_AS(r.write(fgpfccr, clut_start | 2), popcorn::model_error);
-  CHECK(r.read(fgpfccr) == 0);
+  CHECK(r.read(fgpfccr) == 5);
   CHECK_THROWS_AS(r.write(bgpfccr, clut_start | 2), popcorn::model_error);
   CHECK(r.read(bgpfccr) == 0);
 }
@@ -2439,10 +2443,10 @@ TEST_CASE("ABORT or SUSP stored while idle abort or hold the next START, inferre
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
 }
 
-TEST_CASE("ABORT clears a START that stays set for an unsupported mode and logs nothing more")
+TEST_CASE("ABORT clears a START that stays set for an unsupported input and logs nothing more")
 {
   rig const r;
-  r.launch({.mode = 1, .out_address = dest_at});
+  r.launch({.mode = 1, .fg_format = 5, .out_address = dest_at});
   REQUIRE((r.read(cr) & start) != 0);
   CHECK(r.logged.size() == 1);
   r.write(cr, mode(1) | abort_bit);
