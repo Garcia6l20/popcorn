@@ -1,10 +1,17 @@
 #include "../../../native/src/core/machine_impl.hpp"
+#include "../../../native/src/periph/stm32/dma2d_rows.hpp"
+#include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
 
+#include <popcorn/core/clock.hpp>
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/log.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
+#include <popcorn/core/window.hpp>
+#include <popcorn/periph/model.hpp>
+#include <popcorn/periph/stm32/board.hpp>
+#include <popcorn/periph/stm32/builtin.hpp>
 
 #include <doctest/doctest.h>
 
@@ -12,6 +19,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,7 +28,8 @@
 
 namespace
 {
-namespace core = popcorn::core;
+namespace core  = popcorn::core;
+namespace stm32 = popcorn::periph::stm32;
 using popcorn::initiator;
 using popcorn::testing::stm32_fixture;
 using popcorn::testing::u575;
@@ -56,6 +66,8 @@ constexpr std::uint32_t suspend     = 1u << 1;
 constexpr std::uint32_t abort_bit   = 1u << 2;
 constexpr std::uint32_t byte_offset = 1u << 6;
 constexpr std::uint32_t ceif        = 1u << 5;
+constexpr std::uint32_t teif        = 1u << 0;
+constexpr std::uint32_t tcif        = 1u << 1;
 constexpr std::uint32_t clut_start  = 1u << 5;
 constexpr std::uint32_t all_flags   = 0x3F;
 constexpr std::uint32_t irq_number  = 118;
@@ -89,6 +101,8 @@ struct config
   std::uint32_t out_address = 0x2002'0000;
   std::uint32_t out_offset  = 0;
   bool          swap        = false;
+  bool          out_rbs     = false;
+  bool          out_ai      = false;
 };
 
 auto options_of(bool strict) -> core::machine_options
@@ -98,12 +112,88 @@ auto options_of(bool strict) -> core::machine_options
   return options;
 }
 
+auto dues_of(stm32_fixture const& f) -> std::vector<std::uint64_t>
+{
+  auto const& units = f.target->description().peripherals;
+  auto const  found =
+      std::ranges::find(units, std::string_view{"DMA2D"}, &popcorn::peripheral_desc::name);
+  REQUIRE(found != units.end());
+  auto const                 owner = static_cast<std::uint32_t>(found - units.begin());
+  std::vector<std::uint64_t> out;
+  for(auto const& event : f.target->snapshot().data().events.pending)
+  {
+    if(event.id.owner == owner)
+    {
+      out.push_back(event.due_ps);
+    }
+  }
+  return out;
+}
+
 struct rig
 {
   explicit rig(bool strict = false, popcorn::part_description const& part = u575())
       : f{part, "rcc_ll", options_of(strict)}
   {
     f.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+  }
+
+  explicit rig(core::machine_options options, popcorn::part_description const& part = u575())
+      : f{part, "rcc_ll", std::move(options)}
+  {
+    f.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+  }
+
+  [[nodiscard]] auto bytes_at(std::uint32_t at, std::size_t count) const -> std::vector<std::byte>
+  {
+    std::vector<std::byte> out(count);
+    REQUIRE(f.target->mem().read_block(at, out).has_value());
+    return out;
+  }
+
+  void put(std::uint32_t at, std::vector<std::byte> const& bytes) const
+  {
+    REQUIRE(f.target->mem().write_block(at, bytes).has_value());
+  }
+
+  void put_fill(std::uint32_t at, std::size_t count, std::uint8_t value) const
+  {
+    put(at, std::vector<std::byte>(count, std::byte{value}));
+  }
+
+  [[nodiscard]] auto dues() const -> std::vector<std::uint64_t>
+  {
+    return dues_of(f);
+  }
+
+  void run_to(std::uint64_t ps) const
+  {
+    REQUIRE(
+        f.run_to_stop(
+             {.max_instructions = popcorn::icount{100'000'000}, .until_time = popcorn::vtime{ps}})
+            .reason
+        == popcorn::stop_reason::time);
+  }
+
+  void finish() const
+  {
+    f.run_for(1'000'000'000);
+  }
+
+  void set_rcc(std::string_view reg, std::string_view name, std::uint32_t value) const
+  {
+    auto const& desc  = f.target->peripheral("RCC").description();
+    auto const* found = popcorn::find_register(desc, reg);
+    REQUIRE(found != nullptr);
+    auto const bits = std::ranges::find(found->fields, name, &popcorn::field_desc::name);
+    REQUIRE(bits != found->fields.end());
+    auto const mask = ((std::uint32_t{1} << bits->width) - 1u) << bits->lsb;
+    auto const at   = desc.base + found->offset;
+    auto const old  = f.target->mem().read(at, 4);
+    REQUIRE(old.has_value());
+    REQUIRE(f.target->mem()
+                .write(at, 4, (static_cast<std::uint32_t>(*old) & ~mask) | (value << bits->lsb))
+                .has_value());
   }
 
   [[nodiscard]] auto bus() const -> core::machine_services&
@@ -190,7 +280,11 @@ struct rig
     write(bgpfccr, (c.bg_alpha << 16) | c.bg_format);
     write(bgmar, c.bg_address);
     write(bgor, c.bg_offset);
-    write(opfccr, (c.swap ? 0x100u : 0u) | c.out_format);
+    write(
+        opfccr, (c.out_rbs ? 1u << 21 : 0u)
+                    | (c.out_ai ? 1u << 20 : 0u)
+                    | (c.swap ? 0x100u : 0u)
+                    | c.out_format);
     write(omar, c.out_address);
     write(oor, c.out_offset);
   }
@@ -690,10 +784,10 @@ TEST_CASE("a failing START clears ABORT and SUSP with START, inferred")
   CHECK(r.read(isr) == ceif);
 }
 
-TEST_CASE("a START no running block refuses warns once and leaves START set")
+TEST_CASE("a START of a mode with a pixel format conversion warns once and leaves START set")
 {
   rig const r;
-  r.launch({.mode = 3, .out_format = 2});
+  r.launch({.mode = 1, .out_format = 2});
   REQUIRE(r.logged.size() == 1);
   CHECK(r.logged[0].kind == core::log_kind::model_warning);
   CHECK(r.logged[0].peripheral == "DMA2D");
@@ -701,16 +795,16 @@ TEST_CASE("a START no running block refuses warns once and leaves START set")
   CHECK((r.read(cr) & start) != 0);
   CHECK(r.read(isr) == 0);
   r.pulse_reset();
-  r.launch({.mode = 3, .out_format = 2});
+  r.launch({.mode = 1, .out_format = 2});
   CHECK(r.logged.size() == 1);
 }
 
-TEST_CASE("under strict_peripherals a START raises model_error and leaves the old word")
+TEST_CASE("under strict_peripherals a START of mode 1 raises model_error and leaves the old word")
 {
   rig const r{true};
-  r.apply({.mode = 3, .out_format = 2});
-  CHECK_THROWS_AS(r.write(cr, mode(3) | start), popcorn::model_error);
-  CHECK(r.read(cr) == mode(3));
+  r.apply({.mode = 1, .out_format = 2});
+  CHECK_THROWS_AS(r.write(cr, mode(1) | start), popcorn::model_error);
+  CHECK(r.read(cr) == mode(1));
   CHECK(r.read(isr) == 0);
   CHECK_THROWS_AS(r.write(fgpfccr, clut_start | 2), popcorn::model_error);
   CHECK(r.read(fgpfccr) == 0);
@@ -1060,4 +1154,1008 @@ TEST_CASE("a part of a U5 line the row does not name has no DMA2D model")
   description.part = "STM32U595AIIx";
   CHECK_THROWS_WITH_AS(
       (stm32_fixture{description, "rcc_ll"}), doctest::Contains("DMA2D"), popcorn::config_error);
+}
+
+namespace
+{
+constexpr std::uint8_t       canary_byte   = 0xA5;
+constexpr std::uint32_t      margin        = 16;
+constexpr std::uint32_t      source_at     = 0x2000'0010;
+constexpr std::uint32_t      dest_at       = 0x2002'0010;
+constexpr std::uint32_t      sram_end      = 0x200C'0000;
+constexpr std::uint64_t      reset_hclk_hz = 4'000'000;
+constexpr std::uint64_t      ps_per_s      = 1'000'000'000'000;
+constexpr std::uint32_t      color         = 0xA1B2'C3D4;
+constexpr popcorn::address   window_start  = 0x6000'0000;
+constexpr popcorn::bus_attrs secure_priv{.by = initiator::cpu, .secure = true, .privileged = true};
+
+constexpr auto cycles_ps(std::uint64_t count, std::uint64_t hz) -> std::uint64_t
+{
+  return (count * ps_per_s + hz - 1) / hz;
+}
+
+struct area
+{
+  std::uint32_t pixels;
+  std::uint32_t lines;
+};
+
+constexpr std::array areas{
+    area{1,  1 },
+    area{7,  3 },
+    area{16, 16},
+    area{33, 5 }
+};
+
+auto pattern(std::size_t count) -> std::vector<std::byte>
+{
+  std::vector<std::byte> out(count);
+  for(auto at = 0uz; at < count; ++at)
+  {
+    out[at] = static_cast<std::byte>((at * 7 + 3) & 0xFF);
+  }
+  return out;
+}
+
+auto lay_out(std::vector<std::vector<std::byte>> const& rows, std::size_t stride, std::size_t span)
+    -> std::vector<std::byte>
+{
+  std::vector<std::byte> out(span + 2 * margin, std::byte{canary_byte});
+  for(auto line = 0uz; line < rows.size(); ++line)
+  {
+    std::ranges::copy(
+        rows[line], out.begin() + margin + static_cast<std::ptrdiff_t>(line * stride));
+  }
+  return out;
+}
+
+auto color_bytes(std::uint32_t word, std::size_t count) -> std::vector<std::byte>
+{
+  std::vector<std::byte> out;
+  for(auto at = 0uz; at < count; ++at)
+  {
+    out.push_back(static_cast<std::byte>((word >> (8 * at)) & 0xFF));
+  }
+  return out;
+}
+
+auto repeated(std::vector<std::byte> const& pixel, std::uint32_t count) -> std::vector<std::byte>
+{
+  std::vector<std::byte> out;
+  for(auto at = 0u; at < count; ++at)
+  {
+    out.insert(out.end(), pixel.begin(), pixel.end());
+  }
+  return out;
+}
+
+auto untouched(std::vector<std::byte> const& bytes) -> bool
+{
+  return std::ranges::all_of(bytes, [](std::byte b) { return b == std::byte{canary_byte}; });
+}
+
+auto options_with(stm32::dma2d_variant variant) -> core::machine_options
+{
+  auto options = options_of(false);
+  options.models.insert_or_assign("DMA2D", stm32::dma2d_factory(variant));
+  return options;
+}
+
+struct fill_case
+{
+  std::uint32_t code;
+  std::size_t   bytes;
+};
+
+constexpr std::array fills{
+    fill_case{0, 4},
+    fill_case{1, 3},
+    fill_case{2, 2}
+};
+
+struct copy_case
+{
+  std::uint32_t code;
+  std::uint32_t bits;
+};
+
+constexpr std::array copies{
+    copy_case{0, 32},
+    copy_case{1, 24},
+    copy_case{2, 16},
+    copy_case{5, 8 },
+    copy_case{8, 4 }
+};
+
+void check_done(rig const& r)
+{
+  CHECK(r.read(isr) == tcif);
+  CHECK((r.read(cr) & start) == 0);
+  CHECK(r.dues().empty());
+  CHECK(r.logged.empty());
+}
+
+void check_failed(rig const& r)
+{
+  CHECK(r.read(isr) == teif);
+  CHECK((r.read(cr) & start) == 0);
+  CHECK(r.dues().empty());
+}
+
+class window_probe final : public popcorn::testing::inert_model
+{
+public:
+  explicit window_probe(popcorn::periph::model_context& ctx)
+      : window{&ctx.declare_window(
+            {.name  = "WIN",
+             .start = window_start,
+             .size  = 0x1'0000,
+             .store = core::window_store::routed})},
+        clock{&ctx.clock}
+  {}
+
+  auto on_memory_write(
+      popcorn::region_desc const&,
+      popcorn::address            addr,
+      std::uint8_t                size,
+      std::uint32_t               value,
+      popcorn::periph::access_ctx ctx) -> std::expected<void, popcorn::bus_error> override
+  {
+    stores.push_back({addr, size, value, ctx.by, ctx.secure, ctx.privileged});
+    return {};
+  }
+
+  struct seen
+  {
+    popcorn::address   addr{};
+    std::uint8_t       size{};
+    std::uint32_t      value{};
+    popcorn::initiator by{};
+    bool               secure{};
+    bool               privileged{};
+
+    friend auto operator==(seen const&, seen const&) -> bool = default;
+  };
+
+  core::device_window* window;
+  core::clock*         clock;
+  std::vector<seen>    stores;
+};
+
+auto window_options() -> core::machine_options
+{
+  auto options          = options_of(false);
+  options.models["CRC"] = [](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&)
+      -> std::shared_ptr<popcorn::periph::model> { return std::make_shared<window_probe>(ctx); };
+  return options;
+}
+
+auto probe_of(rig const& r) -> window_probe&
+{
+  auto* const found = r.f.model_of<window_probe>("CRC");
+  REQUIRE(found != nullptr);
+  return *found;
+}
+
+auto field_in(std::string_view unit, std::string_view name)
+    -> std::pair<std::uint32_t, std::uint32_t>
+{
+  for(auto const& peripheral : u575().peripherals)
+  {
+    if(peripheral.name != unit)
+    {
+      continue;
+    }
+    for(auto const& reg : peripheral.registers)
+    {
+      auto const found = std::ranges::find(reg.fields, name, &popcorn::field_desc::name);
+      if(found != reg.fields.end())
+      {
+        return {peripheral.base + reg.offset, std::uint32_t{1} << found->lsb};
+      }
+    }
+  }
+  FAIL("no field " << name);
+  return {};
+}
+
+auto register_in(std::string_view unit, std::string const& name) -> std::uint32_t
+{
+  auto const& units = u575().peripherals;
+  auto const  found = std::ranges::find(units, unit, &popcorn::peripheral_desc::name);
+  REQUIRE(found != units.end());
+  auto const* const reg = popcorn::find_register(*found, name);
+  REQUIRE(reg != nullptr);
+  return found->base + reg->offset;
+}
+
+void secure_set(rig const& r, std::uint32_t at, std::uint32_t mask, bool on)
+{
+  auto const word = r.f.target->mem().read(at, 4);
+  REQUIRE(word.has_value());
+  auto const next = on ? (*word | mask) : (*word & ~mask);
+  REQUIRE(r.bus().write(at, 4, next, secure_priv).has_value());
+}
+
+void set_block(rig const& r, std::uint32_t at, bool secure, bool privileged)
+{
+  auto const block = (at - 0x2000'0000) / 512;
+  auto const mask  = std::uint32_t{1} << (block % 32);
+  secure_set(r, register_in("GTZC1_MPCBB1", std::format("SECCFGR{}", block / 32)), mask, secure);
+  secure_set(
+      r, register_in("GTZC1_MPCBB1", std::format("PRIVCFGR{}", block / 32)), mask, privileged);
+}
+
+auto tz_options() -> core::machine_options
+{
+  auto options   = options_of(false);
+  options.raz_wi = stm32::raz_wi_map(u575());
+  REQUIRE(stm32::configure_option_bytes(u575(), {.tzen = true}, options).has_value());
+  return options;
+}
+}
+
+TEST_CASE("register-to-memory fills each line of the area, outside bytes stay, three formats")
+{
+  for(auto const& fmt : fills)
+  {
+    for(auto const& a : areas)
+    {
+      for(auto const in_bytes : {false, true})
+      {
+        CAPTURE(fmt.code);
+        CAPTURE(a.pixels);
+        CAPTURE(a.lines);
+        CAPTURE(in_bytes);
+        rig const  r;
+        auto const offset = in_bytes ? 5u : 3u;
+        auto const gap    = in_bytes ? 5u : 3u * fmt.bytes;
+        auto const row    = a.pixels * fmt.bytes;
+        auto const stride = row + gap;
+        auto const span   = (a.lines - 1) * stride + row;
+        r.put_fill(dest_at - margin, span + 2 * margin, canary_byte);
+        r.write(ocolr, color);
+        r.launch(
+            {.mode        = 3,
+             .bytes       = in_bytes,
+             .pixels      = a.pixels,
+             .lines       = a.lines,
+             .out_format  = fmt.code,
+             .out_address = dest_at,
+             .out_offset  = offset});
+        r.finish();
+        check_done(r);
+        std::vector<std::vector<std::byte>> rows(
+            a.lines, repeated(color_bytes(color, fmt.bytes), a.pixels));
+        CHECK(r.bytes_at(dest_at - margin, span + 2 * margin) == lay_out(rows, stride, span));
+      }
+    }
+  }
+}
+
+TEST_CASE("LO[15:14] counts in bytes and is ignored in pixels, for the source and the output")
+{
+  auto const row   = 8u;
+  auto const lines = 2u;
+  for(auto const in_bytes : {false, true})
+  {
+    CAPTURE(in_bytes);
+    rig const  r;
+    auto const high = in_bytes ? 0x4000u : 0xC000u;
+    auto const gap  = in_bytes ? 0x4000u + 6u : 6u;
+    auto const data = pattern(row + gap + row);
+    r.put(source_at, data);
+    r.put_fill(dest_at, gap + 2 * row, canary_byte);
+    r.launch(
+        {.mode        = 0,
+         .bytes       = in_bytes,
+         .pixels      = 4,
+         .lines       = lines,
+         .fg_format   = 2,
+         .fg_address  = source_at,
+         .fg_offset   = high + (in_bytes ? 6u : 3u),
+         .out_format  = 2,
+         .out_address = dest_at,
+         .out_offset  = high + (in_bytes ? 6u : 3u)});
+    r.finish();
+    check_done(r);
+    for(auto line = 0u; line < lines; ++line)
+    {
+      CAPTURE(line);
+      auto const first = data.begin() + line * (row + gap);
+      CHECK(
+          r.bytes_at(dest_at + line * (row + gap), row)
+          == std::vector<std::byte>(first, first + row));
+    }
+  }
+}
+
+TEST_CASE("register-to-memory applies RBS, AI and SB of OPFCCR to the color, inferred order")
+{
+  rig const r;
+  r.put_fill(dest_at, 32, canary_byte);
+  r.write(ocolr, color);
+  r.launch({.mode = 3, .pixels = 4, .out_address = dest_at, .out_rbs = true, .out_ai = true});
+  r.finish();
+  check_done(r);
+  CHECK(r.bytes_at(dest_at, 16) == repeated(color_bytes(0x5ED4'C3B2, 4), 4));
+
+  r.write(ifcr, all_flags);
+  r.write(ocolr, 0xF001);
+  r.launch({.mode = 3, .pixels = 2, .out_format = 2, .out_address = dest_at + 16, .out_rbs = true});
+  r.finish();
+  CHECK(r.bytes_at(dest_at + 16, 4) == repeated(color_bytes(0x081E, 2), 2));
+
+  r.write(ifcr, all_flags);
+  r.write(ocolr, color);
+  r.launch({.mode = 3, .pixels = 2, .out_address = dest_at + 32, .swap = true});
+  r.finish();
+  CHECK(r.bytes_at(dest_at + 32, 8) == repeated(color_bytes(0xB2A1'D4C3, 4), 2));
+  CHECK(r.read(isr) == tcif);
+}
+
+TEST_CASE("memory-to-memory copies the source bytes of each line, no conversion, five formats")
+{
+  for(auto const& fmt : copies)
+  {
+    for(auto const& base : areas)
+    {
+      for(auto const in_bytes : {false, true})
+      {
+        area const a{base.pixels + base.pixels % 2, base.lines};
+        CAPTURE(fmt.code);
+        CAPTURE(a.pixels);
+        CAPTURE(a.lines);
+        CAPTURE(in_bytes);
+        rig const  r;
+        auto const row     = a.pixels * fmt.bits / 8;
+        auto const src_gap = in_bytes ? 3u : 2u * fmt.bits / 8;
+        auto const dst_gap = in_bytes ? 7u : 4u * fmt.bits / 8;
+        auto const src_len = (a.lines - 1) * (row + src_gap) + row;
+        auto const dst_len = (a.lines - 1) * (row + dst_gap) + row;
+        auto const data    = pattern(src_len);
+        r.put(source_at, data);
+        r.put_fill(dest_at - margin, dst_len + 2 * margin, canary_byte);
+        r.launch(
+            {.mode        = 0,
+             .bytes       = in_bytes,
+             .pixels      = a.pixels,
+             .lines       = a.lines,
+             .fg_format   = fmt.code,
+             .fg_address  = source_at,
+             .fg_offset   = in_bytes ? 3u : 2u,
+             .out_format  = 2,
+             .out_address = dest_at,
+             .out_offset  = in_bytes ? 7u : 4u});
+        r.finish();
+        check_done(r);
+        std::vector<std::vector<std::byte>> rows;
+        for(auto line = 0u; line < a.lines; ++line)
+        {
+          auto const first = data.begin() + line * (row + src_gap);
+          rows.emplace_back(first, first + row);
+        }
+        CHECK(
+            r.bytes_at(dest_at - margin, dst_len + 2 * margin)
+            == lay_out(rows, row + dst_gap, dst_len));
+        CHECK(r.bytes_at(source_at, src_len) == data);
+      }
+    }
+  }
+}
+
+TEST_CASE("memory-to-memory with SB swaps the bytes two by two of each written line, inferred")
+{
+  rig const  r;
+  auto const data = pattern(64);
+  r.put(source_at, data);
+  r.launch(
+      {.mode        = 0,
+       .pixels      = 16,
+       .lines       = 2,
+       .fg_format   = 2,
+       .fg_address  = source_at,
+       .fg_offset   = 0,
+       .out_address = dest_at,
+       .out_offset  = 0,
+       .swap        = true});
+  r.finish();
+  check_done(r);
+  auto swapped = data;
+  for(auto at = 0uz; at < 64; at += 2)
+  {
+    std::swap(swapped[at], swapped[at + 1]);
+  }
+  CHECK(r.bytes_at(dest_at, 64) == swapped);
+}
+
+TEST_CASE("a 4-bit memory-to-memory transfer with an odd OOR in pixels is unsupported")
+{
+  rig const r;
+  config    c{.mode = 0, .pixels = 4, .fg_format = 8, .out_offset = 3};
+  r.launch(c);
+  REQUIRE(r.logged.size() == 1);
+  CHECK(r.logged[0].reg == "CR");
+  CHECK((r.read(cr) & start) != 0);
+  CHECK(r.dues().empty());
+  r.pulse_reset();
+  c.bytes = true;
+  r.launch(c);
+  CHECK_FALSE(r.dues().empty());
+  r.pulse_reset();
+  c.bytes      = false;
+  c.out_offset = 2;
+  r.launch(c);
+  CHECK_FALSE(r.dues().empty());
+  CHECK(r.logged.size() == 1);
+}
+
+TEST_CASE("under strict_peripherals an odd OOR of a 4-bit copy raises model_error and leaves CR")
+{
+  rig const r{true};
+  config    c{.mode = 0, .pixels = 4, .fg_format = 8, .out_offset = 3};
+  r.apply(c);
+  CHECK_THROWS_AS(r.write(cr, mode(0) | start), popcorn::model_error);
+  CHECK(r.read(cr) == mode(0));
+  CHECK(r.read(oor) == 3);
+  CHECK(r.dues().empty());
+}
+
+TEST_CASE("line k completes start_latency + (k + 1) * line_cycles cycles after START, inferred")
+{
+  rig const  r;
+  auto const first = r.f.now().ps;
+  r.write(ocolr, color);
+  r.put_fill(dest_at, 4 * 64, canary_byte);
+  r.launch({.mode = 3, .pixels = 16, .lines = 4, .out_address = dest_at, .out_offset = 0});
+  for(auto line = 0u; line < 4; ++line)
+  {
+    CAPTURE(line);
+    auto const due = first + cycles_ps(16 * (line + 1), reset_hclk_hz);
+    REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
+    r.run_to(due - cycles_ps(1, reset_hclk_hz));
+    CHECK((r.read(cr) & start) != 0);
+    CHECK(untouched(r.bytes_at(dest_at + 64 * line, 64)));
+    r.run_to(due + cycles_ps(1, reset_hclk_hz));
+    CHECK(r.bytes_at(dest_at + 64 * line, 64) == repeated(color_bytes(color, 4), 16));
+    CHECK(untouched(r.bytes_at(dest_at + 64 * (line + 1), 64 * (3 - line))));
+    CHECK(r.read(isr) == (line == 3 ? tcif : 0));
+  }
+  check_done(r);
+}
+
+TEST_CASE("the variant sets the cycles per word, the line overhead and the start latency, inferred")
+{
+  rig const r{options_with({.cycles_per_word = 2, .line_overhead = 3, .start_latency = 5})};
+  struct row
+  {
+    config        c;
+    std::uint64_t words;
+  };
+  auto const rows = std::to_array<row>({
+      {{.mode = 3, .pixels = 8, .lines = 3, .out_address = dest_at},                          8 },
+      {{.mode = 3, .pixels = 7, .lines = 2, .out_format = 1, .out_address = dest_at},         6 },
+      {{.mode = 0, .pixels = 8, .lines = 2, .fg_address = source_at, .out_address = dest_at}, 16},
+      {{.mode        = 0,
+        .pixels      = 2,
+        .lines       = 3,
+        .fg_format   = 8,
+        .fg_address  = source_at,
+        .out_address = dest_at},
+       2                                                                                        }
+  });
+  for(auto const& entry : rows)
+  {
+    CAPTURE(entry.c.mode);
+    CAPTURE(entry.c.pixels);
+    r.pulse_reset();
+    auto const first = r.f.now().ps;
+    r.launch(entry.c);
+    auto const line_cycles = entry.words * 2 + 3;
+    auto       line        = 0u;
+    while(not r.dues().empty())
+    {
+      auto const due = r.dues().front();
+      CHECK(due == first + cycles_ps(5 + (line + 1) * line_cycles, reset_hclk_hz));
+      r.run_to(due + cycles_ps(1, reset_hclk_hz));
+      ++line;
+    }
+    CHECK(line == entry.c.lines);
+    CHECK(r.read(isr) == tcif);
+  }
+}
+
+TEST_CASE("the end of a transfer follows the HCLK of its START, an AHB prescaler change included")
+{
+  rig const r;
+  r.write(ocolr, color);
+  auto const run = [&](std::uint64_t hz) {
+    r.write(ifcr, all_flags);
+    auto const first = r.f.now().ps;
+    r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = dest_at});
+    REQUIRE(r.dues().size() == 1);
+    CHECK(r.dues()[0] == first + cycles_ps(16, hz));
+    r.finish();
+    CHECK(r.read(isr) == tcif);
+  };
+  run(reset_hclk_hz);
+  r.set_rcc("RCC_CFGR2", "HPRE", 0b1000);
+  run(reset_hclk_hz / 2);
+  r.set_rcc("RCC_CFGR2", "HPRE", 0b1001);
+  run(reset_hclk_hz / 4);
+  r.set_rcc("RCC_CFGR2", "HPRE", 0);
+  run(reset_hclk_hz);
+}
+
+TEST_CASE("every line is due exactly at a rate whose cycle is not a whole number of picoseconds")
+{
+  constexpr std::uint64_t hz = 3'072'000;
+  rig const               r;
+  r.set_rcc("RCC_ICSCR1", "MSIRGSEL", 1);
+  r.set_rcc("RCC_ICSCR1", "MSISRANGE", 8);
+  r.write(ocolr, color);
+  auto const first = r.f.now().ps;
+  r.launch({.mode = 3, .pixels = 16, .lines = 5, .out_address = dest_at});
+  for(auto line = 0u; line < 5; ++line)
+  {
+    CAPTURE(line);
+    auto const due = first + cycles_ps(16 * (line + 1), hz);
+    REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
+    r.run_to(due + cycles_ps(1, hz));
+  }
+  check_done(r);
+}
+
+TEST_CASE("a rate change after START leaves the pending line where it is, inferred")
+{
+  rig const r;
+  r.write(ocolr, color);
+  auto const first = r.f.now().ps;
+  r.launch({.mode = 3, .pixels = 64, .lines = 2, .out_address = dest_at});
+  r.run_to(first + cycles_ps(8, reset_hclk_hz));
+  auto const before = r.dues();
+  r.set_rcc("RCC_CFGR2", "HPRE", 0b1000);
+  CHECK(r.dues() == before);
+  CHECK(before == std::vector<std::uint64_t>{first + cycles_ps(64, reset_hclk_hz)});
+  r.run_to(before[0] + cycles_ps(1, reset_hclk_hz));
+  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(128, reset_hclk_hz)});
+}
+
+TEST_CASE("TCIE and TEIE raise IRQ 118 when the transfer ends and the flags clear it")
+{
+  rig const r;
+  r.launch({.mode = 3, .control = enable_of(tcif), .out_address = dest_at});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
+  CHECK(r.line());
+  CHECK(r.f.pending(irq_number));
+  r.write(ifcr, tcif);
+  CHECK_FALSE(r.line());
+
+  r.launch({.mode = 3, .out_address = dest_at});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
+  CHECK_FALSE(r.line());
+  r.write(ifcr, tcif);
+
+  r.launch({.mode = 3, .control = enable_of(teif), .out_address = sram_end});
+  r.finish();
+  CHECK(r.read(isr) == teif);
+  CHECK(r.line());
+  r.write(ifcr, teif);
+  CHECK_FALSE(r.line());
+  r.launch({.mode = 3, .control = enable_of(tcif), .out_address = sram_end});
+  r.finish();
+  CHECK(r.read(isr) == teif);
+  CHECK_FALSE(r.line());
+}
+
+TEST_CASE("an unmapped destination line ends the transfer with TEIF, the bytes before it stay")
+{
+  rig const  r;
+  auto const begin = sram_end - 2 * 32 - 12;
+  REQUIRE_FALSE(r.f.target->mem().read(sram_end, 4).has_value());
+  r.put_fill(begin, 64 + 12, canary_byte);
+  r.write(ocolr, color);
+  r.launch({.mode = 3, .pixels = 8, .lines = 4, .out_address = begin});
+  r.finish();
+  check_failed(r);
+  auto const pixels = repeated(color_bytes(color, 4), 8);
+  CHECK(r.bytes_at(begin, 64) == [&] {
+    auto both = pixels;
+    both.insert(both.end(), pixels.begin(), pixels.end());
+    return both;
+  }());
+  CHECK(r.bytes_at(begin + 64, 12) == std::vector<std::byte>(pixels.begin(), pixels.begin() + 12));
+}
+
+TEST_CASE("an unmapped source line ends the transfer with TEIF and writes nothing of that line")
+{
+  rig const  r;
+  auto const begin = sram_end - 2 * 32 - 12;
+  auto const data  = pattern(64 + 12);
+  r.put(begin, data);
+  r.put_fill(dest_at, 128, canary_byte);
+  r.launch({.mode = 0, .pixels = 8, .lines = 4, .fg_address = begin, .out_address = dest_at});
+  r.finish();
+  check_failed(r);
+  CHECK(r.bytes_at(dest_at, 64) == std::vector<std::byte>(data.begin(), data.begin() + 64));
+  CHECK(untouched(r.bytes_at(dest_at + 64, 64)));
+}
+
+TEST_CASE("a line that leaves the 32-bit address space ends the transfer with TEIF")
+{
+  rig const r;
+  r.launch({.mode = 3, .pixels = 8, .lines = 1, .out_address = 0xFFFF'FFF0});
+  r.finish();
+  check_failed(r);
+  r.write(ifcr, all_flags);
+  r.put(source_at, pattern(64));
+  r.launch({.mode = 0, .pixels = 8, .lines = 1, .fg_address = 0xFFFF'FFF0, .out_address = dest_at});
+  r.finish();
+  check_failed(r);
+}
+
+TEST_CASE("a destination in a region a model controls is refused and ends in TEIF")
+{
+  rig const  r;
+  auto const flash = r.bytes_at(0x0800'0000, 32);
+  r.launch({.mode = 3, .pixels = 8, .lines = 1, .out_address = 0x0800'0000});
+  r.finish();
+  check_failed(r);
+  CHECK(r.bytes_at(0x0800'0000, 32) == flash);
+}
+
+TEST_CASE("the destination written by a transfer retires translated code over it")
+{
+  rig const  r;
+  auto const code = 0x2000'8000u;
+  auto const run  = [&] {
+    r.f.set("pc", code | 1u);
+    REQUIRE(
+        r.f.run_to_stop({.max_instructions = popcorn::icount{8}}).reason
+        == popcorn::stop_reason::user);
+    return r.f.target->regs().read(*r.f.target->regs().find("r0"));
+  };
+  REQUIRE(r.f.target->mem().write(code, 2, 0x2001));
+  REQUIRE(r.f.target->mem().write(code + 2, 2, 0xBE00));
+  REQUIRE(run() == 1);
+  r.f.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+  r.write(ocolr, 0xBE00'2002);
+  r.launch({.mode = 3, .pixels = 1, .lines = 1, .out_address = code});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
+  CHECK(run() == 2);
+}
+
+TEST_CASE("a transfer stops at a line event when START is cleared by a poke, no flag")
+{
+  rig const r;
+  r.write(ocolr, color);
+  r.put_fill(dest_at, 128, canary_byte);
+  r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = dest_at});
+  r.poke(cr, mode(3));
+  r.finish();
+  CHECK(untouched(r.bytes_at(dest_at, 128)));
+  CHECK(r.read(isr) == 0);
+  CHECK(r.dues().empty());
+}
+
+TEST_CASE("a machine reset and an RCC reset cancel the pending line, a stale event acts on nothing")
+{
+  for(auto const machine_reset : {false, true})
+  {
+    CAPTURE(machine_reset);
+    rig const r;
+    r.write(ocolr, color);
+    auto const second = dest_at + 0x1000;
+    r.put_fill(dest_at, 64, canary_byte);
+    r.put_fill(second, 256, canary_byte);
+    auto const first = r.f.now().ps;
+    r.launch({.mode = 3, .pixels = 16, .lines = 1, .out_address = dest_at});
+    r.run_to(first + cycles_ps(2, reset_hclk_hz));
+    if(machine_reset)
+    {
+      r.f.target->reset(popcorn::reset_kind::software);
+      r.f.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+    }
+    else
+    {
+      r.pulse_reset();
+    }
+    CHECK((r.read(cr) & start) == 0);
+    CHECK(r.dues().empty() == machine_reset);
+    r.write(ocolr, color);
+    r.launch({.mode = 3, .pixels = 64, .lines = 1, .out_address = second});
+    CHECK(r.dues().size() == (machine_reset ? 1u : 2u));
+    r.run_to(first + cycles_ps(16 + 4, reset_hclk_hz));
+    CHECK(untouched(r.bytes_at(dest_at, 64)));
+    CHECK(untouched(r.bytes_at(second, 256)));
+    CHECK((r.read(cr) & start) != 0);
+    r.finish();
+    CHECK(r.read(isr) == tcif);
+    CHECK(r.bytes_at(second, 256) == repeated(color_bytes(color, 4), 64));
+    CHECK(untouched(r.bytes_at(dest_at, 64)));
+  }
+}
+
+TEST_CASE(
+    "a snapshot taken between two lines resumes into a fresh machine and ends at the same time")
+{
+  rig const r;
+  r.write(ocolr, color);
+  r.put_fill(dest_at, 8 * 64, canary_byte);
+  r.run_to(r.f.now().ps + cycles_ps(7, reset_hclk_hz));
+  auto const first = r.f.now().ps;
+  r.launch({.mode = 3, .pixels = 16, .lines = 8, .out_address = dest_at});
+  r.run_to(first + cycles_ps(16 * 3 + 2, reset_hclk_hz));
+  auto const saved = r.f.target->snapshot();
+  auto const due   = r.dues();
+  REQUIRE(due == std::vector<std::uint64_t>{first + cycles_ps(16 * 4, reset_hclk_hz)});
+
+  r.finish();
+  auto const whole = r.bytes_at(dest_at, 8 * 64);
+  REQUIRE(r.read(isr) == tcif);
+
+  stm32_fixture other{popcorn::testing::no_reset, u575(), "rcc_ll", options_of(false)};
+  other.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  auto const read_back = [&](std::uint32_t at, std::size_t count) {
+    std::vector<std::byte> out(count);
+    REQUIRE(other.target->mem().read_block(at, out).has_value());
+    return out;
+  };
+  CHECK(untouched(read_back(dest_at + 64 * 4, 64 * 4)));
+  CHECK(
+      read_back(dest_at, 64 * 3) == std::vector<std::byte>(whole.begin(), whole.begin() + 64 * 3));
+  CHECK(dues_of(other) == due);
+  REQUIRE(other.target->mem()
+              .write_block(dest_at, std::vector<std::byte>(64 * 3, std::byte{canary_byte}))
+              .has_value());
+  auto const status_of = [&] {
+    auto const word = other.target->mem().read(base + isr, 4);
+    REQUIRE(word.has_value());
+    return *word;
+  };
+  auto const run_other = [&](std::uint64_t ps) {
+    REQUIRE(
+        other
+            .run_to_stop(
+                {.max_instructions = popcorn::icount{100'000'000},
+                 .until_time       = popcorn::vtime{ps}})
+            .reason
+        == popcorn::stop_reason::time);
+  };
+  run_other(first + cycles_ps(16 * 8 - 1, reset_hclk_hz));
+  CHECK(status_of() == 0);
+  CHECK(dues_of(other) == std::vector<std::uint64_t>{first + cycles_ps(16 * 8, reset_hclk_hz)});
+  CHECK(untouched(read_back(dest_at + 64 * 7, 64)));
+  run_other(first + cycles_ps(16 * 8 + 1, reset_hclk_hz));
+  CHECK(untouched(read_back(dest_at, 64 * 3)));
+  CHECK(
+      read_back(dest_at + 64 * 3, 64 * 5)
+      == std::vector<std::byte>(whole.begin() + 64 * 3, whole.end()));
+  CHECK(status_of() == tcif);
+  CHECK(dues_of(other).empty());
+}
+
+TEST_CASE("a routed window destination gets one 4-byte store per word from the DMA master")
+{
+  rig const r{window_options()};
+  auto&     probe = probe_of(r);
+  probe.window->set_state({.mode = core::window_mode::open});
+  r.write(ocolr, color);
+  r.launch(
+      {.mode = 3, .pixels = 4, .lines = 2, .out_address = window_start + 0x40, .out_offset = 4});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
+  using seen = window_probe::seen;
+  std::vector<seen> expected;
+  for(auto line = 0u; line < 2; ++line)
+  {
+    for(auto word = 0u; word < 4; ++word)
+    {
+      expected.push_back(
+          {window_start + 0x40 + line * 32 + word * 4, 4, color, initiator::dma, false, true});
+    }
+  }
+  CHECK(probe.stores == expected);
+}
+
+TEST_CASE("a window that refuses or hides the store ends in TEIF, a floating one drops it")
+{
+  struct leg
+  {
+    core::window_state state;
+    std::uint32_t      flags;
+  };
+  for(auto const& entry : {
+          leg{{.mode = core::window_mode::open, .write = false}, teif},
+          leg{{.mode = core::window_mode::closed},               teif},
+          leg{{.mode = core::window_mode::floating},             tcif}
+  })
+  {
+    CAPTURE(static_cast<int>(entry.state.mode));
+    rig const r{window_options()};
+    auto&     probe = probe_of(r);
+    probe.window->set_state(entry.state);
+    r.launch({.mode = 3, .pixels = 4, .lines = 2, .out_address = window_start});
+    r.finish();
+    CHECK(r.read(isr) == entry.flags);
+    CHECK((r.read(cr) & start) == 0);
+    CHECK(probe.stores.empty());
+  }
+}
+
+TEST_CASE("a stopped HCLK holds the START and logs once, strict_peripherals raises")
+{
+  for(auto const strict : {false, true})
+  {
+    CAPTURE(strict);
+    auto options               = window_options();
+    options.strict_peripherals = strict;
+    rig const r{std::move(options)};
+    auto&     probe = probe_of(r);
+    probe.clock->set_hz(probe.clock->domain("hclk"), 0);
+    if(strict)
+    {
+      r.apply({.mode = 3, .out_address = dest_at});
+      CHECK_THROWS_AS(r.write(cr, mode(3) | start), popcorn::model_error);
+      CHECK(r.read(cr) == mode(3));
+    }
+    else
+    {
+      r.launch({.mode = 3, .out_address = dest_at});
+      REQUIRE(r.logged.size() == 1);
+      CHECK(r.logged[0].reg == "CR");
+      CHECK((r.read(cr) & start) != 0);
+      r.pulse_reset();
+      r.launch({.mode = 3, .out_address = dest_at});
+      CHECK(r.logged.size() == 1);
+    }
+    CHECK(r.dues().empty());
+  }
+}
+
+TEST_CASE("under TrustZone the DMA2D carries DMA2DSEC and DMA2DPRIV on its block accesses")
+{
+  rig const r{tz_options()};
+  popcorn::testing::enable_clocks(
+      *r.f.target, {
+                       {"AHB1ENR", "GTZC1EN"},
+                       {"AHB1ENR", "DMA2DEN"}
+  });
+  auto const [sec_at, sec_mask]    = field_in("GTZC1_TZSC", "DMA2DSEC");
+  auto const [priv_at, priv_mask]  = field_in("GTZC1_TZSC", "DMA2DPRIV");
+  auto const [flag_at, flag_mask]  = field_in("GTZC1_TZIC", "SRAM1F");
+  auto const              clear_at = register_in("GTZC1_TZIC", "FCR4");
+  constexpr std::uint32_t src      = 0x2000'1000;
+  constexpr std::uint32_t dst      = 0x2000'2000;
+  struct leg
+  {
+    bool dma_secure;
+    bool dma_privileged;
+    bool src_privileged;
+    bool src_secure;
+    bool dst_secure;
+    bool copied;
+    bool dropped;
+    bool event;
+  };
+  auto const data = pattern(16);
+  for(auto const& entry : {
+          leg{false, false, true,  true,  false, false, false, true },
+          leg{true,  false, true,  true,  true,  false, false, false},
+          leg{true,  true,  true,  true,  true,  true,  false, false},
+          leg{true,  false, false, true,  true,  true,  false, false},
+          leg{false, true,  false, false, true,  true,  true,  true },
+  })
+  {
+    CAPTURE(entry.dma_secure);
+    CAPTURE(entry.dma_privileged);
+    CAPTURE(entry.src_privileged);
+    CAPTURE(entry.dst_secure);
+    r.put(src, data);
+    r.put_fill(dst, 16, canary_byte);
+    secure_set(r, sec_at, sec_mask, entry.dma_secure);
+    secure_set(r, priv_at, priv_mask, entry.dma_privileged);
+    set_block(r, src, entry.src_secure, entry.src_privileged);
+    set_block(r, dst, entry.dst_secure, false);
+    REQUIRE(r.bus().write(clear_at, 4, ~0u, secure_priv).has_value());
+    r.write(ifcr, all_flags);
+    r.launch({.mode = 0, .pixels = 4, .lines = 1, .fg_address = src, .out_address = dst});
+    r.finish();
+    CHECK(r.read(isr) == tcif);
+    auto const flag = r.f.target->mem().read(flag_at, 4);
+    REQUIRE(flag.has_value());
+    CHECK(((*flag & flag_mask) != 0) == entry.event);
+    auto const out = r.bytes_at(dst, 16);
+    if(entry.dropped)
+    {
+      CHECK(untouched(out));
+    }
+    else if(entry.copied)
+    {
+      CHECK(out == data);
+    }
+    else
+    {
+      CHECK(out == std::vector<std::byte>(16, std::byte{0}));
+    }
+  }
+}
+
+TEST_CASE("a START written after a poked-off START runs one chain, the old event acts on nothing")
+{
+  rig const               r;
+  constexpr std::uint32_t second_color = 0x1122'3344;
+  r.write(ocolr, color);
+  r.put_fill(dest_at, 4 * 64, canary_byte);
+  auto const first = r.f.now().ps;
+  r.launch({.mode = 3, .pixels = 16, .lines = 4, .out_address = dest_at});
+  r.run_to(first + cycles_ps(16 + 4, reset_hclk_hz));
+  auto const restart = r.f.now().ps;
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32, reset_hclk_hz)});
+  r.poke(cr, mode(3));
+  r.write(ocolr, second_color);
+  r.write(cr, mode(3) | start);
+  r.run_to(first + cycles_ps(34, reset_hclk_hz));
+  CHECK(r.bytes_at(dest_at, 64) == repeated(color_bytes(color, 4), 16));
+  CHECK(untouched(r.bytes_at(dest_at + 64, 192)));
+  CHECK(r.dues() == std::vector<std::uint64_t>{restart + cycles_ps(16, reset_hclk_hz)});
+  r.run_to(restart + cycles_ps(17, reset_hclk_hz));
+  CHECK(r.bytes_at(dest_at, 64) == repeated(color_bytes(second_color, 4), 16));
+  CHECK(r.dues() == std::vector<std::uint64_t>{restart + cycles_ps(32, reset_hclk_hz)});
+  r.run_to(restart + cycles_ps(63, reset_hclk_hz));
+  CHECK((r.read(cr) & start) != 0);
+  r.run_to(restart + cycles_ps(65, reset_hclk_hz));
+  check_done(r);
+  CHECK(r.bytes_at(dest_at, 4 * 64) == repeated(color_bytes(second_color, 4), 64));
+}
+
+TEST_CASE("an in-place copy reads each line after the writes of the earlier lines, inferred")
+{
+  rig const  r;
+  auto const data = pattern(56);
+  r.put(source_at, data);
+  auto line_order = data;
+  auto whole_read = data;
+  for(auto line = 0uz; line < 3; ++line)
+  {
+    std::vector<std::byte> line_bytes(
+        line_order.begin() + 16 * line, line_order.begin() + 16 * line + 16);
+    std::ranges::copy(line_bytes, line_order.begin() + 16 * line + 8);
+    std::copy_n(data.begin() + 16 * line, 16, whole_read.begin() + 16 * line + 8);
+  }
+  REQUIRE(line_order != whole_read);
+  r.launch(
+      {.mode        = 0,
+       .pixels      = 8,
+       .lines       = 3,
+       .fg_format   = 2,
+       .fg_address  = source_at,
+       .out_address = source_at + 8});
+  r.finish();
+  check_done(r);
+  CHECK(r.bytes_at(source_at, 56) == line_order);
+}
+
+TEST_CASE("a copy from flash reads the image through the block path")
+{
+  rig const               r;
+  constexpr std::uint32_t flash_at = 0x0800'0100;
+  auto const              image    = r.bytes_at(flash_at, 64);
+  REQUIRE_FALSE(untouched(image));
+  REQUIRE(image != std::vector<std::byte>(64, std::byte{0}));
+  r.put_fill(dest_at, 64, canary_byte);
+  r.launch(
+      {.mode        = 0,
+       .pixels      = 8,
+       .lines       = 4,
+       .fg_format   = 2,
+       .fg_address  = flash_at,
+       .out_address = dest_at});
+  r.finish();
+  check_done(r);
+  CHECK(r.bytes_at(dest_at, 64) == image);
 }
