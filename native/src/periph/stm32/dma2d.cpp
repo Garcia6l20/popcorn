@@ -360,42 +360,42 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  *        A transfer moves one line per event. Line `i` of `NL` completes `start_latency + (i + 1) *
  *        line_cycles` HCLK cycles after START, where `line_cycles` is the 32-bit words of the line
- *        times `cycles_per_word + dead time` plus `line_overhead`, the words being the output line
- *        and, in memory-to-memory, the source line. The dead time is `AMTCR.DT` while `AMTCR.EN` is
- *        1 and 0 otherwise, one access being one 32-bit word, and a `DT` written while the transfer
- *        runs applies from the next line. RM0456 gives no cycle count, so the three constants, the
- *        one-word-per-cycle default and the dead time rule are inferred. An HCLK change after START
- *        keeps the whole cycles elapsed and runs the rest at the new rate, the cycles of the old
- *        rate rounded down at the change, an HCLK of 0 Hz holds the transfer until the clock
- *        returns, inferred. A START with the HCLK stopped logs one warning, raises model_error
- *        under strict_peripherals and otherwise starts the transfer held. The source line is read
- *        and the destination line written at that completion, so a read of the destination between
- *        two events sees the earlier lines only. Line addresses advance by the line bytes plus
- *        `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
+ *        times `cycles_per_word + dead time` plus `line_overhead`, the words being those of the
+ *        output line and of the line of every fetched layer. The dead time is `AMTCR.DT` while
+ *        `AMTCR.EN` is 1 and 0 otherwise, one access being one 32-bit word, and a `DT` written
+ *        while the transfer runs applies from the next line. RM0456 gives no cycle count, so the
+ *        three constants, the one-word-per-cycle default and the dead time rule are inferred. An
+ *        HCLK change after START keeps the whole cycles elapsed and runs the rest at the new rate,
+ *        the cycles of the old rate rounded down at the change, an HCLK of 0 Hz holds the transfer
+ *        until the clock returns, inferred. A START with the HCLK stopped logs one warning, raises
+ *        model_error under strict_peripherals and otherwise starts the transfer held. The source
+ *        line is read and the destination line written at that completion, so a read of the
+ *        destination between two events sees the earlier lines only. Line addresses advance by the
+ *        line bytes plus `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
  *        Register-to-memory writes `OCOLR` in the `OPFCCR` format with `RBS` and `AI`.
- *        Memory-to-memory copies the source bytes, the formats of `OPFCCR` and `RBS`, `AI` and `AM`
- *        of the layer are not applied, `SB` swaps the bytes two by two in the written line,
- *        inferred. When the last line has been written START, ABORT and SUSP clear and `TCIF` sets.
- *        `TWIF` sets with the write of line `LW`, counted from 0 and never for `LW` of `NL` or
- *        more, inferred, so the reset `LW` of 0 sets it with the first line of every transfer. A
- *        written ABORT clears START, ABORT and SUSP with no `TCIF`. A written SUSP freezes the
- *        elapsed cycles until it is cleared and START ends at the last line as if the transfer had
- *        started later by the time suspended. At an ABORT and at a SUSP the pixels of the current
- *        line the elapsed cycles cover, `elapsed * PL / line_cycles` rounded down, are written,
- *        rounded down to a count whose bytes pair whole under `SB` (2 pixels for RGB888 and for
- *        8-bit pixels, 4 for 4-bit) and in memory-to-memory to whole bytes, inferred. Resuming
- *        writes the rest of the line at its end, inferred. ABORT or SUSP written while no START is
- *        set stay set, a START that then passes the check aborts at once with ABORT and starts
- *        suspended with SUSP, inferred. A refused access of either block call, an address that
- *        leaves the 32-bit space, or an unmapped, closed or write-refused target ends the transfer
- *        at that line with `TEIF` and START cleared, and the bytes of the line before the failing
- *        access stay written, none of an unreadable source line, inferred. The same ends an ABORT
- *        or a SUSP whose pixels reach a refused address, inferred. A firewall verdict that reads
- *        zero and drops writes is no error. The block calls carry the DMA master attributes: Secure
- *        and privileged as the TZSC `DMA2DSEC` and `DMA2DPRIV` bits say under TrustZone, Non-secure
- *        and privileged without TrustZone since no TZSC exists to set the privilege, inferred and
- *        not measurable, since no unprivileged Non-secure master exists without TrustZone. A 4-bit
- *        memory-to-memory transfer with an odd `OOR` in pixels is unsupported.
+ *        Memory-to-memory copies the source bytes unchanged, `SB` swaps them two by two in the
+ *        written line, inferred. When the last line has been written START, ABORT and SUSP clear
+ *        and `TCIF` sets. `TWIF` sets with the write of line `LW`, counted from 0 and never for
+ *        `LW` of `NL` or more, inferred, so the reset `LW` of 0 sets it with the first line of
+ *        every transfer. A written ABORT clears START, ABORT and SUSP with no `TCIF`. A written
+ *        SUSP freezes the elapsed cycles until it is cleared and START ends at the last line as if
+ *        the transfer had started later by the time suspended. At an ABORT and at a SUSP the pixels
+ *        of the current line the elapsed cycles cover, `elapsed * PL / line_cycles` rounded down,
+ *        are written, rounded down to a count whose bytes pair whole under `SB` (2 pixels for
+ *        RGB888 and for 8-bit pixels, 4 for 4-bit) and in memory-to-memory to whole bytes,
+ *        inferred. Resuming writes the rest of the line at its end, inferred. ABORT or SUSP written
+ *        while no START is set stay set, a START that then passes the check aborts at once with
+ *        ABORT and starts suspended with SUSP, inferred. A refused access of either block call, an
+ *        address that leaves the 32-bit space, or an unmapped, closed or write-refused target ends
+ *        the transfer at that line with `TEIF` and START cleared, and the bytes of the line before
+ *        the failing access stay written, none of an unreadable source line, inferred. The same
+ *        ends an ABORT or a SUSP whose pixels reach a refused address, inferred. A firewall verdict
+ *        that reads zero and drops writes is no error. The block calls carry the DMA master
+ *        attributes: Secure and privileged as the TZSC `DMA2DSEC` and `DMA2DPRIV` bits say under
+ *        TrustZone, Non-secure and privileged without TrustZone since no TZSC exists to set the
+ *        privilege, inferred and not measurable, since no unprivileged Non-secure master exists
+ *        without TrustZone. A 4-bit memory-to-memory transfer with an odd `OOR` in pixels is
+ *        unsupported.
  *
  *        Modes 1, 2, 4 and 5 convert each line. A fetched layer expands to ARGB8888 with `RBS`,
  *        then `AI` on its alpha and on `ALPHA`, then `AM`, in that order, inferred. `AM` replaces
@@ -471,6 +471,132 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        that an access of a DMA master counts as well and that a debugger access is served and
  *        sets no flag are inferred. A read returns 0 and a write is dropped, the other bank stays
  *        accessible during a loading, inferred.
+ *
+ * @limits dma2d DMA2D
+ *
+ * @group u5 rule "Modes and formats"
+ * - `CR.MODE` 0 to 5 run: memory-to-memory copy, pixel format conversion, blend, register-to-memory
+ *   fill, blend with a fixed foreground color and blend with a fixed background color, in the
+ *   register encoding of RM0456 19.5.1.
+ * - A fetched layer in ARGB8888, RGB888, RGB565, ARGB1555, ARGB4444, L8, AL44, AL88, L4, A8 or A4
+ *   expands to ARGB8888. The output is ARGB8888, RGB888, RGB565, ARGB1555 or ARGB4444 and narrows
+ *   by dropping the low bits of each channel, inferred. `RBS` and `AI` of `OPFCCR` apply before the
+ *   narrowing and `SB` after it, inferred.
+ * - Register-to-memory writes `OCOLR` in the `OPFCCR` format, `RBS` swapping its R and B fields and
+ *   `AI` inverting its alpha, RM0456 19.3.8.
+ * - Memory-to-memory copies the source bytes unchanged and `SB` swaps them two by two in the
+ *   written line, inferred.
+ * - The fixed layer of mode 4 and 5 is the pixel of its color register with alpha 0xFF, its `CM`
+ *   is ignored and `RBS`, `AI`, `AM` and `ALPHA` of that layer apply, inferred.
+ * - A memory-to-memory START of a 4-bit format with an odd `OOR` in pixels logs one warning and
+ *   leaves START set with no line scheduled until ABORT or a reset clears it. Under
+ *   strict_peripherals it raises model_error and leaves START clear. While START is set the CLUT
+ *   windows raise `CAEIF` and read 0, as during any transfer, until ABORT or a reset.
+ *
+ * @group u5 rule "Timing"
+ * - Line `i` of `NL` ends `start_latency + (i + 1) * line_cycles` HCLK cycles after START.
+ *   `line_cycles` is the 32-bit words of the output line and of the line of every fetched layer,
+ *   times `cycles_per_word + dead time`, plus `line_overhead`. `cycles_per_word` is 1,
+ *   `line_overhead` 0 and `start_latency` 0, and the words serialise on the one AHB master port.
+ *   RM0456 chapter 19 gives no cycle count, so the formula and the constants are inferred.
+ * - While `AMTCR.EN` is 1 each 32-bit access takes `DT` more cycles. A `DT` written while a
+ *   transfer runs applies from the line after the running one, inferred.
+ * - A CLUT loading ends `start_latency` plus the words of its table times `cycles_per_word + dead
+ *   time`, plus `line_overhead`, HCLK cycles after START, a 24-bit entry counting 3 bytes,
+ *   inferred.
+ * - An HCLK change after START keeps the whole cycles elapsed and runs the rest at the new rate,
+ *   inferred. An HCLK of 0 Hz holds the transfer until the clock returns, inferred. A START with
+ *   the HCLK stopped logs one warning, starts held and raises model_error under strict_peripherals.
+ * - A line is read and written at the end of its cycles, so a read of the destination between two
+ *   line ends sees the earlier lines only. A source that overlaps the output sees the lines
+ *   written before it, inferred.
+ *
+ * @group u5 rule "Conversion and rounding"
+ * - A fetched layer applies `RBS`, then `AI` on its alpha and on `ALPHA`, then `AM`, in that
+ *   order, inferred. `AI` also inverts the opaque alpha of a format with no alpha channel and of a
+ *   24-bit CLUT entry, inferred.
+ * - `AM` 2 takes the product `alpha * ALPHA / 255` rounded down, inferred. `AM` 3 of a fetched
+ *   layer, or of the fixed layer of mode 4 and 5, sets `CEIF` at START, inferred.
+ * - The blend of RM0456 19.3.13 rounds the division of the alpha product and the division of each
+ *   channel down, as the manual says. An output alpha of 0 gives the pixel 0, inferred.
+ * - The alpha of A4 and AL44 widens by replication, inferred. An AL44 or AL88 pixel takes its alpha
+ *   from the pixel and its color from the CLUT, and an AL44 index is the `L` nibble, inferred.
+ * - A pixel index above `CS` reads the entry stored, inferred. A 24-bit CLUT entry is stored with
+ *   alpha 0xFF, inferred.
+ * - An RGB888 pixel and a 24-bit CLUT entry need byte alignment, inferred.
+ *
+ * @group u5 rule "Abort, suspend and watermark"
+ * - ABORT and SUSP write the pixels of the current line that the elapsed cycles cover,
+ *   `elapsed * PL / line_cycles` rounded down. The count rounds down to a whole byte pair under
+ *   `SB`, 2 pixels for RGB888 and 8-bit pixels and 4 for 4-bit pixels, and in memory-to-memory to
+ *   whole bytes, inferred.
+ * - A written ABORT clears START, ABORT and SUSP with no `TCIF`, and wins over SUSP in one write,
+ *   inferred. A written SUSP freezes the elapsed cycles, the transfer ends later by the time
+ *   suspended and the rest of the stopped line is written at its end, inferred. A line stopped by
+ *   SUSP reads the rest of its sources when it resumes, so an overlapping output sees the stopped
+ *   prefix, inferred.
+ * - ABORT or SUSP written while no START is set stay set. A START that passes the check aborts at
+ *   once with ABORT set and starts suspended with SUSP set, inferred.
+ * - A stopped prefix that reaches a refused address ends the transfer with `TEIF`, START and SUSP
+ *   cleared, inferred.
+ * - `TWIF` sets with the write of line `LW` counted from 0, never for an `LW` of `NL` or more,
+ *   inferred. The reset `LW` of 0 sets `TWIF` with the first line of every transfer, whatever
+ *   `TWIE` says, inferred.
+ *
+ * @group u5 rule "CLUT"
+ * - `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800. A 32-bit access reaches a word.
+ *   A byte or half-word write is dropped and a read returns the stored lanes, each logs one
+ *   warning and raises model_error under strict_peripherals, inferred.
+ * - The CLUT words read 0 after every reset, an RCC reset of `DMA2DRST` included, inferred.
+ * - A START in `xxPFCCR` that passes the check loads `CS + 1` entries from `xxCMAR`, 4 bytes each
+ *   for `CCM` 0 and 3 bytes each, blue first, for `CCM` 1. It sets `CTCIF` and clears START at the
+ *   end. A refused table access sets `TEIF` and no `CTCIF`, and the entries wholly before the
+ *   refused access stay stored, inferred. A table that leaves the 32-bit space sets `TEIF` and
+ *   stores no entry, inferred.
+ * - ABORT and SUSP act on a loading as on a transfer: the entries the elapsed cycles cover are
+ *   stored, an abort sets no `CTCIF`. An ABORT stored while idle aborts a CLUT START at once and a
+ *   SUSP stored while idle starts it suspended, inferred.
+ * - RM0456 19.3.13 makes the CLUT inaccessible to the CPU while a transfer that uses it runs and
+ *   19.3.16 lists a CLUT access during a loading or a transfer as the `CAEIF` case. An access of
+ *   the CPU to a CLUT window sets `CAEIF` while `CR.START` is 1 or START of that bank is 1. That a
+ *   transfer of any color format closes both banks, that an access of a DMA master counts as well
+ *   and that a debugger access is served and sets no flag are inferred.
+ * - A CLUT read during a conflict returns 0 and a write is dropped, the other bank stays
+ *   accessible during a loading, inferred.
+ *
+ * @group u5 rule "Configuration check and busy START"
+ * - A START that fails the check of RM0456 19.3.13 sets `CEIF`, clears START and leaves memory
+ *   untouched. The check reads the foreground registers in modes 0, 1, 2 and 5 and the background
+ *   registers in modes 2 and 4, which is inferred from the conflicting lists of the manual.
+ * - A START of a data transfer while a loading runs, or of a loading while another loading or a
+ *   data transfer runs, clears START and sets no flag, inferred. A data START that fails the check
+ *   or is refused as busy also clears ABORT and SUSP, which releases a suspended loading, inferred.
+ * - While `CR.START` is 1 the mode, address, offset, color and size registers, `OPFCCR`, `OCOLR`,
+ *   `LWR` and the `ALPHA`, `RBS`, `AI`, `AM` and `CM` of both layers ignore writes. That `RBS` and
+ *   `AI` lock with `CR.START`, that a loading of either bank locks `OCOLR` and both `xxCMAR`, and
+ *   that `CS` and `CCM` lock per bank, are inferred.
+ * - The block calls carry the DMA master attributes: Secure and privileged as `DMA2DSEC` and
+ *   `DMA2DPRIV` say under TrustZone, Non-secure and privileged without it, inferred. A firewall
+ *   verdict that reads zero and drops writes is no error. An unmapped, closed or write-refused
+ *   target, or a line that leaves the 32-bit space, ends the transfer with `TEIF` and START
+ *   cleared, and the bytes of the line before the refused access stay written, none of an
+ *   unreadable source line, inferred.
+ *
+ * @group u5 deviation "Differs from the silicon"
+ * - The virtual time advances by the instruction count only, so a running transfer never stalls
+ *   the CPU. RM0456 gives no wait-state rule for such an access and silicon is not measured,
+ *   inferred.
+ * - The cycle count is the throughput of one word per cycle, an upper bound that a real master
+ *   loses to arbitration, inferred.
+ * - `PWR_CR2.DMA2DRAMPDS` set to 1 loses the DMA2D SRAM content in Stop modes, RM0456 10.10.2. The
+ *   CLUT keeps its content across Stop whatever the bit says, inferred.
+ *
+ * @group u5 note "Outside the block"
+ * - The STM32U575 and STM32U585 DMA2D has no trigger output. `dma2d_tc`, `dma2d_ctc` and
+ *   `dma2d_tw` of RM0456 Table 157 reach the GPDMA triggers of the STM32U59x and STM32U5Ax only.
+ * - ES0499 2.2.26, a hang entering a low-power mode while the DMA2D reads flash, 2.5.3, byte
+ *   accesses to a synchronous PSRAM behind the FMC write FIFO, and 2.6.5 and 2.6.7, 8-bit and
+ *   16-bit read corruption of the OCTOSPI memory, concern other blocks and the bus.
  */
 class dma2d_model final : public dispatch_model<dma2d_model, dma2d_state>,
                           public bus_reset_listener,

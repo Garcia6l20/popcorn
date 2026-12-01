@@ -1,4 +1,5 @@
 #include "../../../native/src/core/machine_impl.hpp"
+#include "../../../native/src/periph/stm32/dma2d_engine.hpp"
 #include "../../../native/src/periph/stm32/dma2d_rows.hpp"
 #include "../../../native/src/periph/stm32/model_base.hpp"
 #include "../support/inert_model.hpp"
@@ -22,6 +23,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -2825,4 +2827,295 @@ TEST_CASE("a restored suspended overlapping copy resumes after the stored writte
   std::vector<std::byte> restored(68);
   REQUIRE(other.target->mem().read_block(source_at, restored).has_value());
   CHECK(restored == r.bytes_at(source_at, 68));
+}
+
+namespace
+{
+namespace engine = stm32::dma2d;
+
+constexpr std::string_view firmware_name    = "dma2d_ll";
+constexpr std::uint32_t    area_width       = 32;
+constexpr std::uint32_t    area_height      = 16;
+constexpr std::uint32_t    fill_word        = 0x3A5C;
+constexpr std::uint32_t    watermark_line   = 7;
+constexpr std::uint32_t    fnv_basis        = 0x811C'9DC5;
+constexpr std::uint32_t    fnv_prime        = 0x0100'0193;
+constexpr std::uint32_t    fill_words       = area_width * area_height / 2;
+constexpr std::uint32_t    abort_fill_lines = area_height / 2;
+
+constexpr auto fill_due_cycles(std::uint32_t lines) -> std::uint64_t
+{
+  auto const& variant = stm32::u5_dma2d;
+  return variant.start_latency
+       + lines
+             * (std::uint64_t{area_width} * 2 / 4 * variant.cycles_per_word
+                + variant.line_overhead);
+}
+
+auto fnv(std::span<std::byte const> bytes) -> std::uint32_t
+{
+  auto hash = fnv_basis;
+  for(auto const byte : bytes)
+  {
+    hash = (hash ^ std::to_integer<std::uint32_t>(byte)) * fnv_prime;
+  }
+  return hash;
+}
+
+auto bytes_of(std::span<std::uint32_t const> words) -> std::vector<std::byte>
+{
+  std::vector<std::byte> out;
+  for(auto const word : words)
+  {
+    for(auto lane = 0; lane < 4; ++lane)
+    {
+      out.push_back(static_cast<std::byte>((word >> (8 * lane)) & 0xFF));
+    }
+  }
+  return out;
+}
+
+auto fill_expected(std::uint32_t lines) -> std::vector<std::byte>
+{
+  std::vector<std::byte> out(std::size_t{lines} * area_width * 2);
+  engine::fill_line({.fmt = engine::out_format::rgb565}, fill_word, out);
+  return out;
+}
+
+auto clut_expected() -> std::array<std::uint32_t, 256>
+{
+  std::array<std::uint32_t, 256> table{};
+  for(auto i = 0u; i < 256; ++i)
+  {
+    table[i] = 0xFF00'0000u | (i << 16) | ((255u - i) << 8) | ((i * 7u) & 0xFFu);
+  }
+  return table;
+}
+
+struct firmware_rig
+{
+  firmware_rig() : f{u575(), firmware_name, options_of(false)}
+  {
+    REQUIRE(
+        f.run_to_stop({.max_instructions = popcorn::icount{1'000'000},
+                       .until            = popcorn::testing::sym(firmware_name, "main")})
+            .reason
+        == popcorn::stop_reason::address);
+  }
+
+  void enter(std::string_view entry) const
+  {
+    f.set("pc", popcorn::testing::sym(firmware_name, entry));
+  }
+
+  void run() const
+  {
+    auto const stopped = f.run_to_stop({.max_instructions = popcorn::icount{20'000'000}});
+    CAPTURE(stopped.detail);
+    REQUIRE(stopped.reason == popcorn::stop_reason::user);
+  }
+
+  [[nodiscard]] auto word(std::string_view name, std::uint32_t index = 0) const -> std::uint32_t
+  {
+    auto const value =
+        f.target->mem().read(popcorn::testing::sym(firmware_name, name) + 4 * index, 4);
+    REQUIRE(value.has_value());
+    return static_cast<std::uint32_t>(*value);
+  }
+
+  [[nodiscard]] auto area(std::string_view name, std::size_t count) const -> std::vector<std::byte>
+  {
+    std::vector<std::byte> out(count);
+    REQUIRE(
+        f.target->mem().read_block(popcorn::testing::sym(firmware_name, name), out).has_value());
+    return out;
+  }
+
+  [[nodiscard]] auto register_word(std::uint32_t offset) const -> std::uint32_t
+  {
+    auto const value = f.target->mem().read(base + offset, 4);
+    REQUIRE(value.has_value());
+    return static_cast<std::uint32_t>(*value);
+  }
+
+  [[nodiscard]] auto run_to_launch() const -> std::uint64_t
+  {
+    REQUIRE(
+        f.run_to_stop({.max_instructions = popcorn::icount{1'000'000},
+                       .until            = popcorn::testing::sym(firmware_name, "launched")})
+            .reason
+        == popcorn::stop_reason::address);
+    auto const dues = dues_of(f);
+    REQUIRE(dues.size() == 1);
+    auto const started = dues[0] - cycles_ps(fill_due_cycles(1), reset_hclk_hz);
+    CHECK(started <= f.now().ps);
+    CHECK(f.now().ps - started <= cycles_ps(2, reset_hclk_hz));
+    return started;
+  }
+
+  [[nodiscard]] auto run_to_time(std::uint64_t at) const -> std::uint32_t
+  {
+    REQUIRE(
+        f.run_to_stop(
+             {.max_instructions = popcorn::icount{1'000'000}, .until_time = popcorn::vtime{at}})
+            .reason
+        == popcorn::stop_reason::time);
+    return register_word(isr);
+  }
+
+  stm32_fixture f;
+};
+}
+
+TEST_CASE(
+    "the LL firmware fills, converts, blends, loads an L8 CLUT and converts through it to the "
+    "bytes and checksums of the engine, TWIF of the reset LW accepted")
+{
+  firmware_rig const r;
+  r.enter("polled");
+  r.run();
+  CHECK(r.word("done") == 5);
+
+  auto const fill = fill_expected(area_height);
+  CHECK(r.area("fill565", fill.size()) == fill);
+  CHECK(r.word("sums", 0) == fnv(fill));
+
+  std::vector<std::byte> literal_fill(fill.size());
+  for(auto i = 0u; i < literal_fill.size(); ++i)
+  {
+    literal_fill[i] = std::byte{i % 2 == 0 ? std::uint8_t{0x5C} : std::uint8_t{0x3A}};
+  }
+  CHECK(r.area("fill565", literal_fill.size()) == literal_fill);
+
+  std::vector<std::byte> convert(std::size_t{area_width} * area_height * 4);
+  for(auto line = 0u; line < area_height; ++line)
+  {
+    std::array<std::uint32_t, area_width> argb{};
+    engine::decode_line(
+        {.fmt = engine::in_format::rgb565},
+        std::span{fill}.subspan(std::size_t{line} * area_width * 2, area_width * 2), 0, argb);
+    engine::encode_line(
+        {.fmt = engine::out_format::argb8888}, argb,
+        std::span{convert}.subspan(std::size_t{line} * area_width * 4, area_width * 4));
+  }
+  CHECK(r.area("convert8888", convert.size()) == convert);
+  CHECK(r.word("sums", 1) == fnv(convert));
+
+  auto const             back = r.area("back565", fill.size());
+  std::vector<std::byte> blended(fill.size());
+  for(auto line = 0u; line < area_height; ++line)
+  {
+    std::array<std::uint32_t, area_width> foreground{};
+    std::array<std::uint32_t, area_width> background{};
+    std::array<std::uint32_t, area_width> mixed{};
+    engine::decode_line(
+        {.fmt = engine::in_format::argb8888, .am = engine::alpha_mode::multiply, .alpha = 0x80},
+        std::span{convert}.subspan(std::size_t{line} * area_width * 4, area_width * 4), 0,
+        foreground);
+    engine::decode_line(
+        {.fmt = engine::in_format::rgb565},
+        std::span{back}.subspan(std::size_t{line} * area_width * 2, area_width * 2), 0, background);
+    engine::blend_line(foreground, background, mixed);
+    engine::encode_line(
+        {.fmt = engine::out_format::rgb565}, mixed,
+        std::span{blended}.subspan(std::size_t{line} * area_width * 2, area_width * 2));
+  }
+  CHECK(r.area("blend565", blended.size()) == blended);
+  CHECK(r.word("sums", 2) == fnv(blended));
+
+  auto const table = clut_expected();
+  CHECK(r.word("sums", 3) == fnv(bytes_of(table)));
+  CHECK(r.area("clut_readback", 1024) == bytes_of(table));
+
+  auto const             l8 = r.area("l8_image", std::size_t{area_width} * area_height);
+  std::vector<std::byte> indexed(std::size_t{area_width} * area_height * 4);
+  for(auto line = 0u; line < area_height; ++line)
+  {
+    std::array<std::uint32_t, area_width> argb{};
+    engine::decode_line(
+        {.fmt = engine::in_format::l8, .clut = table},
+        std::span{l8}.subspan(std::size_t{line} * area_width, area_width), 0, argb);
+    engine::encode_line(
+        {.fmt = engine::out_format::argb8888}, argb,
+        std::span{indexed}.subspan(std::size_t{line} * area_width * 4, area_width * 4));
+  }
+  CHECK(r.area("l8_out", indexed.size()) == indexed);
+  CHECK(r.word("sums", 4) == fnv(indexed));
+
+  CHECK(r.word("flags", 0) == done_flags);
+  CHECK(r.word("flags", 1) == done_flags);
+  CHECK(r.word("flags", 2) == done_flags);
+  CHECK(r.word("flags", 3) == ctcif);
+  CHECK(r.word("flags", 4) == done_flags);
+  CHECK(r.register_word(isr) == 0);
+}
+
+TEST_CASE("the polled fill of the LL firmware ends at start_latency + NL * line_cycles, inferred")
+{
+  firmware_rig const r;
+  r.enter("polled");
+  auto const started = r.run_to_launch();
+  auto const last    = started + cycles_ps(fill_due_cycles(area_height), reset_hclk_hz);
+  CHECK((r.run_to_time(last - cycles_ps(1, reset_hclk_hz)) & tcif) == 0);
+  CHECK((r.run_to_time(last) & tcif) != 0);
+}
+
+TEST_CASE(
+    "the LL firmware takes TWIF with the write of line LW and the end of the fill as a second "
+    "interrupt, inferred")
+{
+  firmware_rig const r;
+  r.enter("interrupt");
+  auto const started   = r.run_to_launch();
+  auto const watermark = started + cycles_ps(fill_due_cycles(watermark_line + 1), reset_hclk_hz);
+  auto const lines_written = [&] {
+    auto const bytes = r.area("partial565", std::size_t{area_width} * 2 * area_height);
+    auto       lines = 0u;
+    for(auto line = 0u; line < area_height; ++line)
+    {
+      lines += bytes[std::size_t{line} * area_width * 2] != std::byte{0};
+    }
+    return lines;
+  };
+  CHECK((r.run_to_time(watermark - cycles_ps(1, reset_hclk_hz)) & twif) == 0);
+  CHECK(lines_written() == watermark_line);
+  CHECK((r.run_to_time(watermark) & twif) != 0);
+  CHECK(lines_written() == watermark_line + 1);
+  r.run();
+  CHECK(r.word("irq_count") == 2);
+  CHECK(r.word("irq_flags", 0) == twif);
+  CHECK(r.word("irq_flags", 1) == tcif);
+  auto const fill = fill_expected(area_height);
+  CHECK(r.word("irq_sum") == fnv(fill));
+  CHECK(r.area("partial565", fill.size()) == fill);
+  CHECK(r.register_word(isr) == 0);
+}
+
+TEST_CASE("the LL firmware suspends a fill, finds it frozen and resumes it to the full image")
+{
+  firmware_rig const r;
+  r.enter("suspend_resume");
+  r.run();
+  auto const written = r.word("frozen_before");
+  CHECK(written > 0);
+  CHECK(written < fill_words);
+  CHECK(r.word("frozen_after") == written);
+  CHECK((r.word("frozen_control") & (start | suspend)) == (start | suspend));
+  CHECK((r.word("frozen_flags") & tcif) == 0);
+  CHECK(r.word("resumed_flags") == done_flags);
+  CHECK(r.word("resumed_sum") == fnv(fill_expected(area_height)));
+  CHECK((r.register_word(cr) & (start | suspend)) == 0);
+}
+
+TEST_CASE("the LL firmware aborts a fill, finds START clear, and runs a second fill")
+{
+  firmware_rig const r;
+  r.enter("abort_run");
+  r.run();
+  auto const written = r.word("abort_words");
+  CHECK(written > 0);
+  CHECK(written < fill_words);
+  CHECK((r.word("abort_control") & (start | suspend | abort_bit)) == 0);
+  CHECK((r.word("abort_flags") & tcif) == 0);
+  CHECK(r.word("abort_sum") == fnv(fill_expected(abort_fill_lines)));
 }

@@ -62,6 +62,7 @@ firmwares = {
         "lptim_ll",
         "cordic_ll",
         "fmac_ll",
+        "dma2d_ll",
     )
 }
 h573_firmwares = {

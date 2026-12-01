@@ -99,6 +99,28 @@ def test_a_poke_moves_the_irq_line_and_reaches_the_clut_word(part: str) -> None:
 
 
 @pytest.mark.parametrize("part", PARTS)
+async def test_a_register_to_memory_fill_writes_each_line_and_keeps_the_bytes_between(
+    part: str,
+) -> None:
+    m = machine(part)
+    dma2d = m.periph.DMA2D
+    output = 0x2000_0000
+    m.mem.write(output, bytes([0xA5] * 16))
+    dma2d.OPFCCR.write((1 << 21) | 2)
+    dma2d.OCOLR_RGB565.write(0xF800)
+    dma2d.OMAR.write(output)
+    dma2d.OOR.write(2)
+    dma2d.NLR.write((2 << 16) | 2)
+    dma2d.CR.write(3 << 16)
+    dma2d.CR.write((3 << 16) | 1)
+    assert m.mem.read(output, 16) == bytes([0xA5] * 16)
+    await m.run(for_=us(20))
+    assert dma2d.ISR.read() == TCIF | TWIF
+    pixels = struct.pack("<2H", 0x001F, 0x001F)
+    assert m.mem.read(output, 16) == pixels + bytes([0xA5] * 4) + pixels + bytes([0xA5] * 4)
+
+
+@pytest.mark.parametrize("part", PARTS)
 async def test_a_blend_of_an_argb8888_foreground_over_an_rgb565_background_lands_in_memory(
     part: str,
 ) -> None:
