@@ -96,6 +96,7 @@ struct transfer_config
 struct clut_config
 {
   std::uint32_t address{};
+  std::uint32_t entries{};
   bool          rgb888{};
 };
 
@@ -199,24 +200,6 @@ constexpr auto clut_valid(clut_config const& clut) -> bool
   return clut.rgb888 or clut.address % 4 == 0;
 }
 
-constexpr auto clut_format(std::uint32_t format) -> bool
-{
-  return format == static_cast<std::uint32_t>(pix::in_format::l8)
-      or format == static_cast<std::uint32_t>(pix::in_format::al44)
-      or format == static_cast<std::uint32_t>(pix::in_format::al88)
-      or format == static_cast<std::uint32_t>(pix::in_format::l4);
-}
-
-constexpr auto fetches_clut(transfer_config const& transfer) -> bool
-{
-  if(transfer.mode == memory_to_memory)
-  {
-    return false;
-  }
-  return (fetches_foreground(transfer.mode) and clut_format(transfer.fg.format))
-      or (fetches_background(transfer.mode) and clut_format(transfer.bg.format));
-}
-
 constexpr auto output_sink(transfer_config const& transfer) -> pix::sink
 {
   return {
@@ -308,6 +291,14 @@ constexpr auto
   return words * (std::uint64_t{variant.cycles_per_word} + dead) + variant.line_overhead;
 }
 
+constexpr auto
+    load_cycles(clut_config const& clut, dma2d_variant const& variant, std::uint32_t dead)
+        -> std::uint64_t
+{
+  auto const words = words_of(clut.entries, clut.rgb888 ? 24 : 32);
+  return words * (std::uint64_t{variant.cycles_per_word} + dead) + variant.line_overhead;
+}
+
 constexpr auto cycles_in(std::uint64_t ps, std::uint32_t hz) -> std::uint64_t
 {
   return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ps) * hz / ps_per_second);
@@ -337,6 +328,7 @@ struct layer_regs
   field_ref rbs;
   field_ref ai;
   field_ref clut_format;
+  field_ref clut_size;
   field_ref clut_start;
 };
 
@@ -363,10 +355,8 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
 
 /**
  * @brief Chrom-ART accelerator of the STM32U575 and STM32U585, RM0456 chapter 19: the registers,
- *        the flags and `DMA2D_IRQn`, the two CLUT memories, the configuration check of a START and
- *        the six transfer modes of `CR.MODE`. A START of mode 1, 2, 4 or 5 whose fetched layer has
- *        a CLUT input format (L8, AL44, AL88, L4), that passes the check and that no running block
- *        refuses keeps START set, logs one warning and raises model_error under strict_peripherals.
+ *        the flags and `DMA2D_IRQn`, the two CLUT memories with their automatic loading, the
+ *        configuration check of a START and the six transfer modes of `CR.MODE`.
  *
  *        A transfer moves one line per event. Line `i` of `NL` completes `start_latency + (i + 1) *
  *        line_cycles` HCLK cycles after START, where `line_cycles` is the 32-bit words of the line
@@ -409,18 +399,18 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  *        Modes 1, 2, 4 and 5 convert each line. A fetched layer expands to ARGB8888 with `RBS`,
  *        then `AI` on its alpha and on `ALPHA`, then `AM`, in that order, inferred. `AM` replaces
- *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, inferred. Mode 1
- *        writes that layer. Modes 2, 4 and 5 blend the
- *        foreground over the background with both divisions of the blend equation rounded down and
- *        the pixel 0 when the output alpha is 0, inferred, and the layer that fetches nothing in
- *        modes 4 and 5 is the pixel of its `xxCOLR` with alpha 0xFF, `RBS`, `AI`, `AM` and `ALPHA`
- *        of that layer applied and its `CM` ignored, inferred. The output pixel narrows to the
- *        `OPFCCR` format by dropping the low bits, inferred, with `RBS` and `AI` applied first and
- *        `SB` after. The foreground, the background and the output each follow their own `xxOR` and
- *        format, `PL` and `NL` are shared, and a line is read from every fetched layer before it is
- *        written, so an output that overlaps a source sees the lines written before it, inferred.
- *        A line stopped by ABORT or SUSP reads the rest of its sources when it resumes, so an
- *        overlapping output sees the stopped prefix, inferred.
+ *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, inferred. Mode 1 writes
+ *        that layer. Modes 2, 4 and 5 blend the foreground over the background with both divisions
+ *        of the blend equation rounded down and the pixel 0 when the output alpha is 0, inferred,
+ *        and the layer that fetches nothing in modes 4 and 5 is the pixel of its `xxCOLR` with
+ *        alpha 0xFF, `RBS`, `AI`, `AM` and `ALPHA` of that layer applied and its `CM` ignored,
+ *        inferred. The output pixel narrows to the `OPFCCR` format by dropping the low bits,
+ *        inferred, with `RBS` and `AI` applied first and `SB` after. The foreground, the background
+ *        and the output each follow their own `xxOR` and format, `PL` and `NL` are shared, and a
+ *        line is read from every fetched layer before it is written, so an output that overlaps a
+ *        source sees the lines written before it, inferred. A line stopped by SUSP reads the rest
+ *        of its sources when it resumes, so an overlapping output sees the stopped prefix,
+ *        inferred.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -446,12 +436,41 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        inferred. `LO[15:14]` of a line offset in pixels, multiples of 16384 pixels, change none
  *        of these checks.
  *
+ *        A fetched layer with an L8, AL44, AL88 or L4 format looks its pixels up in the CLUT of
+ *        its own bank, the foreground in `FGCLUT` and the background in `BGCLUT`, an index above
+ *        `CS` reading the entry stored, inferred.
+ *
  *        `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800, their first word is the
  *        register of that name. A 32-bit access reaches their words. A byte or half-word write of
  *        the CPU or a DMA is dropped and a read returns the stored lanes, each logs one warning and
  *        raises model_error under strict_peripherals, inferred. They read 0 after every reset, an
  *        RCC reset of `DMA2DRST` included, inferred. An RCC reset of `DMA2DRST` returns the
  *        registers, the flags and the CLUT words to their reset values.
+ *
+ *        A START in `FGPFCCR` or `BGPFCCR` that passes the check loads `CS + 1` entries from
+ *        `xxCMAR` into the CLUT of that bank, 4 bytes each for `CCM` 0 and 3 bytes each, blue
+ *        first, for `CCM` 1. The table is read with one block call at the end of the loading, the
+ *        DMA master attributes of a transfer, and a 24-bit entry is stored with alpha 0xFF,
+ *        inferred. The loading ends `start_latency` plus the words of the table times the cycles
+ *        per word and the dead time, plus `line_overhead`, HCLK cycles after START, as one line of
+ *        a transfer, inferred. It then sets `CTCIF`, clears START and raises `DMA2D_IRQn` with
+ *        `CTCIE`. A refused access of the block call sets `TEIF` instead and no `CTCIF`, the
+ *        entries wholly before the refused access stay stored, inferred. A table that leaves the
+ *        32-bit space sets `TEIF` and stores no entry, inferred. ABORT and SUSP of `CR` act on a
+ *        loading as on a transfer. At either the entries the elapsed cycles cover,
+ *        `elapsed * entries / line_cycles` rounded down, are stored. An abort sets no `CTCIF` and
+ *        clears START of the bank, ABORT and SUSP, a suspend freezes the elapsed cycles,
+ *        inferred. An ABORT stored while idle aborts a CLUT START that passes the check at once
+ *        and stores no entry, a SUSP stored while idle starts it suspended, inferred. A data
+ *        START refused as busy clears SUSP and releases a suspended loading, inferred.
+ *
+ *        RM0456 19.3.13 makes the CLUT inaccessible to the CPU while a transfer that uses it runs
+ *        and 19.3.16 lists a CLUT access during a loading or a transfer as the `CAEIF` case. An
+ *        access of the CPU to a CLUT window sets `CAEIF` while `CR.START` is 1 or while START of
+ *        the `xxPFCCR` of that bank is 1. That a transfer of any color format closes both banks,
+ *        that an access of a DMA master counts as well and that a debugger access is served and
+ *        sets no flag are inferred. A read returns 0 and a write is dropped, the other bank stays
+ *        accessible during a loading, inferred.
  */
 class dma2d_model final : public dispatch_model<dma2d_model, dma2d_state>,
                           public bus_reset_listener,
@@ -494,6 +513,11 @@ private:
   void               clut_control_written(unsigned bank, std::uint32_t old, std::uint32_t now);
   void               data_start(std::uint32_t old);
   void               begin_transfer(std::uint32_t old, transfer_config const& transfer);
+  void               begin_load(unsigned bank, std::uint32_t old);
+  void               complete_load(unsigned bank);
+  void               end_load(unsigned bank, field_ref flag);
+  void               end_active(field_ref flag);
+  void               clear_load(unsigned bank);
   void               arm();
   void               withdraw();
   void               advance();
@@ -508,6 +532,12 @@ private:
   [[nodiscard]] auto dead_time() const -> std::uint32_t;
   [[nodiscard]] auto stopped_bytes(transfer_config const& transfer) const -> std::uint32_t;
   [[nodiscard]] auto write_stopped() -> bool;
+  [[nodiscard]] auto loading() const -> std::optional<unsigned>;
+  [[nodiscard]] auto read_clut(unsigned bank) const -> clut_config;
+  [[nodiscard]] auto stopped_entries(clut_config const& clut) const -> std::uint32_t;
+  [[nodiscard]] auto load_stopped(unsigned bank) -> bool;
+  [[nodiscard]] auto load_entries(unsigned bank, std::uint32_t from, std::uint32_t to) -> bool;
+  [[nodiscard]] auto clut_conflict(unsigned bank, access_ctx const& access) -> bool;
   [[nodiscard]] auto
       move_span(transfer_config const& transfer, std::uint32_t from, std::uint32_t to) -> bool;
   [[nodiscard]] auto source_pixels(
@@ -577,13 +607,14 @@ private:
   field_ref                     config_error_;
   field_ref                     complete_flag_;
   field_ref                     error_flag_;
+  field_ref                     access_error_flag_;
+  field_ref                     clut_complete_flag_;
   field_ref                     watermark_flag_;
   field_ref                     watermark_line_;
   field_ref                     dead_time_enable_;
   field_ref                     dead_time_cycles_;
   bool                          transfer_logged_{};
   bool                          stopped_logged_{};
-  bool                          clut_logged_{};
   bool                          narrow_logged_{};
 };
 
@@ -628,7 +659,8 @@ dma2d_model::dma2d_model(
       output_format_{field("OPFCCR", "CM")}, swap_bytes_{field("OPFCCR", "SB")},
       output_rbs_{field("OPFCCR", "RBS")}, output_ai_{field("OPFCCR", "AI")},
       config_error_{field("ISR", "CEIF")}, complete_flag_{field("ISR", "TCIF")},
-      error_flag_{field("ISR", "TEIF")}, watermark_flag_{field("ISR", "TWIF")},
+      error_flag_{field("ISR", "TEIF")}, access_error_flag_{field("ISR", "CAEIF")},
+      clut_complete_flag_{field("ISR", "CTCIF")}, watermark_flag_{field("ISR", "TWIF")},
       watermark_line_{field("LWR", "LW")}, dead_time_enable_{field("AMTCR", "EN")},
       dead_time_cycles_{field("AMTCR", "DT")}
 {
@@ -654,6 +686,7 @@ dma2d_model::dma2d_model(
         .rbs         = field(name("PFCCR"), "RBS"),
         .ai          = field(name("PFCCR"), "AI"),
         .clut_format = field(name("PFCCR"), "CCM"),
+        .clut_size   = field(name("PFCCR"), "CS"),
         .clut_start  = field(name("PFCCR"), "START")};
     clut_window_[bank] = reg(name("CLUT"));
     auto const pfc     = name("PFCCR");
@@ -781,6 +814,10 @@ auto dma2d_model::clut_read(std::uint32_t offset, std::uint8_t size, access_ctx 
             "{}-bit read of the CLUT at offset {:#x}, only 32-bit accesses are allowed, {}",
             8 * size, offset, variant_.access_rule));
   }
+  if(clut_conflict((offset - clut_first) / clut_bank_bytes, access))
+  {
+    return 0;
+  }
   return read_lanes(state_.clut[(offset - clut_first) / 4], offset, size);
 }
 
@@ -790,16 +827,9 @@ auto dma2d_model::clut_write(
     std::uint32_t value,
     access_ctx    access) -> std::expected<void, bus_error>
 {
-  auto const index = (offset - clut_first) / 4;
-  if(size == 4)
-  {
-    store_clut(index, value);
-  }
-  else if(access.by == initiator::debugger)
-  {
-    store_clut(index, merge_write(state_.clut[index], offset, size, value));
-  }
-  else
+  auto const index  = (offset - clut_first) / 4;
+  auto const narrow = size != 4 and access.by != initiator::debugger;
+  if(narrow)
   {
     warn_once_or_refuse(
         narrow_logged_, clut_name(offset), offset,
@@ -808,7 +838,22 @@ auto dma2d_model::clut_write(
             "{}",
             8 * size, offset, variant_.access_rule));
   }
+  if(not clut_conflict(index / clut_bank_words, access) and not narrow)
+  {
+    store_clut(index, size == 4 ? value : merge_write(state_.clut[index], offset, size, value));
+  }
   return {};
+}
+
+auto dma2d_model::clut_conflict(unsigned bank, access_ctx const& access) -> bool
+{
+  if(access.by == initiator::debugger
+     or (get(regs_, start_) == 0 and get(regs_, layers_[bank].clut_start) == 0))
+  {
+    return false;
+  }
+  set_flag(access_error_flag_);
+  return true;
 }
 
 void dma2d_model::store_clut(std::uint32_t index, std::uint32_t value)
@@ -909,7 +954,7 @@ void dma2d_model::control_written(std::uint32_t old, std::uint32_t now)
   {
     data_start(old);
   }
-  else if(start_.of(old) != 0)
+  else if(start_.of(old) != 0 or loading())
   {
     if(abort_.of(word) != 0)
     {
@@ -942,16 +987,6 @@ void dma2d_model::data_start(std::uint32_t old)
     clear_start();
     return;
   }
-  if(fetches_clut(transfer))
-  {
-    unsupported_start(
-        transfer_logged_, "CR", control_.offset, old,
-        std::format(
-            "DMA2D MODE {} with a CLUT input format unsupported, START stays set and no pixel "
-            "moves, {}",
-            transfer.mode, variant_.transfer_rule));
-    return;
-  }
   if(odd_nibble_offset(transfer))
   {
     unsupported_start(
@@ -980,6 +1015,27 @@ void dma2d_model::begin_transfer(std::uint32_t old, transfer_config const& trans
   state_.line          = 0;
   state_.written       = 0;
   state_.line_len      = line_cycles(transfer, variant_, dead_time());
+  state_.line_end      = variant_.start_latency + state_.line_len;
+  state_.rate_hz       = effective_rate();
+  arm();
+}
+
+void dma2d_model::begin_load(unsigned bank, std::uint32_t old)
+{
+  auto const& layer = layers_[bank];
+  stop_transfer();
+  if(ctx_.clock.hz(hclk_) == 0)
+  {
+    unsupported_start(
+        stopped_logged_, bank == 0 ? "FGPFCCR" : "BGPFCCR", layer.pfc.offset, old,
+        std::format("HCLK is stopped, the CLUT loading waits, {}", variant_.transfer_rule));
+  }
+  state_.running       = true;
+  state_.anchor_ps     = ctx_.clock.time().ps;
+  state_.anchor_cycles = 0;
+  state_.line          = 0;
+  state_.written       = 0;
+  state_.line_len      = load_cycles(read_clut(bank), variant_, dead_time());
   state_.line_end      = variant_.start_latency + state_.line_len;
   state_.rate_hz       = effective_rate();
   arm();
@@ -1061,6 +1117,11 @@ void dma2d_model::on_event(std::uint32_t kind, std::uint64_t payload)
     return;
   }
   state_.queued = 0;
+  if(auto const bank = loading())
+  {
+    complete_load(*bank);
+    return;
+  }
   if(get(regs_, start_) == 0)
   {
     stop_transfer();
@@ -1249,6 +1310,119 @@ auto dma2d_model::write_stopped() -> bool
   return true;
 }
 
+auto dma2d_model::loading() const -> std::optional<unsigned>
+{
+  if(not state_.running or get(regs_, start_) != 0)
+  {
+    return std::nullopt;
+  }
+  for(auto bank = 0u; bank < clut_banks; ++bank)
+  {
+    if(get(regs_, layers_[bank].clut_start) != 0)
+    {
+      return bank;
+    }
+  }
+  return std::nullopt;
+}
+
+auto dma2d_model::read_clut(unsigned bank) const -> clut_config
+{
+  auto const& layer = layers_[bank];
+  return {
+      .address = regs_.peek(layer.clut_memory.offset),
+      .entries = get(regs_, layer.clut_size) + 1,
+      .rgb888  = get(regs_, layer.clut_format) != 0};
+}
+
+auto dma2d_model::stopped_entries(clut_config const& clut) const -> std::uint32_t
+{
+  if(state_.line_len == 0)
+  {
+    return clut.entries;
+  }
+  auto const begin = state_.line_end - state_.line_len;
+  auto const at    = position();
+  auto const into  = at > begin ? std::min(at - begin, state_.line_len) : std::uint64_t{0};
+  return static_cast<std::uint32_t>(into * clut.entries / state_.line_len);
+}
+
+auto dma2d_model::load_entries(unsigned bank, std::uint32_t from, std::uint32_t to) -> bool
+{
+  if(from >= to)
+  {
+    return true;
+  }
+  auto const clut  = read_clut(bank);
+  auto const size  = clut.rgb888 ? 3u : 4u;
+  auto const first = std::uint64_t{clut.address} + std::uint64_t{from} * size;
+  auto const bytes = std::uint64_t{to - from} * size;
+  if(first + bytes > address_space)
+  {
+    return false;
+  }
+  source_buffer_.resize(bytes);
+  auto const read =
+      ctx_.services.read_block(static_cast<std::uint32_t>(first), source_buffer_, master_attrs());
+  auto const count =
+      read ? to - from : static_cast<std::uint32_t>((read.error().at - first) / size);
+  for(auto at = 0u; at < count; ++at)
+  {
+    auto const lane = [&](unsigned byte) {
+      return std::to_integer<std::uint32_t>(source_buffer_[at * size + byte]);
+    };
+    auto const alpha = clut.rgb888 ? 0xFFu : lane(3);
+    store_clut(
+        bank * clut_bank_words + from + at,
+        lane(0) | (lane(1) << 8) | (lane(2) << 16) | (alpha << 24));
+  }
+  return read.has_value();
+}
+
+auto dma2d_model::load_stopped(unsigned bank) -> bool
+{
+  auto const to = stopped_entries(read_clut(bank));
+  if(not load_entries(bank, state_.written, to))
+  {
+    return false;
+  }
+  state_.written = std::max(state_.written, to);
+  return true;
+}
+
+void dma2d_model::complete_load(unsigned bank)
+{
+  auto const done = load_entries(bank, state_.written, read_clut(bank).entries);
+  end_load(bank, done ? clut_complete_flag_ : error_flag_);
+}
+
+void dma2d_model::end_load(unsigned bank, field_ref flag)
+{
+  stop_transfer();
+  clear_load(bank);
+  set_flag(flag);
+}
+
+void dma2d_model::end_active(field_ref flag)
+{
+  if(auto const bank = loading())
+  {
+    end_load(*bank, flag);
+  }
+  else
+  {
+    end_transfer(flag);
+  }
+}
+
+void dma2d_model::clear_load(unsigned bank)
+{
+  for(auto const bit : {layers_[bank].clut_start, abort_, suspend_})
+  {
+    update(regs_, bit, 0);
+  }
+}
+
 void dma2d_model::drop_transfer()
 {
   ++state_.generation;
@@ -1278,9 +1452,17 @@ void dma2d_model::end_transfer(field_ref flag)
 
 void dma2d_model::abort_transfer()
 {
-  auto const written = not state_.running or write_stopped();
+  auto const bank    = loading();
+  auto const written = not state_.running or (bank ? load_stopped(*bank) : write_stopped());
   stop_transfer();
-  clear_start();
+  if(bank)
+  {
+    clear_load(*bank);
+  }
+  else
+  {
+    clear_start();
+  }
   if(not written)
   {
     set_flag(error_flag_);
@@ -1293,9 +1475,10 @@ void dma2d_model::suspend_changed(bool suspended)
   {
     return;
   }
-  if(suspended and not write_stopped())
+  auto const bank = loading();
+  if(suspended and not(bank ? load_stopped(*bank) : write_stopped()))
   {
-    end_transfer(error_flag_);
+    end_active(error_flag_);
     return;
   }
   retime();
@@ -1307,6 +1490,7 @@ void dma2d_model::clear_start()
   {
     update(regs_, bit, 0);
   }
+  retime();
 }
 
 void dma2d_model::refuse_clut_start(unsigned bank)
@@ -1321,9 +1505,7 @@ void dma2d_model::clut_control_written(unsigned bank, std::uint32_t old, std::ui
   regs_.poke(layer.pfc.offset, start.with(now, start.of(old) | start.of(now)));
   if(start.of(old) == 0 and start.of(now) != 0)
   {
-    auto const config = clut_config{
-        .address = regs_.peek(layer.clut_memory.offset),
-        .rgb888  = get(regs_, layer.clut_format) != 0};
+    auto const config = read_clut(bank);
     if(get(regs_, start_) != 0 or std::ranges::any_of(layers_, [&](layer_regs const& other) {
          return &other != &layer and get(regs_, other.clut_start) != 0;
        }))
@@ -1335,14 +1517,13 @@ void dma2d_model::clut_control_written(unsigned bank, std::uint32_t old, std::ui
       set_flag(config_error_);
       refuse_clut_start(bank);
     }
+    else if(get(regs_, abort_) != 0)
+    {
+      clear_load(bank);
+    }
     else
     {
-      unsupported_start(
-          clut_logged_, bank == 0 ? "FGPFCCR" : "BGPFCCR", layer.pfc.offset, old,
-          std::format(
-              "DMA2D automatic CLUT loading unsupported, START stays set and the CLUT is not "
-              "loaded, {}",
-              variant_.transfer_rule));
+      begin_load(bank, old);
     }
   }
   update_interrupt();

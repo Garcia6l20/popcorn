@@ -91,7 +91,7 @@ Test files of `tests/native/stm32/` per IP group and family. `test_<ip>_u5.cpp` 
 | DBGMCU | `test_dbgmcu_u5.cpp` | - | - | - |
 | DTS | - | `test_dts_h5.cpp` | - | - |
 | DMA channels | - | - | `test_dma_l1.cpp` | `test_dma_l4.cpp` |
-| DMA2D | `test_dma2d_u5.cpp`, `test_dma2d_pfc_u5.cpp` | - | - | - |
+| DMA2D | `test_dma2d_u5.cpp`, `test_dma2d_pfc_u5.cpp`, `test_dma2d_clut_u5.cpp` | - | - | - |
 | GPDMA, LPDMA | `test_gpdma_u5.cpp`, `test_lpdma.cpp` | `test_gpdma_h573.cpp` | - | - |
 | EXTI | - | - | `test_exti_l1.cpp` | `test_exti_l4.cpp` |
 | FLASH | `test_flash_u5.cpp` | `test_flash_h573.cpp` | `test_flash_l1.cpp` | `test_flash_l4.cpp` |

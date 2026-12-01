@@ -70,6 +70,7 @@ constexpr std::uint32_t ceif        = 1u << 5;
 constexpr std::uint32_t teif        = 1u << 0;
 constexpr std::uint32_t tcif        = 1u << 1;
 constexpr std::uint32_t twif        = 1u << 2;
+constexpr std::uint32_t ctcif       = 1u << 4;
 constexpr std::uint32_t done_flags  = tcif | twif;
 constexpr std::uint32_t clut_start  = 1u << 5;
 constexpr std::uint32_t all_flags   = 0x3F;
@@ -791,32 +792,32 @@ TEST_CASE("a failing START clears ABORT and SUSP with START, inferred")
   CHECK(r.read(isr) == ceif);
 }
 
-TEST_CASE("a START of a mode that fetches a CLUT format warns once and leaves START set")
+TEST_CASE("a START of a mode that fetches a CLUT format runs and logs nothing")
 {
   rig const r;
   r.launch({.mode = 1, .fg_format = 5, .out_format = 2});
-  REQUIRE(r.logged.size() == 1);
-  CHECK(r.logged[0].kind == core::log_kind::model_warning);
-  CHECK(r.logged[0].peripheral == "DMA2D");
-  CHECK(r.logged[0].reg == "CR");
   CHECK((r.read(cr) & start) != 0);
-  CHECK(r.read(isr) == 0);
-  r.pulse_reset();
-  r.launch({.mode = 1, .fg_format = 5, .out_format = 2});
-  CHECK(r.logged.size() == 1);
+  CHECK(r.dues().size() == 1);
+  r.finish();
+  CHECK(r.read(isr) == done_flags);
+  CHECK((r.read(cr) & start) == 0);
+  CHECK(r.logged.empty());
 }
 
-TEST_CASE("under strict_peripherals a START of mode 1 with a CLUT input raises model_error")
+TEST_CASE("under strict_peripherals a CLUT START and a START with a CLUT input raise nothing")
 {
   rig const r{true};
-  r.apply({.mode = 1, .fg_format = 5, .out_format = 2});
-  CHECK_THROWS_AS(r.write(cr, mode(1) | start), popcorn::model_error);
-  CHECK(r.read(cr) == mode(1));
-  CHECK(r.read(isr) == 0);
-  CHECK_THROWS_AS(r.write(fgpfccr, clut_start | 2), popcorn::model_error);
-  CHECK(r.read(fgpfccr) == 5);
-  CHECK_THROWS_AS(r.write(bgpfccr, clut_start | 2), popcorn::model_error);
-  CHECK(r.read(bgpfccr) == 0);
+  r.launch({.mode = 1, .fg_format = 5, .out_format = 2});
+  r.finish();
+  CHECK(r.read(isr) == done_flags);
+  r.write(fgcmar, 0x2000'0000);
+  r.write(fgpfccr, clut_start | 2);
+  r.write(bgcmar, 0x2000'0000);
+  r.write(bgpfccr, clut_start | 2);
+  CHECK((r.read(bgpfccr) & clut_start) == 0);
+  r.finish();
+  CHECK(r.read(isr) == (done_flags | ctcif));
+  CHECK(r.read(fgpfccr) == 2);
 }
 
 TEST_CASE("a failing START raises nothing under strict_peripherals")
@@ -842,20 +843,26 @@ TEST_CASE("CEIE raises IRQ 118 when a START fails and CEIF clears through IFCR")
   CHECK_FALSE(r.line());
 }
 
-TEST_CASE("a CLUT loading START warns once for both banks and leaves START set")
+TEST_CASE("a CLUT loading START of either bank sets START, logs nothing and ends in CTCIF")
 {
   rig const r;
-  r.write(fgpfccr, clut_start | 2);
-  REQUIRE(r.logged.size() == 1);
-  CHECK(r.logged[0].kind == core::log_kind::model_warning);
-  CHECK(r.logged[0].peripheral == "DMA2D");
-  CHECK(r.logged[0].reg == "FGPFCCR");
-  CHECK((r.read(fgpfccr) & clut_start) != 0);
-  CHECK(r.read(isr) == 0);
-  r.pulse_reset();
-  r.write(bgpfccr, clut_start | 2);
-  CHECK(r.logged.size() == 1);
-  CHECK((r.read(bgpfccr) & clut_start) != 0);
+  for(auto const& [pfc, cmar] : {
+          std::pair{fgpfccr, fgcmar},
+          std::pair{bgpfccr, bgcmar}
+  })
+  {
+    CAPTURE(pfc);
+    r.pulse_reset();
+    r.write(cmar, 0x2000'0000);
+    r.write(pfc, clut_start | 2);
+    CHECK((r.read(pfc) & clut_start) != 0);
+    CHECK(r.read(isr) == 0);
+    CHECK(r.dues().size() == 1);
+    r.finish();
+    CHECK(r.read(isr) == ctcif);
+    CHECK((r.read(pfc) & clut_start) == 0);
+  }
+  CHECK(r.logged.empty());
 }
 
 TEST_CASE("a START that meets a running block clears START and sets no flag, inferred")
@@ -955,7 +962,7 @@ TEST_CASE("a CLUT START checks the CMAR against CCM and leaves ABORT and SUSP al
     CHECK(r.read(isr) == 0);
     CHECK((r.read(b.pfc) & clut_start) != 0);
   }
-  CHECK(r.logged.size() == 1);
+  CHECK(r.logged.empty());
 }
 
 TEST_CASE("both CLUT banks hold 256 independent words")
@@ -2443,14 +2450,14 @@ TEST_CASE("ABORT or SUSP stored while idle abort or hold the next START, inferre
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
 }
 
-TEST_CASE("ABORT clears a START that stays set for an unsupported input and logs nothing more")
+TEST_CASE("ABORT clears a START that stays set for an unsupported offset and logs nothing more")
 {
   rig const r;
-  r.launch({.mode = 1, .fg_format = 5, .out_address = dest_at});
+  r.launch({.mode = 0, .pixels = 4, .fg_format = 8, .out_address = dest_at, .out_offset = 3});
   REQUIRE((r.read(cr) & start) != 0);
   CHECK(r.logged.size() == 1);
-  r.write(cr, mode(1) | abort_bit);
-  CHECK(r.read(cr) == mode(1));
+  r.write(cr, mode(0) | abort_bit);
+  CHECK(r.read(cr) == mode(0));
   CHECK(r.logged.size() == 1);
 }
 

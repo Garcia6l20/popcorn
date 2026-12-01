@@ -18,12 +18,14 @@ struct dma2d_variant
   std::string_view access_rule = "RM0456 19.2";
   /** @brief Manual section that describes the start of a transfer, named in the log records. */
   std::string_view transfer_rule = "RM0456 19.3.14";
-  /** @brief HCLK cycles one 32-bit word of a line takes on the AHB master port, fetched layers
-   *         and output serialised. Inferred, RM0456 chapter 19 gives no cycle count. */
+  /** @brief HCLK cycles one 32-bit word of a line or of a CLUT table takes on the AHB master
+   *         port, fetched layers and output serialised. Inferred, RM0456 chapter 19 gives no
+   *         cycle count. */
   std::uint32_t cycles_per_word = 1;
-  /** @brief HCLK cycles added to every line. Inferred. */
+  /** @brief HCLK cycles added to every line and to a CLUT loading. Inferred. */
   std::uint32_t line_overhead = 0;
-  /** @brief HCLK cycles between START and the first line. Inferred. */
+  /** @brief HCLK cycles between START and the first line, or the first word of a CLUT table.
+   *         Inferred. */
   std::uint32_t start_latency = 0;
 };
 

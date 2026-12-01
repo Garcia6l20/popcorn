@@ -891,54 +891,6 @@ TEST_CASE("the layer a fixed color mode does not fetch has no CM and is never re
   CHECK(r.logged.empty());
 }
 
-TEST_CASE("a fetched layer with a CLUT format warns once and keeps START set in modes 1, 2 and 5")
-{
-  for(auto const cm : clut_inputs)
-  {
-    struct row
-    {
-      std::uint32_t mode;
-      bool          foreground;
-    };
-    for(auto const& entry : {
-            row{mode_convert,  true },
-            row{mode_blend,    true },
-            row{mode_blend,    false},
-            row{mode_fixed_bg, true },
-            row{mode_fixed_fg, false},
-    })
-    {
-      CAPTURE(cm);
-      CAPTURE(entry.mode);
-      CAPTURE(entry.foreground);
-      rig const r;
-      scene     s{.mode = entry.mode, .pixels = 8, .out_cm = rgb565};
-      (entry.foreground ? s.fg : s.bg).cm = cm;
-      launch(r, s);
-      REQUIRE(r.logged.size() == 1);
-      CHECK(r.logged[0].kind == core::log_kind::model_warning);
-      CHECK(r.logged[0].reg == "CR");
-      CHECK((r.read(cr) & start) != 0);
-      CHECK(r.dues().empty());
-      r.finish();
-      CHECK(r.read(isr) == 0);
-      CHECK(r.logged.size() == 1);
-    }
-  }
-}
-
-TEST_CASE(
-    "under strict_peripherals a START with a fetched CLUT format raises model_error and leaves CR")
-{
-  rig const r{true};
-  scene     s{.mode = mode_blend, .out_cm = rgb565};
-  s.bg.cm = l8;
-  program(r, s);
-  CHECK_THROWS_AS(r.write(cr, control_of(s) | start), popcorn::model_error);
-  CHECK(r.read(cr) == control_of(s));
-  CHECK(r.dues().empty());
-}
-
 TEST_CASE(
     "a reserved AM on the fixed color layer of mode 4 or 5 is a configuration error, inferred")
 {

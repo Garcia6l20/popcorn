@@ -13,6 +13,7 @@ PARTS = ("STM32U575QGIx", "STM32U585AIIx")
 ELF = PREBUILT / "rcc_ll.elf"
 CEIF = 1 << 5
 TCIF = 1 << 1
+CTCIF = 1 << 4
 TWIF = 1 << 2
 FGCLUT = 0x400
 IRQ = 118
@@ -122,3 +123,34 @@ async def test_a_blend_of_an_argb8888_foreground_over_an_rgb565_background_lands
     assert dma2d.ISR.read() == TCIF | TWIF
     assert dma2d.CR.read() == 2 << 16
     assert m.mem.read(output, 8) == bytes([0x0F, 0x80, 0xE0, 0x07]) + bytes([0xA5] * 4)
+
+
+@pytest.mark.parametrize("part", PARTS)
+async def test_an_l8_image_converts_through_a_clut_the_dma2d_loaded(part: str) -> None:
+    m = machine(part)
+    dma2d = m.periph.DMA2D
+    base = next(p.base for p in mcu(part).peripherals if p.name == "DMA2D")
+    table, source, output = 0x2000_0000, 0x2000_0100, 0x2000_0200
+    entries = (0xFF102030, 0x80405060, 0x00708090, 0x7FA0B0C0)
+    m.mem.write(table, struct.pack("<4I", *entries))
+    m.mem.write(source, bytes([2, 0, 3, 1]))
+    m.mem.write(output, bytes([0xA5] * 16))
+    dma2d.FGCMAR.write(table)
+    dma2d.FGPFCCR.write((3 << 8) | (1 << 5))
+    await m.run(for_=us(20))
+    assert dma2d.ISR.read() == CTCIF
+    assert dma2d.FGPFCCR.read() == 3 << 8
+    assert m.mem.read(base + FGCLUT, 16) == struct.pack("<4I", *entries)
+    dma2d.IFCR.write(0x3F)
+    dma2d.FGPFCCR.write(5)
+    dma2d.FGMAR.write(source)
+    dma2d.OPFCCR.write(0)
+    dma2d.OMAR.write(output)
+    dma2d.NLR.write((4 << 16) | 1)
+    dma2d.CR.write(1 << 16)
+    dma2d.CR.write((1 << 16) | 1)
+    await m.run(for_=us(20))
+    assert dma2d.ISR.read() == TCIF | TWIF
+    assert m.mem.read(output, 16) == struct.pack(
+        "<4I", entries[2], entries[0], entries[3], entries[1]
+    )
