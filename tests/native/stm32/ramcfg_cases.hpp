@@ -2,6 +2,9 @@
 
 #include "../../../native/src/core/machine_impl.hpp"
 #include "../support/inert_model.hpp"
+#include "ecc_code.hpp"
+#include "ecc_shadow.hpp"
+#include "ramcfg_rows.hpp"
 #include "stm32_fixture.hpp"
 
 #include <popcorn/core/errors.hpp>
@@ -1782,6 +1785,175 @@ TEST_CASE("a snapshot taken during a software erase restored into a fresh machin
   {
     REQUIRE(fresh.second(bench::str_word, fresh.page(6), 1).reason == popcorn::stop_reason::user);
   }
+}
+
+namespace ramcfg_cases
+{
+inline auto shadow(bench const& b) -> stm32::ecc_shadow_probe const&
+{
+  auto const* const found = b.f->model_of<stm32::ecc_shadow_probe>("RAMCFG");
+  REQUIRE(found != nullptr);
+  return *found;
+}
+
+inline void clear_ecce(bench const& b, unsigned group)
+{
+  b.unlock_ecc(group);
+  b.write(group, "CR", 0);
+}
+}
+
+TEST_CASE(
+    "measured: clearing ECCE takes one check byte per covered word from memory, the ECC code of "
+    "each word, and setting ECCE drops them")
+{
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  struct leg
+  {
+    unsigned      group;
+    std::uint32_t start;
+    std::size_t   words;
+  };
+  for(auto const one : {
+          leg{2, b.spec.sram2_start, 0x1'0000 / 4},
+          leg{3, b.spec.sram3_start, 0x4'0000 / 4},
+  })
+  {
+    CAPTURE(one.group);
+    CHECK(probe.check_bytes(one.group).empty());
+    b.write(one.group, "CR", ramcfg_cases::ecce);
+    CHECK(probe.check_bytes(one.group).empty());
+    b.put(one.start, 0x1234'5678);
+    b.put(one.start + 4 * (one.words - 1), 0xFFFF'FFFF);
+    ramcfg_cases::clear_ecce(b, one.group);
+    REQUIRE(b.read(one.group, "CR") == 0);
+    auto const check = probe.check_bytes(one.group);
+    REQUIRE(check.size() == one.words);
+    CHECK(check[0] == 0x1A);
+    CHECK(check[1] == 0);
+    CHECK(check[one.words - 1] == 0x0C);
+    b.put(one.start, 0x8765'4321);
+    CHECK(probe.check_bytes(one.group)[0] == 0x1A);
+    b.write(one.group, "CR", ramcfg_cases::ecce);
+    CHECK(probe.check_bytes(one.group).empty());
+  }
+  b.write(5, "CR", ramcfg_cases::ecce);
+  ramcfg_cases::clear_ecce(b, 5);
+  auto const& units = b.f->target->description().regions;
+  auto const  backup =
+      std::ranges::find(units, std::string_view{"BKPSRAM_NS"}, &popcorn::region_desc::name);
+  REQUIRE(backup != units.end());
+  CHECK(probe.check_bytes(5).size() == backup->size / 4);
+}
+
+TEST_CASE("a live SRAM3 shadow of 64 Ki check bytes grows the snapshot by less than 70 KB")
+{
+  ramcfg_cases::bench const b;
+  auto const                before = b.encoded().size();
+  b.write(3, "CR", ramcfg_cases::ecce);
+  ramcfg_cases::clear_ecce(b, 3);
+  REQUIRE(ramcfg_cases::shadow(b).check_bytes(3).size() == 0x4'0000 / 4);
+  CHECK(b.encoded().size() - before < 70'000);
+}
+
+TEST_CASE(
+    "measured: a system reset that clears ECCE takes the check bytes from memory, and the reset "
+    "erase of an erase option bit zeroes memory and a live shadow, inferred")
+{
+  {
+    ramcfg_cases::bench const b;
+    b.put(b.spec.sram2_start, 0x1234'5678);
+    b.write(2, "CR", ramcfg_cases::ecce);
+    b.reset(popcorn::reset_kind::software);
+    REQUIRE(b.read(2, "CR") == 0);
+    auto const check = ramcfg_cases::shadow(b).check_bytes(2);
+    REQUIRE(check.size() == 0x1'0000 / 4);
+    CHECK(check[0] == 0x1A);
+  }
+  auto const&               spec = ramcfg_cases::the_rig();
+  ramcfg_cases::bench const b{
+      ramcfg_cases::with_option(spec.desc(), spec.option_reg, "SRAM2_RST", false)};
+  b.put(b.spec.sram2_start, 0x1234'5678);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  ramcfg_cases::clear_ecce(b, 2);
+  REQUIRE(ramcfg_cases::shadow(b).check_bytes(2).size() == 0x1'0000 / 4);
+  REQUIRE(ramcfg_cases::shadow(b).check_bytes(2)[0] == 0x1A);
+  b.reset(popcorn::reset_kind::software);
+  CHECK(b.word(b.spec.sram2_start) == 0);
+  auto const check = ramcfg_cases::shadow(b).check_bytes(2);
+  REQUIRE(check.size() == 0x1'0000 / 4);
+  CHECK(std::ranges::all_of(check, [](std::uint8_t byte) { return byte == 0; }));
+}
+
+TEST_CASE(
+    "measured: a reset that clears ECCE takes the check bytes from memory, a reset with ECCE "
+    "clear keeps them and memory, and an erase zeroes both")
+{
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                start = b.spec.sram2_start;
+  b.put(start, 0x1234'5678);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  b.pulse_reset();
+  REQUIRE(b.read(2, "CR") == 0);
+  REQUIRE(probe.check_bytes(2).size() == 0x1'0000 / 4);
+  CHECK(probe.check_bytes(2)[0] == 0x1A);
+  CHECK(b.word(start) == 0x1234'5678);
+  b.put(start, 0x8765'4321);
+  b.pulse_reset();
+  REQUIRE(probe.check_bytes(2).size() == 0x1'0000 / 4);
+  CHECK(probe.check_bytes(2)[0] == 0x1A);
+  CHECK(b.word(start) == 0x8765'4321);
+  b.reset(popcorn::reset_kind::software);
+  REQUIRE(probe.check_bytes(2).size() == 0x1'0000 / 4);
+  CHECK(probe.check_bytes(2)[0] == 0x1A);
+  b.erase(2);
+  CHECK(b.word(start) == 0);
+  CHECK(std::ranges::all_of(probe.check_bytes(2), [](std::uint8_t byte) { return byte == 0; }));
+}
+
+TEST_CASE("a snapshot with check bytes live restores them into a fresh machine")
+{
+  std::vector<std::byte>    saved;
+  std::vector<std::uint8_t> before;
+  {
+    ramcfg_cases::bench const b;
+    b.put(b.spec.sram2_start + 8, 0x1234'5678);
+    b.write(2, "CR", ramcfg_cases::ecce);
+    ramcfg_cases::clear_ecce(b, 2);
+    auto const check = ramcfg_cases::shadow(b).check_bytes(2);
+    before.assign(check.begin(), check.end());
+    saved = b.encoded();
+  }
+  REQUIRE(before.size() == 0x1'0000 / 4);
+  ramcfg_cases::bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  auto const check = ramcfg_cases::shadow(fresh).check_bytes(2);
+  CHECK(std::vector<std::uint8_t>(check.begin(), check.end()) == before);
+  CHECK(check[2] == 0x1A);
+}
+
+TEST_CASE("code in SRAM2 rewritten through the RAMCFG write path runs as the new code")
+{
+  ramcfg_cases::bench const b;
+  auto const                code = b.spec.sram2_start + 0x100;
+  auto const                run  = [&](std::array<std::uint16_t, 2> halves) {
+    std::vector<std::byte> bytes;
+    for(auto const half : halves)
+    {
+      bytes.push_back(static_cast<std::byte>(half & 0xffu));
+      bytes.push_back(static_cast<std::byte>(half >> 8));
+    }
+    REQUIRE(popcorn::periph::stm32::write_through(b.ramcfg_services(), code, bytes));
+    b.f->set("pc", code | 1u);
+    REQUIRE(
+        b.f->run_to_stop({.max_instructions = popcorn::icount{3}}).reason
+        == popcorn::stop_reason::user);
+    return b.reg("r0");
+  };
+  CHECK(run({0x2001, 0xbe00}) == 1);
+  CHECK(run({0x2002, 0xbe00}) == 2);
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")

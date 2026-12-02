@@ -176,6 +176,9 @@ base = add_doctest(
 )
 base.private.include_dirs.append(private_dir)
 
+ecc_code = add_doctest("stm32-ecc-code", [here / "test_ecc_code.cpp"], static)
+ecc_code.private.include_dirs.append(private_dir)
+
 dfilter_chain = add_doctest(
     "stm32-dfilter-chain",
     [here / "test_dfilter_chain.cpp"],

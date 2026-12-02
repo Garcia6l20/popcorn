@@ -1,3 +1,4 @@
+#include "ecc_code.hpp"
 #include "flash_option.hpp"
 #include "memory_alias.hpp"
 #include "model_base.hpp"
@@ -12,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <memory>
 #include <meta>
@@ -57,11 +59,12 @@ enum class lock : std::uint8_t
 
 struct ramcfg_state
 {
-  std::uint64_t                         generation{};
-  std::uint8_t                          system_reset{};
-  std::array<std::uint8_t, groups + 1>  ecc_lock{};
-  std::array<std::uint8_t, groups + 1>  erase_lock{};
-  std::array<std::uint64_t, groups + 1> erase_event{};
+  std::uint64_t                                  generation{};
+  std::uint8_t                                   system_reset{};
+  std::array<std::uint8_t, groups + 1>           ecc_lock{};
+  std::array<std::uint8_t, groups + 1>           erase_lock{};
+  std::array<std::uint64_t, groups + 1>          erase_event{};
+  std::array<std::vector<std::byte>, groups + 1> check{};
 
   friend auto operator==(ramcfg_state const&, ramcfg_state const&) -> bool = default;
 };
@@ -92,6 +95,7 @@ struct group_refs
   field_ref                  busy;
   address                    erase_start{};
   std::size_t                erase_bytes{};
+  std::size_t                ecc_bytes{};
   std::optional<option_bits> ecc_option;
   std::optional<option_bits> reset_option;
 };
@@ -208,6 +212,7 @@ struct group_refs
 class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
                      public bus_reset_listener,
                      public ecc_error_injector,
+                     public ecc_shadow_probe,
                      public bus_firewall
 {
 public:
@@ -219,6 +224,7 @@ public:
   void on_poked(std::uint32_t offset) override;
   void load(std::span<std::byte const> in) override;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
+  [[nodiscard]] auto check_bytes(std::size_t group) const -> std::span<std::uint8_t const> override;
 
   auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict override;
   [[nodiscard]] auto filters_peripherals() const -> bool override;
@@ -254,6 +260,8 @@ private:
   [[nodiscard]] auto
        option_clear(std::optional<option_bits> const& option, option_word& cache) const -> bool;
   void protect_written(reg_ref which, std::uint32_t old, std::uint32_t now);
+  void materialise_check(std::size_t group);
+  void ecc_set(std::size_t group);
   [[nodiscard]] auto protects_any() const -> bool;
   [[nodiscard]] auto page_protected(std::uint64_t physical) const -> bool;
   [[nodiscard]] auto range_protected(std::uint64_t first, std::uint64_t bytes) const -> bool;
@@ -406,6 +414,8 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
       auto const room = region->size - sram.offset;
       g.erase_start   = region->start + sram.offset;
       g.erase_bytes   = sram.size == 0 ? room : std::min<std::size_t>(sram.size, room);
+      g.ecc_bytes     = sram.ecc_bytes == 0 ? g.erase_bytes
+                                            : std::min<std::size_t>(sram.ecc_bytes, g.erase_bytes);
     }
     if(not sram.ecc_option.reg.empty())
     {
@@ -620,6 +630,14 @@ template <std::size_t G> void ramcfg::control_written(std::uint32_t old, std::ui
   {
     word = g.ecce.with(word, 1);
   }
+  if(g.ecc and g.ecce.of(old) != 0 and g.ecce.of(word) == 0)
+  {
+    materialise_check(G);
+  }
+  else if(g.ecc and g.ecce.of(old) == 0 and g.ecce.of(word) != 0)
+  {
+    ecc_set(G);
+  }
   if(state_.erase_event[G] != 0)
   {
     word = g.sramer.with(word, g.sramer.of(old));
@@ -703,6 +721,41 @@ template <std::size_t G> void ramcfg::protect1_written(std::uint32_t old, std::u
 template <std::size_t G> void ramcfg::protect2_written(std::uint32_t old, std::uint32_t now)
 {
   protect_written(group_[G].protect2, old, now);
+}
+
+void ramcfg::materialise_check(std::size_t group)
+{
+  auto const&            g = group_[group];
+  std::vector<std::byte> memory(g.ecc_bytes);
+  if(not memory.empty()
+     and not ctx_.services.read_block(g.erase_start, memory, initiator::debugger))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  auto& check = state_.check[group];
+  check.resize(memory.size() / 4);
+  for(std::size_t index = 0; index < check.size(); ++index)
+  {
+    std::uint32_t word = 0;
+    std::memcpy(&word, memory.data() + 4 * index, 4);
+    check[index] = std::byte{ecc::code(word)};
+  }
+  ctx_.services.memory_policy_changed();
+}
+
+void ramcfg::ecc_set(std::size_t group)
+{
+  state_.check[group] = {};
+}
+
+auto ramcfg::check_bytes(std::size_t group) const -> std::span<std::uint8_t const>
+{
+  if(group >= state_.check.size())
+  {
+    return {};
+  }
+  auto const& check = state_.check[group];
+  return {reinterpret_cast<std::uint8_t const*>(check.data()), check.size()};
 }
 
 void ramcfg::refresh_lines()
@@ -855,6 +908,7 @@ void ramcfg::start_erase(std::size_t group, bool software)
 {
   auto const& g = group_[group];
   zero_sram(g);
+  std::ranges::fill(state_.check[group], std::byte{0});
   regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 1));
   if(software)
   {
@@ -904,6 +958,12 @@ void ramcfg::restore_reset_values(reset_kind kind)
   {
     protecting = protecting or erase_armed(index);
   }
+  std::array<bool, groups + 1> cleared{};
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    auto const& g  = group_[index];
+    cleared[index] = g.present and g.ecc and get(regs_, g.ecce) != 0;
+  }
   for(auto const& name : claims())
   {
     regs_.poke(reg(name).offset, describe(name).reset);
@@ -916,9 +976,18 @@ void ramcfg::restore_reset_values(reset_kind kind)
     }
   }
   auto const generation = state_.generation + 1;
+  auto       check      = std::move(state_.check);
   state_                = {};
   state_.generation     = generation;
-  state_.system_reset   = system_reset(kind) ? 1 : 0;
+  state_.check          = std::move(check);
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    if(cleared[index] and get(regs_, group_[index].ecce) == 0)
+    {
+      materialise_check(index);
+    }
+  }
+  state_.system_reset = system_reset(kind) ? 1 : 0;
   line_.lower();
   ctx_.nmi.lower();
   if(protecting)
@@ -940,6 +1009,10 @@ void ramcfg::load_options()
     }
     if(g.ecc and option_clear(g.ecc_option, cache))
     {
+      if(get(regs_, g.ecce) == 0)
+      {
+        ecc_set(index);
+      }
       regs_.poke(g.control.offset, g.ecce.with(regs_.peek(g.control.offset), 1));
     }
     if(state_.system_reset != 0 and option_clear(g.reset_option, cache))

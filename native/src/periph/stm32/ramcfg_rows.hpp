@@ -36,6 +36,8 @@ struct ramcfg_sram
   /** @brief FLASH option field that erases the SRAM at a system reset at 0, empty when no option
    *         erases it. */
   field_name reset_option;
+  /** @brief Bytes from the start of the SRAM that ECC covers, 0 for all of it. */
+  std::uint32_t ecc_bytes = 0;
 };
 
 /** @brief What a CPU write into an SRAM does while its software erase runs. */
@@ -45,6 +47,22 @@ enum class erase_write : std::uint8_t
   survives,
   /** @brief Silicon hangs the core and the debug port, the model raises model_error. */
   hangs,
+};
+
+/** @brief Test view of the RAMCFG check-byte shadow. */
+class ecc_shadow_probe
+{
+public:
+  /**
+   * @brief The check bytes RAMCFG holds for an SRAM, one per data word, empty while its `ECCE`
+   *        is set or before it was ever cleared.
+   * @param group The x of `MxCR`.
+   */
+  [[nodiscard]] virtual auto check_bytes(std::size_t group) const
+      -> std::span<std::uint8_t const> = 0;
+
+protected:
+  ~ecc_shadow_probe() = default;
 };
 
 /** @brief Differences between the RAMCFG units the model rows serve. */
@@ -80,7 +98,8 @@ inline constexpr std::array<ramcfg_sram, 5> u5_srams{
          0x4'0000,
          0,
          {"OPTR", "SRAM3_ECC"},
-         {"OPTR", "SRAM1345_RST"}},
+         {"OPTR", "SRAM1345_RST"},
+         0x4'0000},
      {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
      }
@@ -105,7 +124,8 @@ inline constexpr std::array<ramcfg_sram, 5> u59_srams{
          0xD'0000,
          0xD'0000,
          {"OPTR", "SRAM3_ECC"},
-         {"OPTR", "SRAM1345_RST"}},
+         {"OPTR", "SRAM1345_RST"},
+         0x4'0000},
      {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
      }
@@ -130,7 +150,8 @@ inline constexpr std::array<ramcfg_sram, 4> h5_srams{
          0x5'0000,
          0,
          {"OPTSR2_CUR", "SRAM3_ECC"},
-         {"OPTSR2_CUR", "SRAM13_RST"}},
+         {"OPTSR2_CUR", "SRAM13_RST"},
+         0x4'0000},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTSR2_CUR", "BKPRAM_ECC"}, {}},
      }
 };

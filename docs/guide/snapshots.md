@@ -49,7 +49,7 @@ A snapshot that holds the image of a hidden model, such as the `ANALOG` source o
 temperature, restores only into a machine that has it. Any snapshot that holds an image of a
 peripheral the machine lacks is refused.
 
-A saved snapshot carries its format version. popcorn reads format 33 and raises `ConfigError` on
+A saved snapshot carries its format version. popcorn reads format 34 and raises `ConfigError` on
 the key `format` for a file of any other format. Take the snapshot again with the current build.
 
 A snapshot keeps the analog levels on the pins: the board drive of each GPIO pin and the level a
