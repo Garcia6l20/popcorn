@@ -138,3 +138,26 @@ async def test_a_cpu_write_to_a_write_protected_sram2_page_is_a_precise_bus_faul
     assert m.mem.u32[0xE000_ED38] == page5 + 8
     assert m.mem.u32[page5 + 8] == 0x5566_7788
     assert m.mem.u32[page5] == 0x1122_3344
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), PARTS)
+async def test_a_cpu_write_during_a_software_erase_stops_on_the_u5_and_lands_on_the_h5(
+    part: str, elf: Path, address: int
+) -> None:
+    m = machine(part, elf)
+    ramcfg = m.periph.RAMCFG
+    ramcfg.M2ERKEYR.write(0xCA)
+    ramcfg.M2ERKEYR.write(0x53)
+    ramcfg.M2CR.write(SRAMER)
+    code = 0x2000_0100
+    m.mem.write(code, bytes([0x01, 0x60, 0x00, 0xBE]))
+    m.reg.r0 = address
+    m.reg.r1 = 0xDEAD_BEEF
+    m.reg.pc = code
+    if part.startswith("STM32U5"):
+        with pytest.raises(ModelError):
+            await m.run(for_=us(1))
+        assert m.mem.u32[address] == 0
+    else:
+        await m.run(for_=us(1))
+        assert m.mem.u32[address] == 0xDEAD_BEEF

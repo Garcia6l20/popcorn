@@ -1523,6 +1523,21 @@ struct machine::run_state
   /** @brief Block grants, the read one then the write one. */
   std::array<block_grant, 2> block_grants{};
 
+  /** @brief A store of a CPU-initiator block the firewalls decided before any byte of the block
+   * was written. */
+  struct decided_store
+  {
+    /** @brief First address. */
+    address at{};
+    /** @brief Bytes. */
+    std::uint8_t size{};
+    /** @brief The verdict. */
+    periph::bus_verdict verdict{};
+  };
+  /** @brief The stores machine::do_write_block decided for the CPU-initiator block it writes,
+   * which check_memory() answers from, empty otherwise. */
+  std::vector<decided_store> decided{};
+
   /**
    * @brief The grant a block access with @p attrs and @p op starts from: the one the last block
    *        of that operation kept, or none when it had other attributes.

@@ -191,8 +191,10 @@ struct POPCORN_API bus_firewall
    *         the write, `bus_error` fails the access.
    * @throws Any exception, which the run reports. A CPU access it throws on reads 0 or drops its
    *         write, and the run stops after that instruction. A host access it throws on is left
-   *         undone. A block access, such as exception stacking or a DMA2D line, stops at that
-   *         access, with the accesses before it done.
+   *         undone. A block access by the CPU initiator into memory, such as exception stacking
+   *         or a host call frame, writes none of its bytes. Another block access, such as a
+   *         DMA2D line or a CPU block into a window, stops at that access, with the accesses
+   *         before it done.
    */
   [[nodiscard]] virtual auto check_memory(
       [[maybe_unused]] address         at,

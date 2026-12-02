@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -537,6 +538,67 @@ auto machine::do_read_block(address addr, std::span<std::byte> out, bus_attrs at
 auto machine::do_write_block(address addr, std::span<std::byte const> in, bus_attrs attrs)
     -> std::expected<void, block_error>
 {
+  struct clear_decided
+  {
+    std::vector<run_state::decided_store>* decided{};
+    clear_decided()                                        = default;
+    clear_decided(clear_decided const&)                    = delete;
+    auto operator=(clear_decided const&) -> clear_decided& = delete;
+    ~clear_decided()
+    {
+      if(decided != nullptr)
+      {
+        decided->clear();
+      }
+    }
+  } clear{};
+  if(attrs.by == initiator::cpu
+     and run_->filters_host(attrs)
+     and run_->decided.empty()
+     and not(
+         in.size() <= std::numeric_limits<std::uint8_t>::max()
+         and run_->granted(
+             run_->block_grant_for(attrs, arch::memory_op::write), addr,
+             static_cast<std::uint8_t>(in.size()))))
+  {
+    clear.decided               = &run_->decided;
+    auto&                run    = *run_;
+    auto                 grant  = run.block_grant_for(attrs, arch::memory_op::write);
+    mapped_region const* region = nullptr;
+    std::size_t          at     = 0;
+    while(at < in.size())
+    {
+      auto const piece = static_cast<address>(addr + at);
+      auto const size  = block_access_size(piece, in.size() - at);
+      if(region == nullptr
+         or piece < region->desc->start
+         or std::uint64_t{piece} + size > std::uint64_t{region->desc->start} + region->desc->size)
+      {
+        region = mapped_region::find(memory_, piece, size);
+      }
+      at += size;
+      if(region == nullptr
+         or region->controller != nullptr
+         or region->gate
+         or store_for(*region, attrs, piece, size) != store_route::store)
+      {
+        continue;
+      }
+      auto verdict = periph::bus_verdict::allow;
+      if(not run.granted(grant, piece, size))
+      {
+        verdict = run.check_memory(piece, size, attrs, arch::memory_op::write);
+        grant   = verdict == periph::bus_verdict::allow
+                    ? run.grant(*region->desc, piece, size, attrs, arch::memory_op::write)
+                    : memory_grant{};
+      }
+      run.decided.push_back({.at = piece, .size = size, .verdict = verdict});
+      if(verdict == periph::bus_verdict::bus_error)
+      {
+        break;
+      }
+    }
+  }
   auto const  by   = attrs.by;
   std::size_t done = 0;
   while(done < in.size())

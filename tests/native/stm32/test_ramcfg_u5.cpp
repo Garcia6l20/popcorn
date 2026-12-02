@@ -14,21 +14,22 @@ namespace ramcfg_cases
 auto the_rig() -> rig_spec const&
 {
   static rig_spec const spec{
-      .firmware     = "rcc_ll",
-      .desc         = &desc,
-      .reset_reg    = "AHB1RSTR",
-      .plain        = {1, 4},
-      .ecc          = {2, 3, 5},
-      .ecc_names    = {"SRAM2", "SRAM3", "BKPSRAM"},
-      .wait_states  = true,
-      .address      = 0x2003'0400,
-      .sram1_start  = 0x2000'0000,
-      .sram1_size   = 0x3'0000,
-      .sram2_start  = 0x2003'0000,
-      .sram3_start  = 0x2004'0000,
-      .hclk_hz      = 4'000'000,
-      .option_reg   = "OPTR",
-      .sram13_reset = "SRAM1345_RST"
+      .firmware           = "rcc_ll",
+      .desc               = &desc,
+      .reset_reg          = "AHB1RSTR",
+      .plain              = {1, 4},
+      .ecc                = {2, 3, 5},
+      .ecc_names          = {"SRAM2", "SRAM3", "BKPSRAM"},
+      .wait_states        = true,
+      .address            = 0x2003'0400,
+      .sram1_start        = 0x2000'0000,
+      .sram1_size         = 0x3'0000,
+      .sram2_start        = 0x2003'0000,
+      .sram3_start        = 0x2004'0000,
+      .hclk_hz            = 4'000'000,
+      .option_reg         = "OPTR",
+      .sram13_reset       = "SRAM1345_RST",
+      .erase_write_raises = true
   };
   return spec;
 }
@@ -102,4 +103,14 @@ TEST_CASE(
   CHECK(b.word(b.page(5)) == 0x5555'5555);
   CHECK((fill(b.page(4)) & 2u) != 0);
   CHECK(b.word(b.page(4)) == 0xa5a5'a5a5);
+}
+
+TEST_CASE(
+    "inferred: the STM32U59x, U5Ax, U5Fx and U5Gx RAMCFG row stops a CPU write during a software "
+    "erase as the measured STM32U575 does")
+{
+  namespace stm32 = popcorn::periph::stm32;
+  CHECK(stm32::u59_ramcfg.cpu_write_during_erase == stm32::erase_write::hangs);
+  CHECK(stm32::u5_ramcfg.cpu_write_during_erase == stm32::erase_write::hangs);
+  CHECK(stm32::h5_ramcfg.cpu_write_during_erase == stm32::erase_write::survives);
 }

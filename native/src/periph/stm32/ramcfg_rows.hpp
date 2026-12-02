@@ -38,6 +38,15 @@ struct ramcfg_sram
   field_name reset_option;
 };
 
+/** @brief What a CPU write into an SRAM does while its software erase runs. */
+enum class erase_write : std::uint8_t
+{
+  /** @brief It lands. */
+  survives,
+  /** @brief Silicon hangs the core and the debug port, the model raises model_error. */
+  hangs,
+};
+
 /** @brief Differences between the RAMCFG units the model rows serve. */
 struct ramcfg_variant
 {
@@ -47,6 +56,8 @@ struct ramcfg_variant
   bool wait_states = false;
   /** @brief Manual sections that state the register rules, named in the log records. */
   std::string_view access_rule;
+  /** @brief A CPU write into an SRAM during its software erase. */
+  erase_write cpu_write_during_erase = erase_write::survives;
 };
 
 inline constexpr std::array<ramcfg_sram, 5> u5_srams{
@@ -127,15 +138,17 @@ inline constexpr std::array<ramcfg_sram, 4> h5_srams{
 /** @brief STM32U535, U545, U575 and U585 RAMCFG, RM0456 6.6, SRAM1 192 KB, SRAM2 64 KB, SRAM3
  *         512 KB on the U575 and U585 only, SRAM4 and BKPSRAM (Table 45). */
 inline constexpr ramcfg_variant u5_ramcfg{
-    .srams       = u5_srams,
-    .wait_states = true,
-    .access_rule = "RM0456 6.6"};
+    .srams                  = u5_srams,
+    .wait_states            = true,
+    .access_rule            = "RM0456 6.6",
+    .cpu_write_during_erase = erase_write::hangs};
 /** @brief STM32U59x, U5Ax, U5Fx and U5Gx RAMCFG, RM0456 6.6, SRAM1 768 KB, SRAM2 64 KB, SRAM3
  *         832 KB, SRAM4 and BKPSRAM (Table 45). SRAM5 and SRAM6 are not served. */
 inline constexpr ramcfg_variant u59_ramcfg{
-    .srams       = u59_srams,
-    .wait_states = true,
-    .access_rule = "RM0456 6.6"};
+    .srams                  = u59_srams,
+    .wait_states            = true,
+    .access_rule            = "RM0456 6.6",
+    .cpu_write_during_erase = erase_write::hangs};
 /** @brief STM32H5 RAMCFG, RM0481 6.6, SRAM1 256 KB, SRAM2 64 KB, SRAM3 320 KB and BKPSRAM
  *         (Table 42). */
 inline constexpr ramcfg_variant h5_ramcfg{

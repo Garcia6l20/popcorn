@@ -141,9 +141,14 @@ struct group_refs
  *   on silicon, measured.
  * - `WSC` is stored, wait states change no access time.
  *
- * @group u5 deviation "Differs from the STM32U5 silicon"
- * - A CPU write into an SRAM while it erases lands and is kept. On silicon it hangs the core and
- *   the debug port until a system reset, measured on an STM32U575ZITxQ, 2026-11-17.
+ * @group u5 rule "CPU write during a software erase"
+ * - A CPU write into an SRAM while its `SRAMER` erase runs raises `ModelError` after one warning,
+ *   with or without strict_peripherals, and the write is not done: the run stops after the
+ *   instruction, an exception frame stacked there is not written. On silicon it hangs the core and
+ *   the debug port until a system reset, measured on an STM32U575ZITxQ, 2026-11-17. A read during
+ *   the erase returns 0 and a DMA write lands, as on silicon.
+ * - The STM32U59x, U5Ax, U5Fx and U5Gx lines follow the same rule, inferred.
+ * - A CPU write during the erase a system reset starts by an erase option bit of 0 lands, inferred.
  *
  * @group h5 deviation "Differs from the STM32H5 silicon"
  * - A CPU write into an SRAM while it erases lands at once and is kept. On silicon it waits for
@@ -252,19 +257,22 @@ private:
   [[nodiscard]] auto protects_any() const -> bool;
   [[nodiscard]] auto page_protected(std::uint64_t physical) const -> bool;
   [[nodiscard]] auto range_protected(std::uint64_t first, std::uint64_t bytes) const -> bool;
+  [[nodiscard]] auto erase_armed(std::size_t group) const -> bool;
+  [[nodiscard]] auto armed_at(std::uint64_t first, std::uint64_t bytes) const -> std::size_t;
   static void
       advance(std::uint8_t& state, std::uint32_t value, std::uint32_t first, std::uint32_t second);
 
-  ramcfg_variant                     variant_;
-  register_file&                     regs_;
-  irq_line&                          line_;
-  std::array<group_refs, groups + 1> group_;
-  core::clock_domain                 hclk_;
-  std::vector<memory_alias>          aliases_;
-  group_refs const*                  protected_{};
-  std::uint64_t                      protect_first_{};
-  std::uint64_t                      protect_bytes_{};
-  bool                               erasing_{};
+  ramcfg_variant                        variant_;
+  register_file&                        regs_;
+  irq_line&                             line_;
+  std::array<group_refs, groups + 1>    group_;
+  core::clock_domain                    hclk_;
+  std::vector<memory_alias>             aliases_;
+  group_refs const*                     protected_{};
+  std::uint64_t                         protect_first_{};
+  std::uint64_t                         protect_bytes_{};
+  std::array<std::uint64_t, groups + 1> physical_start_{};
+  bool                                  erasing_{};
 };
 
 enum class kind : std::uint8_t
@@ -409,6 +417,7 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
       g.reset_option =
           option_bits_of(ctx, sram.reset_option, "the erase option the RAMCFG reads at reset");
     }
+    physical_start_[sram.index] = physical_of(aliases_, g.erase_start);
     if(sram.write_protect and g.erase_bytes != 0)
     {
       protected_     = &g;
@@ -453,6 +462,28 @@ auto ramcfg::range_protected(std::uint64_t first, std::uint64_t bytes) const -> 
   return false;
 }
 
+auto ramcfg::erase_armed(std::size_t group) const -> bool
+{
+  auto const& g = group_[group];
+  return variant_.cpu_write_during_erase == erase_write::hangs
+     and g.present
+     and g.erase_bytes != 0
+     and g.sramer.of(regs_.peek(g.control.offset)) != 0;
+}
+
+auto ramcfg::armed_at(std::uint64_t first, std::uint64_t bytes) const -> std::size_t
+{
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    auto const start = physical_start_[index];
+    if(erase_armed(index) and first < start + group_[index].erase_bytes and first + bytes > start)
+    {
+      return index;
+    }
+  }
+  return 0;
+}
+
 auto ramcfg::check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict
 {
   return bus_verdict::allow;
@@ -471,12 +502,28 @@ auto ramcfg::filters_memory() const -> bool
 auto ramcfg::memory_page(address page, std::uint32_t size, address, bus_attrs, arch::memory_op)
     -> page_verdict
 {
-  return {.filter_data = protects_any() and range_protected(physical_of(aliases_, page), size)};
+  auto const physical = std::uint64_t{physical_of(aliases_, page)};
+  return {
+      .filter_data =
+          (protects_any() and range_protected(physical, size)) or armed_at(physical, size) != 0};
 }
 
-auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs, arch::memory_op op)
+auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
     -> bus_verdict
 {
+  if(op == arch::memory_op::write and not erasing_ and attrs.by == initiator::cpu)
+  {
+    if(auto const group = armed_at(physical_of(aliases_, at), size); group != 0)
+    {
+      auto const name = std::format("M{}CR", group);
+      warn(
+          name, std::format(
+                    "a CPU write at {:#010x} into an SRAM during its software erase, which hangs "
+                    "the core on silicon",
+                    at));
+      throw model_error(desc_.name, name, group_[group].control.offset);
+    }
+  }
   if(op != arch::memory_op::write or erasing_ or not protects_any())
   {
     return bus_verdict::allow;
@@ -632,8 +679,11 @@ void ramcfg::protect_written(reg_ref which, std::uint32_t old, std::uint32_t now
 
 void ramcfg::on_poked(std::uint32_t offset)
 {
-  if(protected_ != nullptr
-     and (offset == protected_->protect1.offset or offset == protected_->protect2.offset))
+  auto const control = std::ranges::any_of(
+      group_, [offset](group_refs const& g) { return g.present and g.control.offset == offset; });
+  if(control
+     or (protected_ != nullptr
+         and (offset == protected_->protect1.offset or offset == protected_->protect2.offset)))
   {
     ctx_.services.memory_policy_changed();
   }
@@ -809,6 +859,10 @@ void ramcfg::start_erase(std::size_t group, bool software)
   if(software)
   {
     regs_.poke(g.control.offset, g.sramer.with(regs_.peek(g.control.offset), 1));
+    if(erase_armed(group))
+    {
+      ctx_.services.memory_policy_changed();
+    }
   }
   state_.erase_event[group] = ctx_.events.schedule_at(
                                   vtime{ctx_.clock.time().ps + erase_ps(g)},
@@ -832,15 +886,24 @@ void ramcfg::on_event(std::uint32_t kind, std::uint64_t payload)
     return;
   }
   auto const& g            = group_[kind];
+  auto const  armed        = erase_armed(kind);
   state_.erase_event[kind] = 0;
   state_.erase_lock[kind]  = std::to_underlying(lock::locked);
   regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 0));
   regs_.poke(g.control.offset, g.sramer.with(regs_.peek(g.control.offset), 0));
+  if(armed)
+  {
+    ctx_.services.memory_policy_changed();
+  }
 }
 
 void ramcfg::restore_reset_values(reset_kind kind)
 {
-  auto const protecting = protects_any();
+  auto protecting = protects_any();
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    protecting = protecting or erase_armed(index);
+  }
   for(auto const& name : claims())
   {
     regs_.poke(reg(name).offset, describe(name).reset);

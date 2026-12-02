@@ -13,21 +13,22 @@ namespace ramcfg_cases
 auto the_rig() -> rig_spec const&
 {
   static rig_spec const spec{
-      .firmware     = "h573_rcc_ll",
-      .desc         = &desc,
-      .reset_reg    = "AHB1RSTR",
-      .plain        = {1},
-      .ecc          = {2, 3, 5},
-      .ecc_names    = {"SRAM2", "SRAM3", "BKPSRAM"},
-      .wait_states  = false,
-      .address      = 0x2004'0400,
-      .sram1_start  = 0x2000'0000,
-      .sram1_size   = 0x4'0000,
-      .sram2_start  = 0x2004'0000,
-      .sram3_start  = 0x2005'0000,
-      .hclk_hz      = 32'000'000,
-      .option_reg   = "OPTSR2_CUR",
-      .sram13_reset = "SRAM13_RST"
+      .firmware           = "h573_rcc_ll",
+      .desc               = &desc,
+      .reset_reg          = "AHB1RSTR",
+      .plain              = {1},
+      .ecc                = {2, 3, 5},
+      .ecc_names          = {"SRAM2", "SRAM3", "BKPSRAM"},
+      .wait_states        = false,
+      .address            = 0x2004'0400,
+      .sram1_start        = 0x2000'0000,
+      .sram1_size         = 0x4'0000,
+      .sram2_start        = 0x2004'0000,
+      .sram3_start        = 0x2005'0000,
+      .hclk_hz            = 32'000'000,
+      .option_reg         = "OPTSR2_CUR",
+      .sram13_reset       = "SRAM13_RST",
+      .erase_write_raises = false
   };
   return spec;
 }

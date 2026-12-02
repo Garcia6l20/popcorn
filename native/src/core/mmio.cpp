@@ -594,6 +594,16 @@ auto machine::run_state::check_memory(
   {
     return periph::bus_verdict::allow;
   }
+  if(not decided.empty() and op == arch::memory_op::write) [[unlikely]]
+  {
+    auto const found = std::ranges::find_if(decided, [addr, size](decided_store const& store) {
+      return store.at == addr and store.size == size;
+    });
+    if(found != decided.end())
+    {
+      return found->verdict;
+    }
+  }
   handler_scope const scope{in_handler};
   return firewall->check_memory(addr, size, seen(attrs), op);
 }

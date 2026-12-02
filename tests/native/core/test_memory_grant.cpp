@@ -468,7 +468,7 @@ TEST_CASE(
       CHECK(all.bytes == in);
       CHECK(all.checks == 1);
       auto const all_words = run(attrs, write, true, bus_verdict::allow, 1, 0);
-      CHECK(all_words.checks == 8);
+      CHECK(all_words.checks == (cpu and write ? 1 : 8));
       CHECK(all_words.done == all.done);
       CHECK(all_words.bytes == all.bytes);
 
@@ -653,4 +653,38 @@ TEST_CASE(
   auto expected = old;
   std::copy_n(in.begin(), 8, expected.begin());
   CHECK(out == expected);
+}
+
+TEST_CASE(
+    "a CPU-initiator block write the firewall throws on at its third word writes none of it, "
+    "while a DMA one keeps the words before the throw")
+{
+  std::vector<std::byte> const old(16, std::byte{0xee});
+  std::vector<std::byte>       in(16);
+  for(std::size_t i = 0; i < in.size(); ++i)
+  {
+    in[i] = static_cast<std::byte>(i + 1);
+  }
+  for(auto const by : {initiator::cpu, initiator::dma})
+  {
+    CAPTURE(by == initiator::cpu);
+    auto const r   = booted(true);
+    auto&      bus = services(r);
+    REQUIRE(r.f->target->mem().write_block(sram + 0x40, old).has_value());
+    r.firewall->refused_first = sram + 0x48;
+    r.firewall->refused_last  = sram + 0x4b;
+    r.firewall->throws        = true;
+    CHECK_THROWS_AS(
+        std::ignore = bus.write_block(sram + 0x40, in, bus_attrs{.by = by}), popcorn::model_error);
+    r.firewall->throws = false;
+    std::vector<std::byte> out(16);
+    REQUIRE(r.f->target->mem().read_block(sram + 0x40, out).has_value());
+    auto expected = old;
+    if(by == initiator::dma)
+    {
+      std::copy_n(in.begin(), 8, expected.begin());
+    }
+    CHECK(out == expected);
+    CHECK(r.firewall->checks == 2);
+  }
 }

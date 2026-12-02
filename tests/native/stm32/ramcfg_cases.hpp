@@ -14,10 +14,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -61,6 +64,7 @@ struct rig_spec
   std::uint64_t            hclk_hz;
   std::string_view         option_reg;
   std::string_view         sram13_reset;
+  bool                     erase_write_raises;
 };
 
 auto the_rig() -> rig_spec const&;
@@ -488,6 +492,30 @@ struct bench
   static constexpr std::uint32_t gpdma_tcf  = 1u << 8;
   static constexpr std::uint32_t gpdma_dtef = 1u << 10;
 
+  auto second(std::uint16_t insn, std::uint32_t to, std::uint32_t value) const -> popcorn::stop
+  {
+    constexpr std::uint32_t code = 0x2000'0100;
+    for(auto const [index, half] :
+        std::views::enumerate(std::array<std::uint16_t, 4>{0x2301, insn, 0x2405, 0xbe00}))
+    {
+      REQUIRE(f->target->mem()
+                  .write(code + 2 * static_cast<std::uint32_t>(index), 2, half)
+                  .has_value());
+    }
+    f->set("r0", to);
+    f->set("r1", value);
+    f->set("r2", 0x5555'5555);
+    f->set("r3", 0);
+    f->set("r4", 0);
+    f->set("pc", code | 1u);
+    return f->run_to_stop({.max_instructions = icount{5}});
+  }
+
+  [[nodiscard]] auto reg(std::string_view name) const -> std::uint64_t
+  {
+    return f->target->regs().read(*f->target->regs().find(name));
+  }
+
   [[nodiscard]] auto ramcfg_services() const -> core::machine_services&
   {
     return core::machine_internals::services(*f->target);
@@ -719,7 +747,7 @@ TEST_CASE("the erase takes one HCLK cycle per word at every HCLK, a second reque
   CHECK(due.front() - b.now_ps() == 2 * ramcfg_cases::bench::erase_ps(0x10000, b.spec.hclk_hz));
 }
 
-TEST_CASE("a CPU write during the erase lands and survives, the rest of the SRAM reads 0")
+TEST_CASE("a debugger write during the erase lands and survives, the rest of the SRAM reads 0")
 {
   ramcfg_cases::bench const b;
   auto const&               spec = b.spec;
@@ -1484,6 +1512,276 @@ TEST_CASE("a GPDMA copy between two SRAM1 buffers asks the firewalls once per si
   CHECK((status & bench::gpdma_tcf) != 0);
   CHECK(b.counter->between(from, from + 16) == 1);
   CHECK(b.counter->between(to, to + 16) == 1);
+}
+
+TEST_CASE(
+    "measured: during a software erase a CPU store of every size into the SRAM raises model_error "
+    "on the STM32U5 with or without strict_peripherals, lands on the STM32H5, a read gives 0 and a "
+    "store after SRAMBUSY falls lands")
+{
+  using bench = ramcfg_cases::bench;
+  for(bool const strict : {false, true})
+  {
+    for(auto const insn : {bench::str_word, bench::str_half, bench::str_byte})
+    {
+      CAPTURE(strict);
+      CAPTURE(insn);
+      bench const b{strict};
+      auto const  at = b.page(6) + 0x20;
+      b.erase(2);
+      REQUIRE(b.read(2, "ISR") == 0x100);
+      if(b.spec.erase_write_raises)
+      {
+        CHECK_THROWS_AS(std::ignore = b.second(insn, at, 0xdead'beef), popcorn::model_error);
+        CHECK(b.reg("pc") == 0x2000'0104);
+        CHECK(b.reg("r3") == 1);
+        CHECK(b.reg("r4") == 0);
+        CHECK(b.word(at) == 0);
+        CHECK(b.logged.size() == 1);
+      }
+      else
+      {
+        REQUIRE(b.second(insn, at, 0xdead'beef).reason == popcorn::stop_reason::user);
+        CHECK(b.word(at) != 0);
+      }
+      b.f->set("pc", popcorn::testing::sym(b.spec.firmware, "idle"));
+      REQUIRE(b.second(bench::ldr_word, b.page(7), 0).reason == popcorn::stop_reason::user);
+      CHECK(b.reg("r2") == 0);
+      b.f->set("pc", popcorn::testing::sym(b.spec.firmware, "idle"));
+      b.idle_to(b.first_due());
+      REQUIRE(b.read(2, "ISR") == 0);
+      REQUIRE(b.second(bench::str_word, at, 0x1234'5678).reason == popcorn::stop_reason::user);
+      CHECK(b.word(at) == 0x1234'5678);
+    }
+  }
+}
+
+TEST_CASE(
+    "measured: a store into a protected page of an SRAM during its software erase raises "
+    "model_error on the STM32U5, the erase rule before the protection")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  if(not b.spec.erase_write_raises)
+  {
+    return;
+  }
+  b.write(2, "WPR1", 1u << 5);
+  b.erase(2);
+  CHECK_THROWS_AS(std::ignore = b.second(bench::str_word, b.page(5), 1), popcorn::model_error);
+  CHECK(b.word(b.page(5)) == 0);
+}
+
+TEST_CASE(
+    "measured: exception stacking into an SRAM during its software erase stops with model_error "
+    "on the STM32U5 and writes no word of the frame")
+{
+  ramcfg_cases::bench const b;
+  if(not b.spec.erase_write_raises)
+  {
+    return;
+  }
+  b.erase(2);
+  for(std::uint32_t at = b.page(6) - 0x10; at < b.page(6) + 0x10; at += 4)
+  {
+    b.put(at, 0xa5a5'a5a5);
+  }
+  b.f->set("msp", b.page(6) + 0x10);
+  CHECK_THROWS_AS(std::ignore = b.cpu(0xdf00, 0, 0), popcorn::model_error);
+  for(std::uint32_t at = b.page(6) - 0x10; at < b.page(6) + 0x10; at += 4)
+  {
+    CAPTURE(at);
+    CHECK(b.word(at) == 0xa5a5'a5a5);
+  }
+}
+
+TEST_CASE(
+    "a frame stacked from SRAM1 into SRAM2 during its software erase writes no word on the "
+    "STM32U5, nor does a host call whose stack arguments straddle into it")
+{
+  using popcorn::arch::call_arg;
+  using popcorn::arch::value_kind;
+  ramcfg_cases::bench const b;
+  if(not b.spec.erase_write_raises)
+  {
+    return;
+  }
+  auto const start = b.spec.sram2_start;
+  b.erase(2);
+  for(std::uint32_t at = start - 0x10; at < start + 0x10; at += 4)
+  {
+    b.put(at, 0xa5a5'a5a5);
+  }
+  auto const unchanged = [&] {
+    for(std::uint32_t at = start - 0x10; at < start + 0x10; at += 4)
+    {
+      CAPTURE(at);
+      CHECK(b.word(at) == 0xa5a5'a5a5);
+    }
+  };
+  b.f->set("msp", start + 0x10);
+  CHECK_THROWS_AS(std::ignore = b.cpu(0xdf00, 0, 0), popcorn::model_error);
+  unchanged();
+  std::vector<call_arg> args;
+  for(std::uint32_t index = 0; index < 8; ++index)
+  {
+    args.push_back({.kind = value_kind::i32, .bits = 0x1000 + index});
+  }
+  popcorn::arch::call_frame frame{
+      .entry           = popcorn::testing::sym(b.spec.firmware, "idle"),
+      .args            = std::move(args),
+      .returns         = value_kind::i32,
+      .return_sentinel = 0x2000'0000,
+      .stack           = start + 8};
+  CHECK_THROWS_AS(b.f->target->begin_call(frame), popcorn::model_error);
+  CHECK_FALSE(b.f->target->in_call());
+  unchanged();
+}
+
+TEST_CASE(
+    "a CPU block that straddles from SRAM1 into SRAM2 during its software erase writes no word on "
+    "the STM32U5, also after a CPU block below it left a write grant over SRAM1")
+{
+  ramcfg_cases::bench const b;
+  if(not b.spec.erase_write_raises)
+  {
+    return;
+  }
+  auto const                   start = b.spec.sram2_start;
+  constexpr auto               cpu   = popcorn::bus_attrs{.by = popcorn::initiator::cpu};
+  std::vector<std::byte> const block(32, std::byte{0x5a});
+  b.erase(2);
+  auto& bus = b.ramcfg_services();
+  REQUIRE(bus.write_block(start - 0x40, block, cpu).has_value());
+  CHECK(b.word(start - 0x40) == 0x5a5a'5a5a);
+  for(std::uint32_t at = start - 0x10; at < start + 0x10; at += 4)
+  {
+    b.put(at, 0xa5a5'a5a5);
+  }
+  CHECK_THROWS_AS(std::ignore = bus.write_block(start - 0x10, block, cpu), popcorn::model_error);
+  for(std::uint32_t at = start - 0x10; at < start + 0x10; at += 4)
+  {
+    CAPTURE(at);
+    CHECK(b.word(at) == 0xa5a5'a5a5);
+  }
+}
+
+TEST_CASE(
+    "inferred: a CPU store into SRAM2 during the erase a system reset starts by its option bit "
+    "lands, only the software erase raises")
+{
+  using bench      = ramcfg_cases::bench;
+  auto const& spec = ramcfg_cases::the_rig();
+  bench const b{ramcfg_cases::with_option(spec.desc(), spec.option_reg, "SRAM2_RST", false)};
+  b.f->target->reset(popcorn::reset_kind::software);
+  b.f->set("pc", popcorn::testing::sym(spec.firmware, "idle"));
+  REQUIRE(b.second(bench::str_word, b.page(6), 0x77).reason == popcorn::stop_reason::user);
+  REQUIRE(b.read(2, "ISR") == 0x100);
+  CHECK(b.word(b.page(6)) == 0x77);
+  CHECK(b.logged.empty());
+}
+
+TEST_CASE(
+    "a poke of M2CR that sets or clears SRAMER arms or disarms the erase write rule as a "
+    "bus write does")
+{
+  using bench     = ramcfg_cases::bench;
+  auto const poke = [](bench const& b, std::uint32_t value) {
+    auto const offset = b.at(2, "CR") - b.base();
+    b.f->target->peripheral("RAMCFG").poke(offset, value);
+    b.f->target->model("RAMCFG")->on_poked(offset);
+  };
+  {
+    bench const b;
+    REQUIRE(b.second(bench::str_word, b.page(6), 1).reason == popcorn::stop_reason::user);
+    poke(b, ramcfg_cases::sramer);
+    if(b.spec.erase_write_raises)
+    {
+      CHECK_THROWS_AS(std::ignore = b.second(bench::str_word, b.page(6), 2), popcorn::model_error);
+      CHECK(b.word(b.page(6)) == 1);
+    }
+    else
+    {
+      REQUIRE(b.second(bench::str_word, b.page(6), 2).reason == popcorn::stop_reason::user);
+    }
+  }
+  {
+    bench const b;
+    REQUIRE(b.second(bench::str_word, b.page(6), 1).reason == popcorn::stop_reason::user);
+    b.erase(2);
+    if(b.spec.erase_write_raises)
+    {
+      CHECK_THROWS_AS(std::ignore = b.second(bench::str_word, b.page(6), 2), popcorn::model_error);
+    }
+  }
+  {
+    bench const b;
+    b.erase(2);
+    poke(b, 0);
+    REQUIRE(b.second(bench::str_word, b.page(6), 3).reason == popcorn::stop_reason::user);
+    CHECK(b.word(b.page(6)) == 3);
+  }
+}
+
+TEST_CASE(
+    "during a software erase a CPU host block write raises on the STM32U5, and a DMA or filtered "
+    "debugger write before a CPU store, or a DMA write during the erase before a store after it, "
+    "lets no grant through")
+{
+  using bench                      = ramcfg_cases::bench;
+  constexpr auto               dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  constexpr auto               cpu = popcorn::bus_attrs{.by = popcorn::initiator::cpu};
+  std::vector<std::byte> const block(16, std::byte{0x5a});
+  {
+    bench const b;
+    b.erase(2);
+    auto& bus = b.ramcfg_services();
+    if(b.spec.erase_write_raises)
+    {
+      CHECK_THROWS_AS(std::ignore = bus.write_block(b.page(6), block, cpu), popcorn::model_error);
+      CHECK(b.word(b.page(6)) == 0);
+      REQUIRE(bus.write_block(b.page(6) + 0x40, block, dma).has_value());
+      CHECK_THROWS_AS(
+          std::ignore = b.second(bench::str_word, b.page(6) + 0x44, 1), popcorn::model_error);
+      REQUIRE(b.f->target->mem(true).write(b.page(6) + 0x80, 4, 7).has_value());
+      CHECK_THROWS_AS(
+          std::ignore = b.second(bench::str_word, b.page(6) + 0x80, 1), popcorn::model_error);
+    }
+    else
+    {
+      CHECK(bus.write_block(b.page(6), block, cpu).has_value());
+    }
+  }
+  {
+    bench const b;
+    b.erase(2);
+    REQUIRE(b.ramcfg_services().write_block(b.page(6), block, dma).has_value());
+    b.idle_to(b.first_due());
+    REQUIRE(b.second(bench::str_word, b.page(6) + 4, 0x99).reason == popcorn::stop_reason::user);
+    CHECK(b.word(b.page(6) + 4) == 0x99);
+  }
+}
+
+TEST_CASE("a snapshot taken during a software erase restored into a fresh machine keeps the rule")
+{
+  using bench = ramcfg_cases::bench;
+  std::vector<std::byte> saved;
+  {
+    bench const b;
+    b.erase(2);
+    saved = b.encoded();
+  }
+  bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  if(fresh.spec.erase_write_raises)
+  {
+    CHECK_THROWS_AS(
+        std::ignore = fresh.second(bench::str_word, fresh.page(6), 1), popcorn::model_error);
+  }
+  else
+  {
+    REQUIRE(fresh.second(bench::str_word, fresh.page(6), 1).reason == popcorn::stop_reason::user);
+  }
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")
