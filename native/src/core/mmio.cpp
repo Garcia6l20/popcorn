@@ -519,12 +519,24 @@ void machine::run_state::install_firewall(periph::bus_firewall& installed)
   {
     throw model_error({}, "firewall", 0);
   }
-  if(firewall != nullptr)
+  if(firewall == nullptr)
+  {
+    firewall            = &installed;
+    peripheral_firewall = installed.filters_peripherals() ? &installed : nullptr;
+    ++firewalls_installed;
+    return;
+  }
+  if(not chain)
+  {
+    chain.emplace(*firewall, peripheral_firewall != nullptr);
+  }
+  if(not chain->add(installed))
   {
     throw model_error(building->name, "firewall", 0);
   }
-  firewall            = &installed;
-  peripheral_firewall = installed.filters_peripherals() ? &installed : nullptr;
+  firewall            = &*chain;
+  peripheral_firewall = chain->peripheral_firewall();
+  ++firewalls_installed;
 }
 
 void machine::do_install_firewall(periph::bus_firewall& firewall)
@@ -602,7 +614,7 @@ auto machine::run_state::grant(
     auto const          access_last = static_cast<address>(addr + (size - 1u));
     if(allowed.first > addr or allowed.last < access_last)
     {
-      return {.generation = memory_generation, .first = addr, .last = access_last};
+      return {.generation = 0, .first = addr, .last = access_last};
     }
     first = std::max(first, allowed.first);
     last  = std::min(last, allowed.last);
@@ -627,8 +639,8 @@ template <machine::run_state::bus_filter_kind kind, bool trustzone>
       return 0u;
     }
   }
-  unsigned bits = 0;
-  run.guarded([&] {
+  unsigned   bits  = 0;
+  auto const threw = run.guarded([&] {
     auto const           op = type == UC_MEM_FETCH ? arch::memory_op::fetch
                             : type == UC_MEM_WRITE ? arch::memory_op::write
                                                    : arch::memory_op::read;
@@ -645,6 +657,10 @@ template <machine::run_state::bus_filter_kind kind, bool trustzone>
          | (verdict.fetch_each ? unsigned{UC_BUS_FETCH_EACH} | UC_BUS_FETCH_WINDOW(window) : 0u);
     return false;
   });
+  if(threw) [[unlikely]]
+  {
+    bits = unsigned{UC_BUS_FILTER_DATA} | UC_BUS_FETCH_EACH | UC_BUS_FETCH_WINDOW(0);
+  }
   if constexpr(kind == bus_filter_kind::viewed)
   {
     if(not run.load_views.empty())
@@ -819,8 +835,8 @@ auto machine::run_state::window_store_verdict(
   {
     return periph::bus_verdict::allow;
   }
-  auto verdict = periph::bus_verdict::allow;
-  guarded([&] {
+  auto       verdict = periph::bus_verdict::allow;
+  auto const threw   = guarded([&] {
     verdict = raising_access([&] {
       handler_scope const scope{in_handler};
       return firewall->check_memory(addr, size, store_attrs(addr), arch::memory_op::write);
@@ -832,7 +848,23 @@ auto machine::run_state::window_store_verdict(
     }
     return false;
   });
+  if(threw)
+  {
+    exit_after_failed_access();
+    return periph::bus_verdict::read_zero_write_ignore;
+  }
   return verdict;
+}
+
+void machine::run_state::exit_after_failed_access() noexcept
+{
+  guarded([&] {
+    if(not precise_exit)
+    {
+      request_precise_exit();
+    }
+    return false;
+  });
 }
 
 void machine::run_state::report_read_zero(
@@ -880,8 +912,8 @@ auto machine::run_state::on_bus_access(
       return UC_BUS_ALLOW;
     }
   }
-  auto verdict = periph::bus_verdict::allow;
-  run.guarded([&] {
+  auto       verdict = periph::bus_verdict::allow;
+  auto const threw   = run.guarded([&] {
     auto const op = type == UC_MEM_WRITE ? arch::memory_op::write : arch::memory_op::read;
     verdict       = run.raising_access([&] {
       handler_scope const scope{run.in_handler};
@@ -891,6 +923,15 @@ auto machine::run_state::on_bus_access(
     });
     return false;
   });
+  if(threw) [[unlikely]]
+  {
+    if(type != UC_MEM_WRITE)
+    {
+      *value = 0;
+    }
+    run.exit_after_failed_access();
+    return UC_BUS_RAZ_WI;
+  }
   if constexpr(kind == bus_filter_kind::viewed)
   {
     if(verdict == periph::bus_verdict::allow

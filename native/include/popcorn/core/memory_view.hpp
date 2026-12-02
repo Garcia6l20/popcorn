@@ -40,13 +40,13 @@ concept guest_scalar =
  * security state, DDI0553B.z B13.3.4 RWMRR. On a machine with TrustZone enabled the core's SAU
  * and IDAU attribute it first, `arch::debug_attrs`: a Non-secure access to a Secure or
  * Non-secure callable address fails with bus_error::denied, a Secure access to a Non-secure
- * address goes out Non-secure, and an exempt address keeps the requested state. The bus firewall
- * then decides it as a CPU access with those attributes: a read it refuses reads 0, a write it
- * refuses is dropped, a bus_error verdict fails. A write to flash follows the rule of a read
- * there. No illegal access event is raised. Block accesses are split into the accesses of
+ * address goes out Non-secure, and an exempt address keeps the requested state. The bus
+ * firewalls then decide it as a CPU access with those attributes: a read they refuse reads 0, a
+ * write they refuse is dropped, a bus_error verdict fails. A write to flash follows the rule of a
+ * read there. No illegal access event is raised. Block accesses are split into the accesses of
  * `machine_services::read_block`, each attributed on its own. On a machine without TrustZone
- * the access keeps the requested security state and the bus firewall a model installs decides
- * it as above. A filtered view sees a window as the CPU does: a closed window, or an address
+ * the access keeps the requested security state and the bus firewalls models install decide it
+ * as above. A filtered view sees a window as the CPU does: a closed window, or an address
  * outside its open extent, fails as unmapped, a floating window reads zero and drops stores, and
  * a window with loads or stores off refuses them. The unfiltered view reads and writes the
  * stored bytes of a window in every state. With no firewall installed and no window a filtered

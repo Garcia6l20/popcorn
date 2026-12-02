@@ -3,6 +3,7 @@
 #include "../periph/line_bus.hpp"
 #include "../periph/register_layer.hpp"
 #include "engine.hpp"
+#include "firewall_chain.hpp"
 #include "handler_scope.hpp"
 #include "memory_map.hpp"
 #include "page_hooks.hpp"
@@ -1481,13 +1482,17 @@ struct machine::run_state
   std::deque<peripheral_desc> hidden_descs{};
   /** @brief Models of the machine for model contexts, empty until attach_peripherals ends. */
   machine_peers peers{};
-  /** @brief Bus firewall a model installed, null when none. Set only while attach_peripherals
-   * runs. */
+  /** @brief Bus firewall the models installed, null when none: the one firewall, or chain when
+   * they installed two or more. Set only while attach_peripherals runs. */
   periph::bus_firewall* firewall{};
-  /** @brief The firewall a model installed when its filters_peripherals() is true, null
-   * otherwise. The peripheral window paths ask it. firewall also holds the pass-through of a
-   * data-view window, which they skip. */
+  /** @brief The installed firewall whose filters_peripherals() is true when exactly one is,
+   * chain when two or more are, null otherwise. The peripheral window paths ask it. firewall
+   * also holds the pass-through of a data-view window, which they skip. */
   periph::bus_firewall* peripheral_firewall{};
+  /** @brief Composition of the firewalls, built at the second install. */
+  std::optional<firewall_chain> chain{};
+  /** @brief Firewalls the models installed. */
+  std::size_t firewalls_installed{};
   /** @brief Peripheral whose model attach_peripherals is building, the only time a firewall may
    * be installed, null otherwise. */
   peripheral_desc const* building{};
@@ -1543,8 +1548,9 @@ struct machine::run_state
 
   /**
    * @brief A grant for an access check_memory() just allowed: the region, or the part of it the
-   *        firewall's bus_firewall::allowed_extent gives when it filters the access, or the
-   *        access alone when that extent does not hold the access.
+   *        firewall's bus_firewall::allowed_extent gives when it filters the access. An extent
+   *        that does not hold the access grants nothing, generation 0, so the next access asks
+   *        check_memory() again.
    * @param region Region of the access.
    */
   [[nodiscard]] auto grant(
@@ -1629,10 +1635,12 @@ struct machine::run_state
   }
 
   /**
-   * @brief Installs the machine's bus firewall.
+   * @brief Installs a bus firewall of the machine, after the ones installed already: the first
+   *        becomes firewall, the second builds chain with both.
    * @param installed Firewall.
-   * @throws model_error naming the peripheral being built when a firewall is installed already,
-   *         and naming no peripheral outside attach_peripherals.
+   * @throws model_error naming the peripheral being built when firewall_chain::capacity
+   *         firewalls are installed already, and naming no peripheral outside
+   *         attach_peripherals.
    */
   void install_firewall(periph::bus_firewall& installed);
 
@@ -1731,6 +1739,10 @@ struct machine::run_state
   /** @brief Asks the engine to stop right after the instruction being executed, so a pending
    * interrupt an access of that instruction made deliverable is taken before the next one. */
   void request_precise_exit();
+
+  /** @brief Asks for a precise exit after a CPU access whose firewall call threw, from an engine
+   * callback, so the run stops with the error before the next instruction. */
+  [[gnu::cold, gnu::noinline]] void exit_after_failed_access() noexcept;
 
   /** @brief Serves a CPU access from an engine callback through @p access, then asks for a
    * precise exit when the access made a pending interrupt deliverable. */
@@ -2033,7 +2045,8 @@ struct machine::run_state
    *        one only byte by byte after it, so on_bad_access asks here once for the whole store, as
    *        the host store paths do: only when the window is open at the state the engine serves
    *        and reaches the store. A read-zero verdict reports the store to the watches and the
-   *        trace sinks.
+   *        trace sinks. A firewall that throws drops the store with no report, keeps the error
+   *        and stops the run after the instruction.
    * @return The verdict, `allow` for a closed or out-of-extent window, which stays unmapped.
    */
   [[nodiscard, gnu::cold, gnu::noinline]] auto window_store_verdict(
@@ -3008,7 +3021,8 @@ struct machine::run_state
       std::uint64_t* value) noexcept;
   /** @brief Bus filter access callback, inlined into its entry thunk, which the engine calls for
    * every data access of a filtered page: out of line it costs 28 host instructions more per
-   * filtered store. */
+   * filtered store. An access whose firewall call throws reads 0 or drops its store with no
+   * report, and the run stops with the error after the instruction. */
   template <bus_filter_kind kind, bool trustzone>
   [[gnu::always_inline]] static inline auto on_bus_access(
       uc_struct*     engine,
@@ -3229,10 +3243,30 @@ struct machine_internals
     return target.run_->exact_pc.installed();
   }
 
-  /** @brief The bus firewall a model of @p target installed, or null. */
+  /** @brief The bus firewall a model of @p target installed, the chain of two or more, or
+   * null. */
   [[nodiscard]] static auto firewall(machine const& target) noexcept -> periph::bus_firewall*
   {
     return target.run_->firewall;
+  }
+
+  /** @brief The bus firewall the peripheral window paths of @p target ask, or null. */
+  [[nodiscard]] static auto peripheral_firewall(machine const& target) noexcept
+      -> periph::bus_firewall*
+  {
+    return target.run_->peripheral_firewall;
+  }
+
+  /** @brief Whether @p target composes its firewalls through a chain. */
+  [[nodiscard]] static auto chained(machine const& target) noexcept -> bool
+  {
+    return target.run_->chain.has_value();
+  }
+
+  /** @brief Engine page size in bytes, 0 until the memory filter is installed. */
+  [[nodiscard]] static auto filter_page_bytes(machine const& target) noexcept -> std::uint32_t
+  {
+    return target.run_->filter_page_bytes;
   }
 };
 

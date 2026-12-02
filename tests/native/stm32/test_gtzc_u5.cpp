@@ -3450,3 +3450,71 @@ TEST_CASE(
   CHECK(bus.read(viewed_base + 0x40, 4, {.by = initiator::dma, .secure = true}) == 0x77u);
   CHECK(f.made->calls.size() == 2);
 }
+
+namespace
+{
+class ramcfg_member final : public periph::bus_firewall
+{
+public:
+  auto check_peripheral(std::size_t, bus_attrs, popcorn::arch::memory_op)
+      -> periph::bus_verdict override
+  {
+    return periph::bus_verdict::allow;
+  }
+  [[nodiscard]] auto filters_peripherals() const -> bool override
+  {
+    return false;
+  }
+  [[nodiscard]] auto filters_memory() const -> bool override
+  {
+    return true;
+  }
+};
+}
+
+TEST_CASE(
+    "a firewall RAMCFG installs joins after the FLASH or GTZC one in description order, and the "
+    "peripheral path asks GTZC directly, on U575, U585 and H573 with and without TrustZone")
+{
+  struct leg
+  {
+    popcorn::part_description const* part;
+    bool                             trustzone;
+  };
+  for(auto const one : {
+          leg{&u575(),                   false},
+          leg{&popcorn::testing::u585(), true },
+          leg{&h573(),                   true },
+          leg{&h573(),                   false},
+  })
+  {
+    CAPTURE(one.part->part);
+    CAPTURE(one.trustzone);
+    stm32::register_builtin_models();
+    auto options = popcorn::testing::stm32_options();
+    if(one.trustzone)
+    {
+      REQUIRE(stm32::configure_option_bytes(*one.part, {.tzen = true}, options).has_value());
+    }
+    auto member = std::make_shared<ramcfg_member>();
+    options.models.insert_or_assign(
+        "RAMCFG",
+        [member](periph::model_context& ctx, popcorn::peripheral_desc const& desc)
+            -> std::shared_ptr<periph::model> {
+          auto made = periph::find_model(desc)(ctx, desc);
+          ctx.install_firewall(*member);
+          return made;
+        });
+    auto const target =
+        std::make_unique<core::machine>(*one.part, popcorn::arch::armv8m::factory(), options);
+    REQUIRE(core::machine_internals::chained(*target));
+    auto& chain = dynamic_cast<core::firewall_chain&>(*core::machine_internals::firewall(*target));
+    REQUIRE(chain.members().size() == 2);
+    CHECK(chain.members()[1] == member.get());
+    CHECK(chain.members()[0]->filters_memory());
+    CHECK(chain.members()[0]->filters_peripherals() == one.trustzone);
+    CHECK(
+        core::machine_internals::peripheral_firewall(*target)
+        == (one.trustzone ? chain.members()[0] : nullptr));
+  }
+}

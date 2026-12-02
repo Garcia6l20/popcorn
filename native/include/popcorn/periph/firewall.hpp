@@ -71,8 +71,8 @@ struct memory_extent
 
 /**
  * @brief Security and privilege filter in front of every peripheral window of a machine, as an
- *        SoC bus firewall such as the STM32 GTZC TZSC. At most one per machine, installed by a
- *        model through model_context::install_firewall while the machine builds its models.
+ *        SoC bus firewall such as the STM32 GTZC TZSC. At most four per machine, installed by
+ *        models through model_context::install_firewall while the machine builds its models.
  *        Every call runs on the machine thread, so the firewall must not take the GIL, and must
  *        not schedule events: the call skips the deadline update a model call makes. A firewall
  *        whose filters_peripherals() is true, the default, is called for every CPU, DMA and
@@ -84,6 +84,16 @@ struct memory_extent
  *        accesses made by the CPU or DMA initiator, such as exception stacking and DMA
  *        transfers, ask check_memory() for every access. A debugger access asks it only with
  *        bus_attrs::filtered set, an access of a filtered core::memory_view.
+ *
+ *        Several firewalls compose in install order, description order with hidden models after,
+ *        which a model configured through core::machine_options::models or a plugin can change.
+ *        check_peripheral() asks the firewalls whose filters_peripherals() is true and
+ *        check_memory() asks every firewall, and the first verdict that is not
+ *        bus_verdict::allow wins without asking the later ones. memory_page() asks every
+ *        firewall and filters what any of them filters, with the smallest fetch window among
+ *        those that set page_verdict::fetch_each. allowed_extent() is the intersection of their
+ *        extents, so a firewall that keeps the default allowed_extent() limits every grant to the
+ *        access.
  */
 struct POPCORN_API bus_firewall
 {
@@ -115,7 +125,7 @@ struct POPCORN_API bus_firewall
 
   /**
    * @brief Whether the machine asks check_peripheral() for peripheral window accesses, asked
-   *        once when the model installs the firewall. True by default. A firewall that answers
+   *        when the model installs the firewall. True by default. A firewall that answers
    *        bus_verdict::allow for every peripheral access returns false, and peripheral accesses
    *        then reach the model with no firewall call.
    */
@@ -150,6 +160,10 @@ struct POPCORN_API bus_firewall
    *        of a denied fetch is raised after this call returns, so the event's interrupt is
    *        already pending when the core ranks the two.
    * @return The verdict for the page and @p attrs, whatever @p op is.
+   * @throws Any exception, which the run reports. Until the page is filled again, at the latest
+   *         at the next core::machine_services::memory_policy_changed, every data access of the
+   *         page asks check_memory() and every fetch asks memory_page(). The run stops at the end
+   *         of the translated block.
    */
   [[nodiscard]] virtual auto memory_page(
       [[maybe_unused]] address         page,
@@ -175,6 +189,10 @@ struct POPCORN_API bus_firewall
    * @param op arch::memory_op::read or arch::memory_op::write.
    * @return The verdict, as for a peripheral window: `read_zero_write_ignore` reads 0 and drops
    *         the write, `bus_error` fails the access.
+   * @throws Any exception, which the run reports. A CPU access it throws on reads 0 or drops its
+   *         write, and the run stops after that instruction. A host access it throws on is left
+   *         undone. A block access, such as exception stacking or a DMA2D line, stops at that
+   *         access, with the accesses before it done.
    */
   [[nodiscard]] virtual auto check_memory(
       [[maybe_unused]] address         at,
@@ -199,9 +217,11 @@ struct POPCORN_API bus_firewall
    * @param attrs Its attributes. `secure` is false for every access on a machine without
    *        TrustZone.
    * @param op Its operation.
-   * @return The extent, which holds every byte of the access, as the default does by returning
-   *         the access itself. The machine treats an extent that does not hold the access as the
-   *         access alone.
+   * @return The extent. One that holds every byte of the access, as the default does, is
+   *         granted. One that does not grants nothing, so the next access asks check_memory()
+   *         again: a firewall whose verdict depends on state inside a page returns such an extent
+   *         to keep every access there checked, and clips its extent so that no grant reaches
+   *         that state.
    */
   [[nodiscard]] virtual auto allowed_extent(
       address                          at,

@@ -22,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -606,4 +607,50 @@ TEST_CASE(
       CHECK(blocked.bytes == expected);
     }
   }
+}
+
+TEST_CASE(
+    "an extent that leaves out the access it allowed grants nothing, so the same access through "
+    "the grant and the same DMA block access each ask the firewall again")
+{
+  auto const r             = booted(true);
+  auto&      bus           = services(r);
+  r.firewall->broken_shift = 0x100;
+  core::memory_grant grant;
+  read_through(r, sram + 0x10, grant);
+  CHECK(grant.generation == 0);
+  read_through(r, sram + 0x10, grant);
+  CHECK(r.firewall->checks == 2);
+  std::array<std::byte, 4> word{};
+  REQUIRE(bus.read_block(sram + 0x10, word, dma).has_value());
+  REQUIRE(bus.read_block(sram + 0x10, word, dma).has_value());
+  CHECK(r.firewall->checks == 4);
+  REQUIRE(bus.write_block(sram + 0x10, word, dma).has_value());
+  REQUIRE(bus.write_block(sram + 0x10, word, dma).has_value());
+  CHECK(r.firewall->checks == 6);
+}
+
+TEST_CASE(
+    "a DMA block write the firewall throws on at its third word keeps the two words before it and "
+    "leaves the rest unwritten")
+{
+  auto const                   r   = booted(true);
+  auto&                        bus = services(r);
+  std::vector<std::byte> const old(16, std::byte{0xee});
+  std::vector<std::byte>       in(16);
+  for(std::size_t i = 0; i < in.size(); ++i)
+  {
+    in[i] = static_cast<std::byte>(i + 1);
+  }
+  REQUIRE(r.f->target->mem().write_block(sram + 0x40, old).has_value());
+  r.firewall->refused_first = sram + 0x48;
+  r.firewall->refused_last  = sram + 0x4b;
+  r.firewall->throws        = true;
+  CHECK_THROWS_AS(std::ignore = bus.write_block(sram + 0x40, in, dma), popcorn::model_error);
+  r.firewall->throws = false;
+  std::vector<std::byte> out(16);
+  REQUIRE(r.f->target->mem().read_block(sram + 0x40, out).has_value());
+  auto expected = old;
+  std::copy_n(in.begin(), 8, expected.begin());
+  CHECK(out == expected);
 }

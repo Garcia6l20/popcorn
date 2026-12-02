@@ -86,7 +86,9 @@ The STM32 TZSC firewall (`gtzc.cpp`) reads `windows()` when it resolves its memo
 whose name starts with the region prefix of a watermark controller the model serves gets that
 controller's verdicts, its sub-region offsets counted from the window's start, as a description
 region of that prefix does. The TZSC serves MPCWM4, prefix `BKPSRAM`. A window under another name
-gets no memory verdict. The window adds no firewall: a TrustZone machine keeps one bus firewall.
+gets no memory verdict. The window adds no firewall. The firewalls models install, up to four,
+compose in install order: the first verdict that is not `allow` wins, a page is filtered when any
+firewall filters it, and a grant covers the intersection of their allowed extents.
 
 ## Snapshot, reset and power cycle
 
