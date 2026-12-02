@@ -2933,7 +2933,13 @@ TEST_CASE("popcorn composes a data view with the tzsc verdict on a TrustZone U57
   };
   REQUIRE(made != nullptr);
   auto& run = core::machine_internals::run(*r.target);
-  CHECK(run.firewall == dynamic_cast<periph::bus_firewall*>(r.target->model("GTZC1_TZSC")));
+  REQUIRE(run.chain.has_value());
+  CHECK(
+      run.chain->members().front()
+      == dynamic_cast<periph::bus_firewall*>(r.target->model("GTZC1_TZSC")));
+  CHECK(
+      run.peripheral_firewall
+      == dynamic_cast<periph::bus_firewall*>(r.target->model("GTZC1_TZSC")));
   CHECK(run.memory_filter);
   popcorn::testing::enable_clocks(*r.target, {on_u575::gtzc1_mpcbb1});
   REQUIRE(r.target->mem().write(view_base + 0x40, 4, 0xaaaa'aaaa));
@@ -3451,29 +3457,8 @@ TEST_CASE(
   CHECK(f.made->calls.size() == 2);
 }
 
-namespace
-{
-class ramcfg_member final : public periph::bus_firewall
-{
-public:
-  auto check_peripheral(std::size_t, bus_attrs, popcorn::arch::memory_op)
-      -> periph::bus_verdict override
-  {
-    return periph::bus_verdict::allow;
-  }
-  [[nodiscard]] auto filters_peripherals() const -> bool override
-  {
-    return false;
-  }
-  [[nodiscard]] auto filters_memory() const -> bool override
-  {
-    return true;
-  }
-};
-}
-
 TEST_CASE(
-    "a firewall RAMCFG installs joins after the FLASH or GTZC one in description order, and the "
+    "the RAMCFG firewall joins after the FLASH or GTZC one in description order, and the "
     "peripheral path asks GTZC directly, on U575, U585 and H573 with and without TrustZone")
 {
   struct leg
@@ -3496,21 +3481,14 @@ TEST_CASE(
     {
       REQUIRE(stm32::configure_option_bytes(*one.part, {.tzen = true}, options).has_value());
     }
-    auto member = std::make_shared<ramcfg_member>();
-    options.models.insert_or_assign(
-        "RAMCFG",
-        [member](periph::model_context& ctx, popcorn::peripheral_desc const& desc)
-            -> std::shared_ptr<periph::model> {
-          auto made = periph::find_model(desc)(ctx, desc);
-          ctx.install_firewall(*member);
-          return made;
-        });
     auto const target =
         std::make_unique<core::machine>(*one.part, popcorn::arch::armv8m::factory(), options);
     REQUIRE(core::machine_internals::chained(*target));
     auto& chain = dynamic_cast<core::firewall_chain&>(*core::machine_internals::firewall(*target));
     REQUIRE(chain.members().size() == 2);
-    CHECK(chain.members()[1] == member.get());
+    CHECK(chain.members()[1] == dynamic_cast<periph::bus_firewall*>(target->model("RAMCFG")));
+    CHECK_FALSE(chain.members()[1]->filters_peripherals());
+    CHECK(chain.members()[1]->filters_memory());
     CHECK(chain.members()[0]->filters_memory());
     CHECK(chain.members()[0]->filters_peripherals() == one.trustzone);
     CHECK(

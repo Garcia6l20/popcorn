@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../../native/src/core/machine_impl.hpp"
 #include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
 
@@ -354,6 +355,49 @@ struct bench
     popcorn::testing::rcc_reset_pulse(*f, spec.reset_reg, "RAMCFGRST");
     settle();
   }
+
+  [[nodiscard]] auto page(unsigned index) const -> std::uint32_t
+  {
+    return spec.sram2_start + index * 0x400u;
+  }
+
+  auto cpu(std::uint16_t insn, std::uint32_t to, std::uint32_t value, bool unprivileged = false)
+      const -> popcorn::stop
+  {
+    constexpr std::uint32_t code = 0x2000'0100;
+    REQUIRE(f->target->mem().write(code, 2, insn).has_value());
+    REQUIRE(f->target->mem().write(code + 2, 2, 0xbe00).has_value());
+    REQUIRE(f->target->mem().write(cfsr, 4, ~std::uint32_t{}).has_value());
+    f->set("r0", to);
+    f->set("r1", value);
+    f->set("r2", 0x5555'5555);
+    f->set("control", unprivileged ? 1 : 0);
+    f->set("pc", code | 1u);
+    auto const stopped = f->run_to_stop({.max_instructions = icount{3}});
+    f->set("control", 0);
+    f->set("pc", sym(spec.firmware, "idle"));
+    return stopped;
+  }
+
+  [[nodiscard]] auto ramcfg_services() const -> core::machine_services&
+  {
+    return core::machine_internals::services(*f->target);
+  }
+
+  [[nodiscard]] auto ramcfg_firewall() const -> popcorn::periph::bus_firewall&
+  {
+    auto* const found = f->model_of<popcorn::periph::bus_firewall>("RAMCFG");
+    REQUIRE(found != nullptr);
+    return *found;
+  }
+
+  static constexpr std::uint32_t cfsr     = 0xE000'ED28;
+  static constexpr std::uint32_t bfar     = 0xE000'ED38;
+  static constexpr std::uint16_t str_word = 0x6001;
+  static constexpr std::uint16_t str_half = 0x8001;
+  static constexpr std::uint16_t str_byte = 0x7001;
+  static constexpr std::uint16_t ldr_word = 0x6802;
+  static constexpr std::uint32_t precise  = 0x8200;
 };
 }
 
@@ -1005,24 +1049,230 @@ TEST_CASE("measured, board-checks 23 row W5: WPR bits only set, no key, reset cl
   CHECK(b.peek(2, "WPR2") == 0);
 }
 
-TEST_CASE("a WPR write logs one warning per register, the protection is not enforced")
+TEST_CASE(
+    "measured: a CPU write of every size to a write-protected SRAM2 page, privileged or not and of "
+    "the value already there, is a precise BusFault at its address, a read and the pages around "
+    "it are served")
 {
   ramcfg_cases::bench const b;
-  REQUIRE(b.store(2, "WPR1", 1).reason == popcorn::stop_reason::user);
-  REQUIRE(b.store(2, "WPR1", 2).reason == popcorn::stop_reason::user);
-  CHECK(b.logged.size() == 1);
-  REQUIRE(b.store(2, "WPR2", 1).reason == popcorn::stop_reason::user);
-  CHECK(b.logged.size() == 2);
-  auto const sram2 = b.spec.address & ~0xFFFu;
-  REQUIRE(b.f->target->mem().write(sram2, 4, 0x1234'5678).has_value());
-  CHECK(b.f->target->mem().read(sram2, 4).value() == 0x1234'5678);
+  using bench = ramcfg_cases::bench;
+  for(auto const index : {0u, 5u, 63u})
+  {
+    b.put(b.page(index), 0x1122'3344);
+  }
+  b.put(b.page(4), 0x4444'4444);
+  b.put(b.page(6), 0x6666'6666);
+  REQUIRE(b.cpu(bench::str_word, b.page(5) + 8, 0xdead'beef).reason == popcorn::stop_reason::user);
+  CHECK(b.word(b.page(5) + 8) == 0xdead'beef);
+  b.write(2, "WPR1", (1u << 5) | 1u);
+  b.write(2, "WPR2", 1u << 31);
+  struct leg
+  {
+    std::uint16_t insn;
+    std::uint32_t at;
+    std::uint32_t value;
+    bool          unprivileged;
+  };
+  for(auto const one : {
+          leg{bench::str_word, b.page(5),          0xdead'beef, false},
+          leg{bench::str_half, b.page(5) + 0x3fe,  0xbeef,      false},
+          leg{bench::str_byte, b.page(5) + 0x201,  0xef,        false},
+          leg{bench::str_word, b.page(5),          0xdead'beef, true },
+          leg{bench::str_word, b.page(5),          0x1122'3344, false},
+          leg{bench::str_word, b.page(0),          0,           false},
+          leg{bench::str_word, b.page(63) + 0x3fc, 0,           false},
+  })
+  {
+    CAPTURE(one.at);
+    CAPTURE(one.insn);
+    CAPTURE(one.unprivileged);
+    auto const before = b.word(one.at & ~3u);
+    REQUIRE(
+        b.cpu(one.insn, one.at, one.value, one.unprivileged).reason == popcorn::stop_reason::fault);
+    CHECK(b.word(bench::cfsr) == bench::precise);
+    CHECK(b.word(bench::bfar) == one.at);
+    CHECK(b.word(one.at & ~3u) == before);
+  }
+  REQUIRE(b.cpu(bench::ldr_word, b.page(5), 0).reason == popcorn::stop_reason::user);
+  CHECK(b.f->target->regs().read(*b.f->target->regs().find("r2")) == 0x1122'3344);
+  REQUIRE(
+      b.cpu(bench::str_word, b.page(4) + 0x3fc, 0x4040'4040).reason == popcorn::stop_reason::user);
+  REQUIRE(b.cpu(bench::str_word, b.page(6), 0x6060'6060).reason == popcorn::stop_reason::user);
+  CHECK(b.word(b.page(4) + 0x3fc) == 0x4040'4040);
+  CHECK(b.word(b.page(6)) == 0x6060'6060);
+  CHECK(b.logged.empty());
 }
 
-TEST_CASE("under strict_peripherals a WPR write raises before it is stored")
+TEST_CASE(
+    "measured: reset words protect nothing, and RAMCFGRST and a system reset lift the protection")
 {
-  ramcfg_cases::bench const b{true};
-  CHECK_THROWS_AS((void)b.store(2, "WPR1", 1), popcorn::model_error);
-  CHECK(b.peek(2, "WPR1") == 0);
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  for(unsigned index = 0; index < 64; index += 9)
+  {
+    CAPTURE(index);
+    REQUIRE(b.cpu(bench::str_word, b.page(index), index).reason == popcorn::stop_reason::user);
+    CHECK(b.word(b.page(index)) == index);
+  }
+  b.write(2, "WPR1", 1u << 5);
+  REQUIRE(b.cpu(bench::str_word, b.page(5), 1).reason == popcorn::stop_reason::fault);
+  b.pulse_reset();
+  REQUIRE(b.cpu(bench::str_word, b.page(5), 2).reason == popcorn::stop_reason::user);
+  CHECK(b.word(b.page(5)) == 2);
+  b.write(2, "WPR2", 1u << 1);
+  REQUIRE(b.cpu(bench::str_word, b.page(33), 3).reason == popcorn::stop_reason::fault);
+  b.reset(popcorn::reset_kind::software);
+  REQUIRE(b.cpu(bench::str_word, b.page(33), 4).reason == popcorn::stop_reason::user);
+  CHECK(b.word(b.page(33)) == 4);
+}
+
+TEST_CASE(
+    "a protection set after the engine cached the page as writable, by a bus write or a poke of "
+    "either word, refuses the next write")
+{
+  using bench = ramcfg_cases::bench;
+  struct leg
+  {
+    std::string_view reg;
+    unsigned         page;
+    bool             poke;
+  };
+  for(auto const one : {
+          leg{"WPR1", 5,  false},
+          leg{"WPR1", 5,  true },
+          leg{"WPR2", 33, false},
+          leg{"WPR2", 33, true },
+  })
+  {
+    CAPTURE(one.reg);
+    CAPTURE(one.poke);
+    ramcfg_cases::bench const b;
+    REQUIRE(b.cpu(bench::str_word, b.page(one.page), 1).reason == popcorn::stop_reason::user);
+    auto const bit = 1u << (one.page % 32);
+    if(one.poke)
+    {
+      auto const offset = b.at(2, one.reg) - b.base();
+      b.f->target->peripheral("RAMCFG").poke(offset, bit);
+      b.f->target->model("RAMCFG")->on_poked(offset);
+    }
+    else
+    {
+      REQUIRE(b.store(2, one.reg, bit).reason == popcorn::stop_reason::user);
+    }
+    REQUIRE(b.cpu(bench::str_word, b.page(one.page), 2).reason == popcorn::stop_reason::fault);
+    CHECK(b.word(b.page(one.page)) == 1);
+  }
+}
+
+TEST_CASE("a protected page restored from a snapshot into a fresh machine refuses the next write")
+{
+  using bench = ramcfg_cases::bench;
+  std::vector<std::byte> saved;
+  {
+    ramcfg_cases::bench const b;
+    b.write(2, "WPR1", 1u << 5);
+    saved = b.encoded();
+  }
+  ramcfg_cases::bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  CHECK(fresh.peek(2, "WPR1") == 1u << 5);
+  REQUIRE(fresh.cpu(bench::str_word, fresh.page(5), 7).reason == popcorn::stop_reason::fault);
+  REQUIRE(fresh.cpu(bench::str_word, fresh.page(4), 7).reason == popcorn::stop_reason::user);
+}
+
+TEST_CASE(
+    "measured: a DMA write to a protected page fails and leaves it, a DMA read is served, and "
+    "strict_peripherals logs and raises nothing for it")
+{
+  for(bool const strict : {false, true})
+  {
+    CAPTURE(strict);
+    ramcfg_cases::bench const b{strict};
+    b.put(b.page(5), 0x1234'5678);
+    b.write(2, "WPR1", 1u << 5);
+    auto&          bus = b.ramcfg_services();
+    constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+    CHECK_FALSE(bus.write(b.page(5), 4, 0x1111, dma).has_value());
+    std::vector<std::byte> const block(16);
+    CHECK_FALSE(bus.write_block(b.page(5) - 8, block, dma).has_value());
+    CHECK(b.word(b.page(5)) == 0x1234'5678);
+    CHECK(bus.read(b.page(5), 4, dma) == 0x1234'5678u);
+    CHECK(bus.write(b.page(4), 4, 0x2222, dma).has_value());
+    CHECK(b.logged.empty());
+  }
+}
+
+TEST_CASE(
+    "the RAMCFG write extent is the run of unprotected SRAM2 pages around the access, the read "
+    "extent all of SRAM2, and outside SRAM2 the addresses up to it")
+{
+  ramcfg_cases::bench const b;
+  b.write(2, "WPR1", (1u << 5) | (1u << 9));
+  auto&          firewall = b.ramcfg_firewall();
+  constexpr auto cpu      = popcorn::bus_attrs{.by = popcorn::initiator::cpu};
+  using popcorn::arch::memory_op;
+  using extent = popcorn::periph::memory_extent;
+  CHECK(
+      firewall.allowed_extent(b.page(7) + 4, 4, cpu, memory_op::write)
+      == extent{.first = b.page(6), .last = b.page(9) - 1});
+  CHECK(
+      firewall.allowed_extent(b.page(2), 4, cpu, memory_op::write)
+      == extent{.first = b.page(0), .last = b.page(5) - 1});
+  CHECK(
+      firewall.allowed_extent(b.page(20), 4, cpu, memory_op::write)
+      == extent{.first = b.page(10), .last = b.page(64) - 1});
+  CHECK(
+      firewall.allowed_extent(b.page(5), 4, cpu, memory_op::read)
+      == extent{.first = b.page(0), .last = b.page(64) - 1});
+  auto const below = firewall.allowed_extent(b.spec.sram1_start, 4, cpu, memory_op::write);
+  CHECK(below.first <= b.spec.sram1_start);
+  CHECK(below.last == b.page(0) - 1);
+  auto const above = firewall.allowed_extent(b.page(64), 4, cpu, memory_op::write);
+  CHECK(above.first == b.page(64));
+  CHECK(above.last >= b.page(64) + 0xfff);
+}
+
+TEST_CASE(
+    "measured: an erase of SRAM2 zeroes its protected pages with no fault, which stay protected")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  for(auto const index : {4u, 5u, 6u})
+  {
+    b.put(b.page(index), 0xaaaa'0000 + index);
+  }
+  b.write(2, "WPR1", 1u << 5);
+  b.erase(2);
+  b.idle(bench::erase_ps(0x1'0000, b.spec.hclk_hz) + 1'000'000);
+  CHECK(b.read(2, "ISR") == 0);
+  for(auto const index : {4u, 5u, 6u})
+  {
+    CAPTURE(index);
+    CHECK(b.word(b.page(index)) == 0);
+  }
+  REQUIRE(b.cpu(bench::str_word, b.page(5), 1).reason == popcorn::stop_reason::fault);
+  REQUIRE(b.cpu(bench::str_word, b.page(4), 1).reason == popcorn::stop_reason::user);
+}
+
+TEST_CASE(
+    "inferred: exception stacking into a write-protected SRAM2 page is a stacking BusFault and "
+    "writes no word of the frame")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  for(std::uint32_t at = b.page(6) - 0x10; at < b.page(6) + 0x10; at += 4)
+  {
+    b.put(at, 0xa5a5'a5a5);
+  }
+  b.write(2, "WPR1", 1u << 5);
+  b.f->set("msp", b.page(6) + 0x10);
+  REQUIRE(b.cpu(0xdf00, 0, 0).reason == popcorn::stop_reason::fault);
+  CHECK(b.word(bench::cfsr) == 0x1000);
+  for(std::uint32_t at = b.page(6) - 0x10; at < b.page(6) + 0x10; at += 4)
+  {
+    CAPTURE(at);
+    CHECK(b.word(at) == 0xa5a5'a5a5);
+  }
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")

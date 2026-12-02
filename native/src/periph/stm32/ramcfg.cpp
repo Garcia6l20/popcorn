@@ -1,9 +1,11 @@
 #include "flash_option.hpp"
+#include "memory_alias.hpp"
 #include "model_base.hpp"
 #include "ramcfg_rows.hpp"
 #include "secure_config.hpp"
 
 #include <popcorn/core/errors.hpp>
+#include <popcorn/periph/firewall.hpp>
 #include <popcorn/periph/stm32/ramcfg.hpp>
 
 #include <algorithm>
@@ -25,6 +27,7 @@ namespace
 {
 constexpr std::size_t   groups      = 5;
 constexpr std::uint32_t option_read = groups + 1;
+constexpr std::uint32_t page_bytes  = 0x400;
 
 constexpr auto system_reset(reset_kind kind) -> bool
 {
@@ -119,16 +122,19 @@ struct group_refs
  *        The maskable interrupt `RAMCFG_IRQn` is the OR over the SRAMs of `SEIE & SEDC` and of
  *        `DEIE & !ECCNMI & DED`, and `ECCNMI & DED` raises the non-maskable interrupt. The write
  *        protection words `WPR1` and `WPR2` only gain bits, a write ORs in and a write of 0 clears
- *        nothing, and need no key. A write to one logs one `model_warning` per register and raises
- *        `ModelError` under strict_peripherals before it is stored, the protection is not enforced.
- *        Every reset kind and the RCC reset clear every register and the key locks, and lower the
- *        lines. The registers `M6*` and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain
- *        storage.
+ *        nothing, and need no key. Bit y protects the 1 KB page y of SRAM2, `WPR1` pages 0 to 31
+ *        and `WPR2` pages 32 to 63. The model is a bus firewall after the FLASH or GTZC one: a CPU
+ *        write of any size to a protected page, privileged or not, is a precise BusFault with the
+ *        address in `BFAR` and the page unchanged, a GPDMA write fails with `DTEF`, a read is
+ *        served, and the erase zeroes protected pages. A write through the Secure alias of SRAM2 is
+ *        judged at the page it reaches, inferred. A debugger write through the unfiltered memory
+ *        view lands, a filtered view write is refused as a CPU write. Every reset kind and the RCC
+ *        reset clear every register and the key locks, and lower the lines. The registers `M6*`
+ *        and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain storage.
  *
  * @limits ramcfg RAMCFG
  *
  * @group u5,h5 unmodelled
- * - A write to a page whose `WPR` bit is set lands, where silicon refuses it with a bus fault.
  * - No SRAM access detects an ECC error and `ECCE` changes no memory. Only the test hook sets the
  *   error flags.
  * - No access waits for an erase. On the STM32U5 and STM32H5 a read during the erase returns 0 as
@@ -150,6 +156,10 @@ struct group_refs
  * - `WPR1` and `WPR2` are set-only: a write ORs in, a write of 0 clears nothing, no key exists,
  *   and an RCC `RAMCFGRST` pulse and a system reset clear both words. Measured on an
  *   STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
+ * - A CPU write of any size to a protected SRAM2 page, privileged or not and also of the value
+ *   already there, is a precise BusFault with `BFAR` the written address and the page unchanged,
+ *   a GPDMA write sets `DTEF` and leaves the page, a read is served, and `SRAMER` zeroes the
+ *   protected pages. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
  * - A single error sets `SEDC` only with `SEIE` set and a double error `DED` only with `DEIE`
  *   set. `SEAR` and `DEAR` hold the absolute bus address 0x20030400 on the STM32U575ZITxQ and
  *   0x20040400 on the STM32H573IIKxQ for the page offset 0x400, and 0 with `ALE` clear.
@@ -177,20 +187,43 @@ struct group_refs
  * - `ECCE` follows an ECC option bit of 0 after a system reset, which RM0456 6.3.2 and RM0481
  *   6.3.2 state, and after the RCC `RAMCFGRST` reset and a power-on too, inferred.
  * - A write to `ECCE` or `SRAMER` while the key is locked is ignored with no message, inferred.
+ * - A write through the Secure alias of SRAM2 to a protected page is refused as through the
+ *   Non-secure address, inferred.
+ * - Exception stacking into a protected page is a stacking BusFault, `STKERR`, and the frame
+ *   stops at the first protected word: the words below it in an unprotected page are written, no
+ *   word of the protected page, inferred.
+ *
+ * @group u5,h5 note "Debugger"
+ * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
+ *   filtered view write is refused as a CPU write.
  */
 class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
                      public bus_reset_listener,
-                     public ecc_error_injector
+                     public ecc_error_injector,
+                     public bus_firewall
 {
 public:
   ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant const& variant);
 
-  void               reset(register_file& regs, reset_kind kind) override;
-  void               on_bus_reset() override;
-  void               on_event(std::uint32_t kind, std::uint64_t payload) override;
-  [[nodiscard]] auto storage_only(std::uint32_t offset) const -> bool override;
-  [[nodiscard]] auto guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_guard;
+  void reset(register_file& regs, reset_kind kind) override;
+  void on_bus_reset() override;
+  void on_event(std::uint32_t kind, std::uint64_t payload) override;
+  void on_poked(std::uint32_t offset) override;
+  void load(std::span<std::byte const> in) override;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
+
+  auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict override;
+  [[nodiscard]] auto filters_peripherals() const -> bool override;
+  [[nodiscard]] auto filters_memory() const -> bool override;
+  [[nodiscard]] auto
+      memory_page(address page, std::uint32_t size, address at, bus_attrs attrs, arch::memory_op op)
+          -> page_verdict override;
+  [[nodiscard]] auto
+      check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
+          -> bus_verdict override;
+  [[nodiscard]] auto
+      allowed_extent(address at, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
+          -> memory_extent override;
 
   template <std::size_t G> void control_written(std::uint32_t old, std::uint32_t now);
   template <std::size_t G> void enable_written(std::uint32_t old, std::uint32_t now);
@@ -213,6 +246,9 @@ private:
   [[nodiscard]] auto
        option_clear(std::optional<option_bits> const& option, option_word& cache) const -> bool;
   void protect_written(reg_ref which, std::uint32_t old, std::uint32_t now);
+  [[nodiscard]] auto protects_any() const -> bool;
+  [[nodiscard]] auto page_protected(std::uint64_t physical) const -> bool;
+  [[nodiscard]] auto range_protected(std::uint64_t first, std::uint64_t bytes) const -> bool;
   static void
       advance(std::uint8_t& state, std::uint32_t value, std::uint32_t first, std::uint32_t second);
 
@@ -221,7 +257,11 @@ private:
   irq_line&                          line_;
   std::array<group_refs, groups + 1> group_;
   core::clock_domain                 hclk_;
-  storage_notes                      notes_;
+  std::vector<memory_alias>          aliases_;
+  group_refs const*                  protected_{};
+  std::uint64_t                      protect_first_{};
+  std::uint64_t                      protect_bytes_{};
+  bool                               erasing_{};
 };
 
 enum class kind : std::uint8_t
@@ -300,7 +340,8 @@ auto wanted(kind what, ramcfg_sram const& sram) -> bool
 
 ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant const& variant)
     : dispatch_model{ctx, desc, "RAMCFG", std::span<write_entry<ramcfg> const>{}},
-      variant_{variant}, regs_{ctx.regs}, line_{irq("RAMCFG_IRQn")}, hclk_{ctx.clock.domain("hclk")}
+      variant_{variant}, regs_{ctx.regs}, line_{irq("RAMCFG_IRQn")},
+      hclk_{ctx.clock.domain("hclk")}, aliases_{memory_aliases(ctx.part)}
 {
   for(auto const& sram : variant.srams)
   {
@@ -365,23 +406,119 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
       g.reset_option =
           option_bits_of(ctx, sram.reset_option, "the erase option the RAMCFG reads at reset");
     }
+    if(sram.write_protect and g.erase_bytes != 0)
+    {
+      protected_     = &g;
+      protect_first_ = physical_of(aliases_, g.erase_start);
+      protect_bytes_ = g.erase_bytes;
+    }
   }
-}
-
-auto ramcfg::storage_only(std::uint32_t offset) const -> bool
-{
-  return std::ranges::any_of(group_, [offset](group_refs const& g) {
-    return g.write_protect and (offset == g.protect1.offset or offset == g.protect2.offset);
-  });
-}
-
-auto ramcfg::guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_guard
-{
-  if(write and storage_only(word))
+  if(protected_ != nullptr)
   {
-    notes_.written(ctx_, desc_, "RAMCFG", word, ctx, {});
+    ctx.install_firewall(*this);
   }
-  return {};
+}
+
+auto ramcfg::protects_any() const -> bool
+{
+  return protected_ != nullptr
+     and (regs_.peek(protected_->protect1.offset) | regs_.peek(protected_->protect2.offset)) != 0;
+}
+
+auto ramcfg::page_protected(std::uint64_t physical) const -> bool
+{
+  if(physical < protect_first_ or physical - protect_first_ >= protect_bytes_)
+  {
+    return false;
+  }
+  auto const page = (physical - protect_first_) / page_bytes;
+  auto const word =
+      regs_.peek(page < 32 ? protected_->protect1.offset : protected_->protect2.offset);
+  return ((word >> (page % 32)) & 1u) != 0;
+}
+
+auto ramcfg::range_protected(std::uint64_t first, std::uint64_t bytes) const -> bool
+{
+  auto const last = first + bytes - 1u;
+  for(auto at = first - (first % page_bytes); at <= last; at += page_bytes)
+  {
+    if(page_protected(at < first ? first : at))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto ramcfg::check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict
+{
+  return bus_verdict::allow;
+}
+
+auto ramcfg::filters_peripherals() const -> bool
+{
+  return false;
+}
+
+auto ramcfg::filters_memory() const -> bool
+{
+  return true;
+}
+
+auto ramcfg::memory_page(address page, std::uint32_t size, address, bus_attrs, arch::memory_op)
+    -> page_verdict
+{
+  return {.filter_data = protects_any() and range_protected(physical_of(aliases_, page), size)};
+}
+
+auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs, arch::memory_op op)
+    -> bus_verdict
+{
+  if(op != arch::memory_op::write or erasing_ or not protects_any())
+  {
+    return bus_verdict::allow;
+  }
+  return range_protected(physical_of(aliases_, at), size) ? bus_verdict::bus_error
+                                                          : bus_verdict::allow;
+}
+
+auto ramcfg::allowed_extent(address at, std::uint8_t size, bus_attrs, arch::memory_op op)
+    -> memory_extent
+{
+  auto const    physical = std::uint64_t{physical_of(aliases_, at)};
+  auto const    last     = protect_first_ + protect_bytes_ - 1u;
+  memory_extent extent{.first = 0, .last = ~address{}};
+  if(physical + size - 1u < protect_first_)
+  {
+    extent.last = static_cast<address>(protect_first_ - 1u);
+  }
+  else if(physical > last)
+  {
+    extent.first = static_cast<address>(last + 1u);
+  }
+  else if(op != arch::memory_op::write)
+  {
+    extent = {.first = static_cast<address>(protect_first_), .last = static_cast<address>(last)};
+  }
+  else
+  {
+    if(page_protected(physical))
+    {
+      return {.first = ~address{}, .last = 0};
+    }
+    auto first = physical - ((physical - protect_first_) % page_bytes);
+    while(first > protect_first_ and not page_protected(first - page_bytes))
+    {
+      first -= page_bytes;
+    }
+    auto end = physical - ((physical - protect_first_) % page_bytes) + page_bytes;
+    while(end <= last and not page_protected(end))
+    {
+      end += page_bytes;
+    }
+    extent = {.first = static_cast<address>(first), .last = static_cast<address>(end - 1u)};
+  }
+  return seen_extent(aliases_, at, extent);
 }
 
 void ramcfg::advance(
@@ -484,6 +621,25 @@ void ramcfg::mirror_clear(group_refs const& g)
 void ramcfg::protect_written(reg_ref which, std::uint32_t old, std::uint32_t now)
 {
   regs_.poke(which.offset, old | now);
+  if((old | now) != old)
+  {
+    ctx_.services.memory_policy_changed();
+  }
+}
+
+void ramcfg::on_poked(std::uint32_t offset)
+{
+  if(protected_ != nullptr
+     and (offset == protected_->protect1.offset or offset == protected_->protect2.offset))
+  {
+    ctx_.services.memory_policy_changed();
+  }
+}
+
+void ramcfg::load(std::span<std::byte const> in)
+{
+  dispatch_model::load(in);
+  ctx_.services.memory_policy_changed();
 }
 
 template <std::size_t G> void ramcfg::protect1_written(std::uint32_t old, std::uint32_t now)
@@ -619,7 +775,24 @@ void ramcfg::zero_sram(group_refs const& g)
     return;
   }
   std::vector<std::byte> const zeros(g.erase_bytes);
-  if(not ctx_.services.write_block(g.erase_start, zeros, initiator::dma))
+  auto const                   bypassed = protects_any();
+  auto                         written  = false;
+  erasing_                              = true;
+  try
+  {
+    written = ctx_.services.write_block(g.erase_start, zeros, initiator::dma).has_value();
+  }
+  catch(...)
+  {
+    erasing_ = false;
+    throw;
+  }
+  erasing_ = false;
+  if(bypassed)
+  {
+    ctx_.services.memory_policy_changed();
+  }
+  if(not written)
   {
     throw model_error(desc_.name, "", 0);
   }
@@ -664,6 +837,7 @@ void ramcfg::on_event(std::uint32_t kind, std::uint64_t payload)
 
 void ramcfg::restore_reset_values(reset_kind kind)
 {
+  auto const protecting = protects_any();
   for(auto const& name : claims())
   {
     regs_.poke(reg(name).offset, describe(name).reset);
@@ -681,6 +855,10 @@ void ramcfg::restore_reset_values(reset_kind kind)
   state_.system_reset   = system_reset(kind) ? 1 : 0;
   line_.lower();
   ctx_.nmi.lower();
+  if(protecting)
+  {
+    ctx_.services.memory_policy_changed();
+  }
   ctx_.events.schedule_at(ctx_.clock.time(), option_read, state_.generation, ctx_.clock);
 }
 
