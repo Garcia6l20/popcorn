@@ -117,3 +117,24 @@ def test_the_delivery_option_bits_enable_no_ecc_and_no_reset_erase(part: str) ->
     for field in register.fields:
         if field.name in names:
             assert register.reset >> field.lsb & 1 == 1, field.name
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), PARTS)
+async def test_a_cpu_write_to_a_write_protected_sram2_page_is_a_precise_bus_fault(
+    part: str, elf: Path, address: int
+) -> None:
+    m = machine(part, elf)
+    page5 = address - 0x400 + 0x1400
+    m.mem.u32[page5] = 0x1122_3344
+    m.mem.u32[page5 + 8] = 0x5566_7788
+    m.periph.RAMCFG.M2WPR1.write(1 << 5)
+    code = 0x2000_0100
+    m.mem.write(code, bytes([0x01, 0x60, 0x00, 0xBE]))
+    m.reg.r0 = page5 + 8
+    m.reg.r1 = 0xDEAD_BEEF
+    m.reg.pc = code
+    await m.run(for_=us(5))
+    assert m.mem.u32[0xE000_ED28] == 0x8200
+    assert m.mem.u32[0xE000_ED38] == page5 + 8
+    assert m.mem.u32[page5 + 8] == 0x5566_7788
+    assert m.mem.u32[page5] == 0x1122_3344

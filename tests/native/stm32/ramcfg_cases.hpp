@@ -99,9 +99,56 @@ private:
 struct probe_tag
 {};
 
+class counting_member final : public popcorn::testing::inert_model,
+                              public popcorn::periph::bus_firewall
+{
+public:
+  explicit counting_member(popcorn::periph::model_context& ctx)
+  {
+    ctx.install_firewall(*this);
+  }
+
+  auto check_peripheral(std::size_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> popcorn::periph::bus_verdict override
+  {
+    return popcorn::periph::bus_verdict::allow;
+  }
+  [[nodiscard]] auto filters_peripherals() const -> bool override
+  {
+    return false;
+  }
+  [[nodiscard]] auto filters_memory() const -> bool override
+  {
+    return true;
+  }
+  auto check_memory(popcorn::address at, std::uint8_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> popcorn::periph::bus_verdict override
+  {
+    calls.push_back(at);
+    return popcorn::periph::bus_verdict::allow;
+  }
+  auto allowed_extent(popcorn::address, std::uint8_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> popcorn::periph::memory_extent override
+  {
+    return {.first = 0, .last = ~popcorn::address{}};
+  }
+
+  [[nodiscard]] auto between(popcorn::address first, popcorn::address end) const -> std::size_t
+  {
+    return static_cast<std::size_t>(std::ranges::count_if(
+        calls, [&](popcorn::address at) { return at >= first and at < end; }));
+  }
+
+  std::vector<popcorn::address> calls;
+};
+
+struct counting_tag
+{};
+
 struct bench
 {
-  dma_probe* probe{};
+  dma_probe*       probe{};
+  counting_member* counter{};
 
   rig_spec const&                spec;
   std::unique_ptr<stm32_fixture> f;
@@ -145,6 +192,28 @@ struct bench
     };
     f = std::make_unique<stm32_fixture>(spec.desc(), spec.firmware, std::move(options));
     REQUIRE(probe != nullptr);
+    f->set("pc", sym(spec.firmware, "idle"));
+    attach();
+    popcorn::testing::enable_clocks(
+        *f->target, {
+                        {"AHB1ENR", "RAMCFGEN"}
+    });
+    settle();
+  }
+
+  explicit bench(counting_tag) : spec{the_rig()}
+  {
+    auto options = popcorn::testing::stm32_options();
+    options.hidden_models.emplace(
+        "COUNTER",
+        [this](popcorn::periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<popcorn::periph::model> {
+          auto made = std::make_shared<counting_member>(ctx);
+          counter   = made.get();
+          return made;
+        });
+    f = std::make_unique<stm32_fixture>(spec.desc(), spec.firmware, std::move(options));
+    REQUIRE(counter != nullptr);
     f->set("pc", sym(spec.firmware, "idle"));
     attach();
     popcorn::testing::enable_clocks(
@@ -378,6 +447,46 @@ struct bench
     f->set("pc", sym(spec.firmware, "idle"));
     return stopped;
   }
+
+  [[nodiscard]] auto unit_reg(std::string_view unit, std::string_view reg) const -> std::uint32_t
+  {
+    auto const& desc  = f->target->peripheral(unit).description();
+    auto const* found = popcorn::find_register(desc, reg);
+    REQUIRE(found != nullptr);
+    return desc.base + found->offset;
+  }
+
+  [[nodiscard]] auto gpdma_copy(std::uint32_t from, std::uint32_t to, std::uint32_t bytes) const
+      -> std::uint32_t
+  {
+    popcorn::testing::enable_clocks(
+        *f->target, {
+                        {"AHB1ENR", "GPDMA1EN"}
+    });
+    constexpr std::uint32_t clear_flags = 0x7f00;
+    constexpr std::uint32_t word_source = 2u;
+    constexpr std::uint32_t source_inc  = 1u << 3;
+    constexpr std::uint32_t word_dest   = 2u << 16;
+    constexpr std::uint32_t dest_inc    = 1u << 19;
+    constexpr std::uint32_t software    = 1u << 9;
+    put(unit_reg("GPDMA1", "GPDMA_C0FCR"), clear_flags);
+    put(unit_reg("GPDMA1", "GPDMA_C0TR1"), word_source | source_inc | word_dest | dest_inc);
+    put(unit_reg("GPDMA1", "GPDMA_C0TR2"), software);
+    put(unit_reg("GPDMA1", "GPDMA_C0BR1"), bytes);
+    put(unit_reg("GPDMA1", "GPDMA_C0SAR"), from);
+    put(unit_reg("GPDMA1", "GPDMA_C0DAR"), to);
+    put(unit_reg("GPDMA1", "GPDMA_C0CR"), 1u);
+    auto status = word(unit_reg("GPDMA1", "GPDMA_C0SR"));
+    for(int step = 0; step < 1000 and (status & (gpdma_tcf | gpdma_dtef)) == 0; ++step)
+    {
+      idle(1'000'000);
+      status = word(unit_reg("GPDMA1", "GPDMA_C0SR"));
+    }
+    return status;
+  }
+
+  static constexpr std::uint32_t gpdma_tcf  = 1u << 8;
+  static constexpr std::uint32_t gpdma_dtef = 1u << 10;
 
   [[nodiscard]] auto ramcfg_services() const -> core::machine_services&
   {
@@ -1273,6 +1382,108 @@ TEST_CASE(
     CAPTURE(at);
     CHECK(b.word(at) == 0xa5a5'a5a5);
   }
+}
+
+TEST_CASE(
+    "measured: a GPDMA copy into a protected page sets DTEF and leaves the page, its write grant "
+    "stops at the page, and a copy from it completes")
+{
+  ramcfg_cases::bench const b;
+  using bench                  = ramcfg_cases::bench;
+  constexpr std::uint32_t from = 0x2000'2000;
+  for(std::uint32_t i = 0; i < 8; ++i)
+  {
+    b.put(from + 4 * i, 0x1000'0000 + i);
+  }
+  b.put(b.page(5), 0x5555'5555);
+  b.put(b.page(5) + 4, 0x5555'5556);
+  b.write(2, "WPR1", 1u << 5);
+  CHECK((b.gpdma_copy(from, b.page(5), 16) & bench::gpdma_dtef) != 0);
+  CHECK(b.word(b.page(5)) == 0x5555'5555);
+  CHECK((b.gpdma_copy(from, b.page(5) - 16, 32) & bench::gpdma_dtef) != 0);
+  CHECK(b.word(b.page(5) - 4) == 0x1000'0003);
+  CHECK(b.word(b.page(5)) == 0x5555'5555);
+  CHECK(b.word(b.page(5) + 4) == 0x5555'5556);
+  CHECK((b.gpdma_copy(from, b.page(4), 16) & bench::gpdma_tcf) != 0);
+  CHECK(b.word(b.page(4) + 12) == 0x1000'0003);
+  CHECK((b.gpdma_copy(b.page(5), from + 0x100, 8) & bench::gpdma_tcf) != 0);
+  CHECK(b.word(from + 0x104) == 0x5555'5556);
+  CHECK((b.gpdma_copy(from, from + 0x200, 64) & bench::gpdma_tcf) != 0);
+  CHECK(b.word(from + 0x200 + 28) == 0x1000'0007);
+}
+
+TEST_CASE("a CPU write the protection refuses reports nothing to a watch on the word")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  b.write(2, "WPR1", 1u << 5);
+  int        hits  = 0;
+  auto const watch = b.f->target->add_watch(
+      b.page(5), 4, popcorn::core::watch_kind::write, [&hits](popcorn::core::watch_hit const&) {
+        ++hits;
+        return popcorn::core::watch_action::resume;
+      });
+  REQUIRE(b.cpu(bench::str_word, b.page(5), 1).reason == popcorn::stop_reason::fault);
+  CHECK(hits == 0);
+  REQUIRE(b.cpu(bench::str_word, b.page(4), 1).reason == popcorn::stop_reason::user);
+}
+
+TEST_CASE(
+    "inferred: an unaligned CPU word store from an unprotected page into a protected one is a "
+    "precise BusFault, the bytes in the unprotected page land and the protected page is left")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  b.put(b.page(5) - 4, 0x4444'4444);
+  b.put(b.page(5), 0x5555'5555);
+  b.write(2, "WPR1", 1u << 5);
+  REQUIRE(b.cpu(bench::str_word, b.page(5) - 2, 0x1122'3344).reason == popcorn::stop_reason::fault);
+  CHECK((b.word(bench::cfsr) & 0x200u) != 0);
+  CHECK(b.word(b.page(5)) == 0x5555'5555);
+  CHECK(b.word(b.page(5) - 4) == 0x3344'4444);
+}
+
+TEST_CASE("the zeroing of an erase asks the firewalls once per word of a protected page")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::counting_tag{}};
+  using bench = ramcfg_cases::bench;
+  b.write(2, "WPR1", 1u << 5);
+  b.counter->calls.clear();
+  b.erase(2);
+  b.idle(bench::erase_ps(0x1'0000, b.spec.hclk_hz) + 1'000'000);
+  CHECK(b.counter->between(b.page(5), b.page(6)) == 256);
+  CHECK(b.counter->between(b.page(6), b.page(7)) <= 1);
+}
+
+TEST_CASE(
+    "a DMA block write with the attributes of the erase after it still refuses the last word "
+    "of a protected last page")
+{
+  ramcfg_cases::bench const b;
+  using bench = ramcfg_cases::bench;
+  b.write(2, "WPR2", 1u << 31);
+  b.erase(2);
+  b.idle(bench::erase_ps(0x1'0000, b.spec.hclk_hz) + 1'000'000);
+  std::vector<std::byte> const word(4, std::byte{0x5a});
+  CHECK_FALSE(
+      b.ramcfg_services()
+          .write_block(b.page(64) - 4, word, popcorn::bus_attrs{.by = popcorn::initiator::dma})
+          .has_value());
+  CHECK(b.word(b.page(64) - 4) == 0);
+}
+
+TEST_CASE("a GPDMA copy between two SRAM1 buffers asks the firewalls once per side")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::counting_tag{}};
+  using bench                  = ramcfg_cases::bench;
+  constexpr std::uint32_t from = 0x2000'2000;
+  constexpr std::uint32_t to   = 0x2000'3000;
+  b.counter->calls.clear();
+  auto const status = b.gpdma_copy(from, to, 16);
+  CAPTURE(status);
+  CHECK((status & bench::gpdma_tcf) != 0);
+  CHECK(b.counter->between(from, from + 16) == 1);
+  CHECK(b.counter->between(to, to + 16) == 1);
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")

@@ -3496,3 +3496,63 @@ TEST_CASE(
         == (one.trustzone ? chain.members()[0] : nullptr));
   }
 }
+
+TEST_CASE_TEMPLATE(
+    "inferred: a Secure write through the Secure alias of a write-protected SRAM2 page faults as a "
+    "Non-secure write to a Non-secure protected page does, and GTZC refuses a Non-secure write to "
+    "a Secure protected page first",
+    P,
+    on_u575,
+    on_h573)
+{
+  rig const r{P{}, true};
+  popcorn::testing::enable_clocks(
+      *r.target, {
+                     P::gtzc1_mpcbb1, P::gtzc1_tzic, P::gtzc1_tzsc, {"AHB1ENR", "RAMCFGEN"}
+  });
+  address const sram2 =
+      std::string_view{P::part().part}.starts_with("STM32U") ? 0x2003'0000 : 0x2004'0000;
+  auto const        page  = [sram2](unsigned index) { return sram2 + index * 0x400u; };
+  constexpr address alias = 0x1000'0000;
+  r.write("GTZC1_MPCBB2", "SECCFGR0", ~(3u << 14), secure_priv);
+  r.write("GTZC1_MPCBB2", "PRIVCFGR0", 0, secure_priv);
+  for(auto const index : {4u, 5u, 6u, 7u})
+  {
+    REQUIRE(r.target->mem().write(page(index), 4, 0x1000 + index));
+  }
+  REQUIRE(r.target->mem().write(r.address_of("RAMCFG", "M2WPR1"), 4, 0xe0u));
+  auto const tzic_flags = [&r] {
+    std::uint32_t any = 0;
+    for(auto const& reg : r.target->peripheral("GTZC1_TZIC").description().registers)
+    {
+      if(reg.name.starts_with("SR"))
+      {
+        any |= r.peek("GTZC1_TZIC", reg.name);
+      }
+    }
+    return any;
+  };
+  auto const store = [&r](bool nonsecure, address at) {
+    block_bits(r, code_at, not nonsecure, true);
+    enter_state(r, nonsecure);
+    REQUIRE(r.target->mem().write(code_at, 2, str_r1_r0));
+    REQUIRE(r.target->mem().write(code_at + 2, 2, bkpt));
+    set(r, "r0", at);
+    set(r, "r1", 0xdead'beef);
+    set(r, "pc", code_at | 1u);
+    auto const result = r.target->run_slice({.max_instructions = icount{2}});
+    enter_state(r, false);
+    REQUIRE(result.stopped.has_value());
+    return result.stopped->reason;
+  };
+  CHECK(store(false, page(5) + alias) == popcorn::stop_reason::fault);
+  CHECK(store(false, page(4) + alias) == popcorn::stop_reason::user);
+  CHECK(store(true, page(7)) == popcorn::stop_reason::fault);
+  CHECK(tzic_flags() == 0);
+  CHECK(store(true, page(6)) == popcorn::stop_reason::user);
+  CHECK(tzic_flags() != 0);
+  CHECK(r.target->mem().read(page(5), 4).value() == 0x1005);
+  CHECK(r.target->mem().read(page(4), 4).value() == 0xdead'beef);
+  CHECK(r.target->mem().read(page(6), 4).value() == 0x1006);
+  CHECK(r.target->mem().read(page(7), 4).value() == 0x1007);
+}

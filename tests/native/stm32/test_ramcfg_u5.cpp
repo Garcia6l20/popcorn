@@ -74,3 +74,32 @@ TEST_CASE("RM0456 Table 45: the RAMCFG row of each U5 line carries the SRAM1 siz
   REQUIRE(h5 != nullptr);
   CHECK(h5->variant == "h5_ramcfg");
 }
+
+TEST_CASE(
+    "inferred: a DMA2D register-to-memory fill into a protected SRAM2 page ends in TEIF and leaves "
+    "the page, the same fill into the page before it completes")
+{
+  ramcfg_cases::bench const b;
+  popcorn::testing::enable_clocks(
+      *b.f->target, {
+                        {"AHB1ENR", "DMA2DEN"}
+  });
+  auto const base = b.f->target->peripheral("DMA2D").description().base;
+  b.put(b.page(5), 0x5555'5555);
+  b.write(2, "WPR1", 1u << 5);
+  auto const fill = [&](std::uint32_t to) {
+    b.put(base + 0x08, 0x3f);
+    b.put(base + 0x34, 0);
+    b.put(base + 0x38, 0xa5a5'a5a5);
+    b.put(base + 0x3c, to);
+    b.put(base + 0x40, 0);
+    b.put(base + 0x44, (4u << 16) | 1u);
+    b.put(base + 0x00, (3u << 16) | 1u);
+    b.idle(1'000'000'000);
+    return b.word(base + 0x04);
+  };
+  CHECK((fill(b.page(5)) & 1u) != 0);
+  CHECK(b.word(b.page(5)) == 0x5555'5555);
+  CHECK((fill(b.page(4)) & 2u) != 0);
+  CHECK(b.word(b.page(4)) == 0xa5a5'a5a5);
+}

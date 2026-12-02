@@ -192,6 +192,9 @@ struct group_refs
  * - Exception stacking into a protected page is a stacking BusFault, `STKERR`, and the frame
  *   stops at the first protected word: the words below it in an unprotected page are written, no
  *   word of the protected page, inferred.
+ * - An unaligned CPU store that crosses from an unprotected page into a protected one stores its
+ *   bytes in the unprotected page, then takes the precise BusFault, inferred.
+ * - A DMA2D write to a protected page ends its transfer with `TEIF` and leaves the page, inferred.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
