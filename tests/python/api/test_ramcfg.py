@@ -306,3 +306,19 @@ async def test_firmware_writing_sram3_right_after_its_erase_and_ecce_stops_on_th
         assert m.mem.u32[sram3 + 0x80] == PATTERN
     m = await ecc_entry(part, elf, "erase_read_write")
     assert m.mem.u32[sram3 + 0x80] == PATTERN
+
+
+@pytest.mark.parametrize(("part", "sram3", "block"), SRAM3_PARTS)
+def test_clearing_ecce_of_sram3_writes_its_check_bytes_into_the_u5_block(
+    part: str, sram3: int, block: int
+) -> None:
+    m = popcorn.MachineDescription(part=part, images=[]).machine()
+    m.reset()
+    m.periph.RCC.AHB1ENR.RAMCFGEN = 1
+    ramcfg = m.periph.RAMCFG
+    ramcfg.M3CR.write(ECCE)
+    m.mem.u32[sram3 + 4] = 0x1234_5678
+    ramcfg.M3ECCKEYR.write(0xAE)
+    ramcfg.M3ECCKEYR.write(0x75)
+    ramcfg.M3CR.write(0)
+    assert m.mem.read(block, 2) == (bytes([0, 0x1A]) if part.startswith("STM32U5") else bytes(2))

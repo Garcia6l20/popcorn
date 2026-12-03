@@ -53,6 +53,9 @@ struct ramcfg_sram
   /** @brief Bytes at the end of the SRAM that hold its check bytes, a BusFault for every access
    *         while `ECCE` is set, 0 for none. */
   std::uint32_t storage_bytes = 0;
+  /** @brief The check byte block holds the check byte of data word i at byte i while `ECCE` is
+   *         clear, as the firmware reads and writes it. */
+  bool check_in_storage = false;
   /** @brief A CPU write into the ECC range right after `ECCE` was set following an erase. */
   ecc_enable_after_erase after_erase = ecc_enable_after_erase::none;
 };
@@ -85,12 +88,12 @@ public:
   [[nodiscard]] virtual auto entry_reads(std::size_t group) const -> std::uint64_t = 0;
 
   /**
-   * @brief The check bytes RAMCFG holds for an SRAM, one per data word, empty while its `ECCE`
-   *        is set or before it was ever cleared.
+   * @brief The check bytes RAMCFG holds for an SRAM, one per data word, read from its check byte
+   *        block where the SRAM keeps them there, empty while its `ECCE` is set or before it was
+   *        ever cleared.
    * @param group The x of `MxCR`.
    */
-  [[nodiscard]] virtual auto check_bytes(std::size_t group) const
-      -> std::span<std::uint8_t const> = 0;
+  [[nodiscard]] virtual auto check_bytes(std::size_t group) const -> std::vector<std::uint8_t> = 0;
 
 protected:
   ~ecc_shadow_probe() = default;
@@ -134,7 +137,8 @@ inline constexpr std::array<ramcfg_sram, 5> u5_srams{
          {"OPTR", "SRAM3_ECC"},
          {"OPTR", "SRAM1345_RST"},
          0x4'0000,
-         0x1'0000},
+         0x1'0000,
+         true},
      {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
      }
@@ -188,6 +192,7 @@ inline constexpr std::array<ramcfg_sram, 4> h5_srams{
          {"OPTSR2_CUR", "SRAM13_RST"},
          0x4'0000,
          0x1'0000,
+         false,
          ecc_enable_after_erase::cpu_write_hangs},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTSR2_CUR", "BKPRAM_ECC"}, {}},
      }

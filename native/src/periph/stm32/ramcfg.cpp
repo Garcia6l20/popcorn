@@ -141,6 +141,7 @@ struct ramcfg_state
   std::array<entry_records, groups + 1>          entries{};
   std::array<std::uint64_t, groups + 1>          erase_end{};
   std::array<std::uint64_t, groups + 1>          settle_until{};
+  std::array<std::uint8_t, groups + 1>           block_live{};
 
   friend auto operator==(ramcfg_state const&, ramcfg_state const&) -> bool = default;
 };
@@ -175,6 +176,7 @@ struct group_refs
   std::size_t                ecc_bytes{};
   address                    storage_start{};
   std::size_t                storage_bytes{};
+  bool                       check_visible{};
   ecc_enable_after_erase     after_erase{};
   std::optional<option_bits> ecc_option;
   std::optional<option_bits> reset_option;
@@ -233,15 +235,19 @@ struct group_refs
  *        and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain storage.
  *        ECC covers the first 256 KB of SRAM3 and its last 64 KB hold the check bytes: on the
  *        STM32U575 and U585 the block at 0x200B0000 after 192 KB without ECC, on the STM32H562,
- *        H563 and H573 the block at 0x20090000 right after the ECC range. While `ECCE` of SRAM3
- *        is clear the block reads and writes as RAM. While it is set a CPU read or write of the
- *        block is a precise BusFault with the address in `BFAR`, an instruction fetch from it a
- *        BusFault, inferred, and a DMA access fails with a transfer error. On the STM32H5 a CPU
- *        write into the ECC range of SRAM3 raises `ModelError` after one warning, with or without
- *        strict_peripherals, while `ECCE` was set less than 100000 HCLK cycles after the end of a
- *        `SRAMER` erase of SRAM3, from the set until 100000 HCLK cycles later, a CPU or DMA read
- *        of any RAMCFG register or an `ECCE` clear, the 100000 cycle lengths and the ends
- *        inferred.
+ *        H563 and H573 the block at 0x20090000 right after the ECC range. While `ECCE` of SRAM3 is
+ *        clear the block reads and writes as RAM. On the STM32U5 it holds the check bytes of SRAM3
+ *        then, byte i for data word i: clearing `ECCE` writes them there, setting `ECCE` after a
+ *        clear wrote them decodes each word against the byte the block holds, inferred, and a
+ *        firmware write to the block changes the check byte it reaches. On the STM32H5 the check
+ *        bytes stay hidden and the block keeps what was written to it, inferred. While `ECCE` is
+ *        set a CPU read or write of the block is a precise BusFault with the address in `BFAR`, an
+ *        instruction fetch from it a BusFault, inferred, and a DMA access fails with a transfer
+ *        error. On the STM32H5 a CPU write into the ECC range of SRAM3 raises `ModelError` after
+ *        one warning, with or without strict_peripherals, while `ECCE` was set less than 100000
+ *        HCLK cycles after the end of a `SRAMER` erase of SRAM3, from the set until 100000 HCLK
+ *        cycles later, a CPU or DMA read of any RAMCFG register or an `ECCE` clear, the 100000
+ *        cycle lengths and the ends inferred.
  *
  * @limits ramcfg RAMCFG
  *
@@ -299,6 +305,10 @@ struct group_refs
  *   word of its check byte block is a precise BusFault, `CFSR` 0x8200, and with `ECCE` clear the
  *   block is RAM. The STM32U5 part of SRAM3 without ECC, 0x20080000 to 0x200AFFFF, is RAM at both
  *   `ECCE` values. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
+ * - The STM32U5 SRAM3 block holds the check byte of data word i at byte i, 7 bits used, the
+ *   columns of the code, `SRAMER` zeroes it, and a check bit flipped there reads back the correct
+ *   word with `SEDC`. The STM32H5 block reads 0 after writes to the ECC range. Measured on an
+ *   STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
  *
  * @group h5 rule "CPU write after an SRAM3 erase and ECCE set"
  * - After a `SRAMER` erase of SRAM3 and an `ECCE` set, a CPU write into its ECC range with no
@@ -360,6 +370,12 @@ struct group_refs
  * - `SEAR` and `DEAR` of an access through the Secure alias hold the alias address, inferred.
  * - An instruction fetch from the SRAM3 check byte block while `ECCE` is set is a BusFault,
  *   inferred, as a read and a write are measured.
+ * - Setting `ECCE` of the STM32U5 SRAM3 decodes against its block only after a clear of `ECCE`
+ *   wrote the check bytes there, a block the firmware wrote before that makes no error, inferred.
+ * - The STM32H5 SRAM3 check bytes are hidden: its block keeps what the firmware writes to it with
+ *   `ECCE` clear, inferred, and an edit there makes no ECC error at the next `ECCE` set, inferred.
+ *   RM0481 6.3.2 says the area "can be read and written for ECC user test purpose" with `ECCE`
+ *   clear, which may mean the edit acts as on the STM32U5.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
@@ -384,7 +400,7 @@ public:
   void on_poked(std::uint32_t offset) override;
   void load(std::span<std::byte const> in) override;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
-  [[nodiscard]] auto check_bytes(std::size_t group) const -> std::span<std::uint8_t const> override;
+  [[nodiscard]] auto check_bytes(std::size_t group) const -> std::vector<std::uint8_t> override;
   [[nodiscard]] auto entries(std::size_t group) const -> std::vector<ecc::entry> override;
   [[nodiscard]] auto entry_reads(std::size_t group) const -> std::uint64_t override;
 
@@ -432,6 +448,8 @@ private:
        option_clear(std::optional<option_bits> const& option, option_word& cache) const -> bool;
   void protect_written(reg_ref which, std::uint32_t old, std::uint32_t now);
   void materialise_check(std::size_t group);
+  void store_check_block(std::size_t group);
+  void load_check_block(std::size_t group);
   void ecc_set(std::size_t group);
   [[nodiscard]] auto protects_any() const -> bool;
   [[nodiscard]] auto page_protected(std::uint64_t physical) const -> bool;
@@ -558,6 +576,7 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
     g.name            = sram.name;
     g.ecc             = sram.ecc;
     g.after_erase     = sram.after_erase;
+    g.check_visible   = sram.check_in_storage;
     g.write_protect   = sram.write_protect;
     for(auto const& [entry, what] : all_groups[sram.index - 1])
     {
@@ -615,6 +634,14 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
               std::format(
                   "room for the {:#x} ECC bytes and the {:#x} check byte block of {}", g.ecc_bytes,
                   sram.storage_bytes, sram.name));
+        }
+        if(sram.check_in_storage and sram.storage_bytes != g.ecc_bytes / 4)
+        {
+          throw config_error(
+              ctx.part.part, 0, std::format("regions.{}", sram.region),
+              std::format(
+                  "a check byte block of one byte per ECC word of {}, {:#x} bytes", sram.name,
+                  g.ecc_bytes / 4));
         }
         g.storage_bytes = sram.storage_bytes;
         g.storage_start = static_cast<address>(g.erase_start + g.erase_bytes - g.storage_bytes);
@@ -1148,13 +1175,45 @@ void ramcfg::materialise_check(std::size_t group)
     }
     check[one.word] = std::byte{one.stored};
   }
+  if(g.check_visible)
+  {
+    store_check_block(group);
+  }
   entries = {};
   index_entries(group);
   ctx_.services.memory_policy_changed();
 }
 
+void ramcfg::store_check_block(std::size_t group)
+{
+  auto const& g     = group_[group];
+  auto&       check = state_.check[group];
+  if(not write_through(ctx_.services, g.storage_start, check))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  check                    = {};
+  state_.block_live[group] = 1;
+}
+
+void ramcfg::load_check_block(std::size_t group)
+{
+  auto const& g     = group_[group];
+  auto&       check = state_.check[group];
+  check.resize(g.ecc_bytes / 4);
+  if(not ctx_.services.read_block(g.storage_start, check, initiator::debugger))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  state_.block_live[group] = 0;
+}
+
 void ramcfg::ecc_set(std::size_t group)
 {
+  if(state_.block_live[group] != 0)
+  {
+    load_check_block(group);
+  }
   auto& check = state_.check[group];
   if(check.empty())
   {
@@ -1439,14 +1498,25 @@ auto ramcfg::entry_extent(std::uint64_t first, std::uint64_t bytes, arch::memory
   return std::pair{low, high};
 }
 
-auto ramcfg::check_bytes(std::size_t group) const -> std::span<std::uint8_t const>
+auto ramcfg::check_bytes(std::size_t group) const -> std::vector<std::uint8_t>
 {
   if(group >= state_.check.size())
   {
     return {};
   }
-  auto const& check = state_.check[group];
-  return {reinterpret_cast<std::uint8_t const*>(check.data()), check.size()};
+  std::vector<std::byte> check = state_.check[group];
+  if(state_.block_live[group] != 0)
+  {
+    check.resize(group_[group].ecc_bytes / 4);
+    if(not ctx_.services.read_block(group_[group].storage_start, check, initiator::debugger))
+    {
+      return {};
+    }
+  }
+  std::vector<std::uint8_t> bytes(check.size());
+  std::ranges::transform(
+      check, bytes.begin(), [](std::byte one) { return std::to_integer<std::uint8_t>(one); });
+  return bytes;
 }
 
 void ramcfg::refresh_lines()
@@ -1692,10 +1762,12 @@ void ramcfg::restore_reset_values(reset_kind kind)
   auto       check      = std::move(state_.check);
   auto       entries    = std::move(state_.entries);
   auto const erase_end  = state_.erase_end;
+  auto const block_live = state_.block_live;
   state_                = {};
   state_.generation     = generation;
   state_.check          = std::move(check);
   state_.entries        = std::move(entries);
+  state_.block_live     = block_live;
   if(kind != reset_kind::power_on and kind != reset_kind::brown_out)
   {
     state_.erase_end = erase_end;
