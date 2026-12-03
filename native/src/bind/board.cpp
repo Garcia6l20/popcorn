@@ -1060,6 +1060,25 @@ void machine_handle::ramcfg_raise_ecc_error(
       {.lands = true});
 }
 
+void machine_handle::ramcfg_inject_ecc_error(
+    std::string const& peripheral,
+    std::uint32_t      address,
+    std::uint32_t      data_mask,
+    std::uint8_t       check_mask)
+{
+  access(
+      [&](core::machine& machine) {
+        auto* const hook =
+            dynamic_cast<periph::stm32::ecc_error_injector*>(machine.model(peripheral));
+        if(hook == nullptr)
+        {
+          throw model_error(peripheral, "", 0);
+        }
+        hook->inject_ecc_error(address, data_mask, check_mask);
+      },
+      {.lands = true});
+}
+
 auto machine_handle::gpio_alternate(std::string const& peripheral, std::uint8_t pin) const
     -> std::uint8_t
 {

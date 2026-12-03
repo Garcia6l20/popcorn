@@ -1747,6 +1747,25 @@ public:
           bool               double_error);
 
   /**
+   * @brief Makes a word of an SRAM hold an ECC error, through the RAMCFG ECC hook.
+   * @param peripheral RAMCFG name.
+   * @param address Absolute bus address of the word.
+   * @param data_mask Data bits to flip.
+   * @param check_mask Check bits to flip, bits 0 to 6.
+   * @throws std::invalid_argument when @p address is not an aligned word in the ECC range of an
+   *         SRAM of the part, or @p check_mask has a bit above bit 6.
+   * @throws model_error when the peripheral's model is not the built-in RAMCFG, with register
+   *         `MxCR` when `ECCE` of the SRAM x is clear, or `MxISR` when the word already holds an
+   *         error.
+   */
+  [[= py::doc{"Make a word of an SRAM of the built-in RAMCFG hold an ECC error."}]] void
+      ramcfg_inject_ecc_error(
+          std::string const& peripheral,
+          std::uint32_t      address,
+          std::uint32_t      data_mask,
+          std::uint8_t       check_mask);
+
+  /**
    * @brief The die temperature of the machine-level analog source.
    * @return Degrees Celsius.
    * @throws model_error when the machine has no `ANALOG` source.

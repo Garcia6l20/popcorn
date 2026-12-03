@@ -19,6 +19,7 @@
 #include <memory>
 #include <meta>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -93,15 +94,26 @@ auto entry_from(entry_records const& records, std::uint32_t word) -> std::size_t
   return low;
 }
 
-void append_entry(entry_records& records, ecc::entry const& one)
+void store_entry(std::byte* at, ecc::entry const& one)
 {
-  auto const end = records.size();
-  records.resize(end + entry_bytes);
-  auto* at = records.data() + end;
   std::memcpy(at, &one.word, 4);
   std::memcpy(at + 4, &one.raw, 4);
   std::memcpy(at + 8, &one.stored, 1);
   std::memcpy(at + 9, &one.kind, 1);
+}
+
+void append_entry(entry_records& records, ecc::entry const& one)
+{
+  auto const end = records.size();
+  records.resize(end + entry_bytes);
+  store_entry(records.data() + end, one);
+}
+
+void insert_entry(entry_records& records, std::size_t index, ecc::entry const& one)
+{
+  records.insert(
+      records.begin() + static_cast<std::ptrdiff_t>(entry_bytes * index), entry_bytes, std::byte{});
+  store_entry(records.data() + entry_bytes * index, one);
 }
 
 constexpr auto system_reset(reset_kind kind) -> bool
@@ -215,12 +227,13 @@ struct group_refs
  *        reports it again. A word write drops the entry, and a byte or halfword write reads the
  *        word, reports a double error, then drops the entry. An access through the Secure alias
  *        reaches the entry of its physical word, and no DMA grant covers an entry word. The test
- *        hook of ecc_error_injector reports an error as such a read does, and does nothing while
- *        `ECCE` of the SRAM is clear, as a silicon read returns the raw value then. A report sets
- *        `SEDC` for a single error only with `SEIE` set and no `SEDC` set, and `DED` for a double
- *        error only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR` and `DEAR` latch the bus
- *        address of the word as the access issued it, word aligned, only with `ALE` set when the
- *        flag sets.
+ *        hook raise_ecc_error of ecc_error_injector reports an error as such a read does, and does
+ *        nothing while `ECCE` of the SRAM is clear, as a silicon read returns the raw value then.
+ *        The hook inject_ecc_error makes an entry as the decode at an `ECCE` set does. A report
+ *        sets `SEDC` for a single error only with `SEIE` set and no `SEDC` set, and `DED` for a
+ *        double error only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR` and `DEAR` latch
+ *        the bus address of the word as the access issued it, word aligned, only with `ALE` set
+ *        when the flag sets.
  *        The maskable interrupt `RAMCFG_IRQn` is the OR over the SRAMs of `SEIE & SEDC` and of
  *        `DEIE & !ECCNMI & DED`, and `ECCNMI & DED` raises the non-maskable interrupt. The write
  *        protection words `WPR1` and `WPR2` only gain bits, a write ORs in and a write of 0 clears
@@ -375,13 +388,18 @@ struct group_refs
  * - The STM32H5 SRAM3 check bytes are hidden: its block keeps what the firmware writes to it with
  *   `ECCE` clear, inferred, and an edit there makes no ECC error at the next `ECCE` set, inferred.
  *   RM0481 6.3.2 says the area "can be read and written for ECC user test purpose" with `ECCE`
- *   clear, which may mean the edit acts as on the STM32U5.
+ *   clear.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
  *   filtered view write is refused as a CPU write.
  * - A read through a filtered view, such as `m.mem.secure` or `m.mem.nonsecure`, reports an ECC
  *   error as a CPU read does, and a write through it drops the error as a CPU write does.
+ * - `inject_ecc_error` flips any data and check bits of a word of an ECC range while `ECCE` is
+ *   set and leaves the error the test procedure of RM0456 6.3.2 and RM0481 6.3.2 leaves, so the
+ *   next CPU or DMA read reports it. It refuses a word that already holds an error.
+ * - An `inject_ecc_error` while `SRAMER` erases the SRAM makes an error over the zeroed word that
+ *   the erase end keeps, as a debugger write during the erase lands and survives.
  */
 class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
                      public bus_reset_listener,
@@ -400,6 +418,8 @@ public:
   void on_poked(std::uint32_t offset) override;
   void load(std::span<std::byte const> in) override;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
+  void inject_ecc_error(std::uint32_t address, std::uint32_t data_mask, std::uint8_t check_mask)
+      override;
   [[nodiscard]] auto check_bytes(std::size_t group) const -> std::vector<std::uint8_t> override;
   [[nodiscard]] auto entries(std::size_t group) const -> std::vector<ecc::entry> override;
   [[nodiscard]] auto entry_reads(std::size_t group) const -> std::uint64_t override;
@@ -1156,6 +1176,10 @@ void ramcfg::materialise_check(std::size_t group)
   }
   for(std::size_t index = 0; index < entry_count(entries); ++index)
   {
+    if(not entry_live(entries, index))
+    {
+      continue;
+    }
     auto const    one  = entry_at(entries, index);
     auto const    kind = static_cast<ecc::syndrome_kind>(one.kind);
     std::uint32_t now  = 0;
@@ -1601,6 +1625,73 @@ void ramcfg::raise_ecc_error(std::string_view sram, std::uint32_t address, bool 
         std::format("an SRAM with ECC of the part, one of SRAM2, SRAM3 or BKPSRAM, not {}", sram));
   }
   flag_ecc_error(found->index, address, double_error);
+}
+
+void ramcfg::inject_ecc_error(
+    std::uint32_t address,
+    std::uint32_t data_mask,
+    std::uint8_t  check_mask)
+{
+  if(check_mask > 0x7fu)
+  {
+    throw std::invalid_argument(std::format("an ECC check mask has 7 bits, not {:#x}", check_mask));
+  }
+  auto const  physical = std::uint64_t{physical_of(aliases_, address)};
+  std::size_t group    = 0;
+  for(std::size_t index = 1; index <= groups and group == 0; ++index)
+  {
+    auto const start = physical_start_[index];
+    if(physical >= start and physical < start + std::uint64_t{4} * ecc_words(index))
+    {
+      group = index;
+    }
+  }
+  if(group == 0 or address % 4 != 0)
+  {
+    throw std::invalid_argument(
+        std::format("{:#010x} is not an aligned word in the ECC range of an SRAM", address));
+  }
+  auto const& g       = group_[group];
+  auto&       entries = state_.entries[group];
+  auto const  word    = static_cast<std::uint32_t>((physical - physical_start_[group]) / 4);
+  auto const  index   = entry_from(entries, word);
+  if(get(regs_, g.ecce) == 0)
+  {
+    throw model_error(desc_.name, std::format("M{}CR", group), g.control.offset);
+  }
+  if(index < entry_count(entries)
+     and entry_word(entries, index) == word
+     and entry_live(entries, index))
+  {
+    throw model_error(desc_.name, std::format("M{}ISR", group), g.status.offset);
+  }
+  auto const               at = static_cast<popcorn::address>(g.erase_start + 4 * word);
+  std::array<std::byte, 4> bytes{};
+  if(not ctx_.services.read_block(at, bytes, initiator::debugger))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  std::uint32_t stored_word = 0;
+  std::memcpy(&stored_word, bytes.data(), 4);
+  auto const raw     = stored_word ^ data_mask;
+  auto const stored  = static_cast<std::uint8_t>(ecc::code(stored_word) ^ check_mask);
+  auto const meaning = ecc::decode(raw, stored);
+  auto const left =
+      meaning.kind == ecc::syndrome_kind::data_bit ? raw ^ (std::uint32_t{1} << meaning.bit) : raw;
+  std::memcpy(bytes.data(), &left, 4);
+  if(not write_through(ctx_.services, at, bytes))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  if(meaning.kind == ecc::syndrome_kind::none)
+  {
+    return;
+  }
+  insert_entry(
+      entries, index,
+      {.word = word, .raw = raw, .stored = stored, .kind = std::to_underlying(meaning.kind)});
+  index_entries(group);
+  ctx_.services.memory_policy_changed();
 }
 
 void ramcfg::reset(register_file&, reset_kind kind)

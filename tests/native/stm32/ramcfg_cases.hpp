@@ -3507,3 +3507,409 @@ TEST_CASE(
     CHECK(errors.front().word == 0);
   }
 }
+
+namespace ramcfg_cases
+{
+struct read_outcome
+{
+  std::uint32_t value{};
+  std::uint32_t status{};
+  std::uint32_t single{};
+  std::uint32_t dual{};
+
+  friend auto operator==(read_outcome const&, read_outcome const&) -> bool = default;
+};
+
+inline auto cpu_read(bench const& b, unsigned group, std::uint32_t at) -> read_outcome
+{
+  b.write(group, "IER", seie | deie);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  return {
+      .value  = static_cast<std::uint32_t>(b.reg("r2")),
+      .status = b.read(group, "ISR") & (sedc | ded),
+      .single = b.read(group, "SEAR"),
+      .dual   = b.read(group, "DEAR")};
+}
+
+inline void injected(
+    bench const&  b,
+    unsigned      group,
+    std::uint32_t at,
+    std::uint32_t written,
+    std::uint32_t data_mask,
+    std::uint8_t  check_mask = 0)
+{
+  b.write(group, "CR", ecce | ale);
+  b.put(at, written);
+  b.injector().inject_ecc_error(at, data_mask, check_mask);
+}
+
+inline auto state_bytes(bench const& b) -> std::size_t
+{
+  auto const data = b.f->target->snapshot().data();
+  auto const found =
+      std::ranges::find(data.models, std::string_view{"RAMCFG"}, &core::snapshot_part::owner);
+  REQUIRE(found != data.models.end());
+  return found->data.size();
+}
+
+inline auto bkpsram_start(bench const& b) -> std::uint32_t
+{
+  auto const& regions = b.f->target->description().regions;
+  auto const  found =
+      std::ranges::find(regions, std::string_view{"BKPSRAM_NS"}, &popcorn::region_desc::name);
+  REQUIRE(found != regions.end());
+  return static_cast<std::uint32_t>(found->start);
+}
+}
+
+TEST_CASE(
+    "the injection hook leaves the entry, the memory and the read outcome the reference manual "
+    "procedure leaves, for single, miscorrected, raw, double and undetected data errors in "
+    "SRAM2 and SRAM3")
+{
+  using ramcfg_cases::bench;
+  constexpr std::uint32_t word = 0x1234'5678;
+  for(unsigned const group : {2u, 3u})
+  {
+    for(std::uint32_t const mask : {1u, 1u << 17, 3u, 7u, 0xFu, 0x4000'0003u, 0x8000'0001u})
+    {
+      CAPTURE(group);
+      CAPTURE(mask);
+      bench const procedure;
+      bench const hook;
+      auto const  at =
+          (group == 2 ? procedure.spec.sram2_start : procedure.spec.sram3_start) + 0x7FC;
+      ramcfg_cases::inject(
+          procedure, group, at, word, mask, ramcfg_cases::ecce | ramcfg_cases::ale);
+      ramcfg_cases::injected(hook, group, at, word, mask);
+      auto const made = ramcfg_cases::shadow(hook).entries(group);
+      CHECK(made == ramcfg_cases::shadow(procedure).entries(group));
+      CHECK(made.size() == (mask == 0xFu ? 0u : 1u));
+      CHECK(hook.word(at) == procedure.word(at));
+      CHECK(ramcfg_cases::shadow(hook).check_bytes(group).empty());
+      CHECK(
+          ramcfg_cases::cpu_read(hook, group, at) == ramcfg_cases::cpu_read(procedure, group, at));
+      CHECK(hook.read(group, "SEAR") + hook.read(group, "DEAR") == (mask == 0xFu ? 0u : at));
+    }
+  }
+}
+
+TEST_CASE(
+    "the injection hook flips check bits: one is a single error with the word raw, two or one "
+    "with a data bit a double error, and a check mask equal to the data column makes no error "
+    "with the flipped word in memory")
+{
+  using popcorn::periph::stm32::ecc::code;
+  using popcorn::periph::stm32::ecc::syndrome_kind;
+  constexpr std::uint32_t word = 0x0F0F'1234;
+  struct leg
+  {
+    std::uint32_t data;
+    std::uint8_t  check;
+    syndrome_kind kind;
+    std::uint32_t memory;
+    std::uint32_t status;
+  };
+  for(auto const& [data, check, kind, memory, status] : {
+          leg{0,        1,    syndrome_kind::single_raw,   word,              ramcfg_cases::sedc},
+          leg{0,        0x40, syndrome_kind::single_raw,   word,              ramcfg_cases::sedc},
+          leg{0,        3,    syndrome_kind::double_error, word,              ramcfg_cases::ded },
+          leg{1,        1,    syndrome_kind::double_error, word ^ 1u,         ramcfg_cases::ded },
+          leg{1,        0x43, syndrome_kind::none,         word ^ 1u,         0                 },
+          leg{1u << 31, 0x0d, syndrome_kind::none,         word ^ (1u << 31), 0                 },
+  })
+  {
+    CAPTURE(data);
+    CAPTURE(check);
+    ramcfg_cases::bench const b;
+    auto const                at = b.spec.sram2_start + 0x1000;
+    ramcfg_cases::injected(b, 2, at, word, data, check);
+    auto const made = ramcfg_cases::shadow(b).entries(2);
+    if(kind == syndrome_kind::none)
+    {
+      CHECK(made.empty());
+    }
+    else
+    {
+      REQUIRE(made.size() == 1);
+      CHECK(made[0].word == 0x400);
+      CHECK(made[0].raw == (word ^ data));
+      CHECK(made[0].stored == static_cast<std::uint8_t>(code(word) ^ check));
+      CHECK(ramcfg_cases::kind_of(made[0]) == kind);
+    }
+    CHECK(b.word(at) == memory);
+    auto const read = ramcfg_cases::cpu_read(b, 2, at);
+    CHECK(read.value == memory);
+    CHECK(read.status == status);
+  }
+}
+
+TEST_CASE(
+    "a check bit injected into SRAM3 reaches its check byte at the next ECCE clear, in the "
+    "STM32U5 block, and a block edit by the procedure leaves the same entry")
+{
+  using popcorn::periph::stm32::ecc::code;
+  constexpr std::uint32_t   word = 0x1234'5678;
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.sram3_start + 4;
+  ramcfg_cases::injected(b, 3, at, word, 0, 1);
+  auto const made = ramcfg_cases::shadow(b).entries(3);
+  REQUIRE(made.size() == 1);
+  ramcfg_cases::clear_ecce(b, 3);
+  CHECK(ramcfg_cases::check_byte(b, 1) == (code(word) ^ 1u));
+  CHECK(ramcfg_cases::block_byte(b, 1) == (b.spec.sram3_plain ? (code(word) ^ 1u) : 0u));
+  CHECK(b.word(at) == word);
+  if(b.spec.sram3_plain)
+  {
+    ramcfg_cases::bench const procedure;
+    procedure.write(3, "CR", ramcfg_cases::ecce);
+    procedure.put(at, word);
+    ramcfg_cases::clear_ecce(procedure, 3);
+    ramcfg_cases::set_block_byte(procedure, 1, static_cast<std::uint8_t>(code(word) ^ 1u));
+    procedure.write(3, "CR", ramcfg_cases::ecce);
+    CHECK(ramcfg_cases::shadow(procedure).entries(3) == made);
+  }
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK(ramcfg_cases::shadow(b).entries(3) == made);
+}
+
+TEST_CASE(
+    "the injection hook takes a word through the Secure alias and a BKPSRAM word, and the read "
+    "through the Non-secure address reports it")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.sram2_start + 0x40;
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.put(at, 0x5555'aaaa);
+  b.injector().inject_ecc_error(at + 0x1000'0000, 1u << 5, 0);
+  auto const made = ramcfg_cases::shadow(b).entries(2);
+  REQUIRE(made.size() == 1);
+  CHECK(made[0].word == 0x10);
+  auto const read = ramcfg_cases::cpu_read(b, 2, at);
+  CHECK(read.value == 0x5555'aaaa);
+  CHECK(read.status == ramcfg_cases::sedc);
+  CHECK(read.single == at);
+
+  auto const backup = ramcfg_cases::bkpsram_start(b);
+  b.write(5, "CR", ramcfg_cases::ecce);
+  b.put(backup + 8, 0x0101'0101);
+  b.injector().inject_ecc_error(backup + 8, 3, 0);
+  REQUIRE(ramcfg_cases::shadow(b).entries(5).size() == 1);
+  CHECK(ramcfg_cases::shadow(b).entries(5)[0].word == 2);
+  CHECK(b.word(backup + 8) == (0x0101'0101u ^ 3u));
+}
+
+TEST_CASE(
+    "the injection hook refuses a word with ECCE clear or already in error with a model error, "
+    "and an unaligned word, SRAM1, the SRAM3 part without ECC, its check byte block and a check "
+    "mask above 7 bits with invalid_argument, each changing nothing")
+{
+  ramcfg_cases::bench const b;
+  auto&                     hook  = b.injector();
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                at    = b.spec.sram2_start + 0x200;
+  b.put(at, 0x1111'1111);
+  try
+  {
+    hook.inject_ecc_error(at, 1, 0);
+    FAIL("ECCE clear took the injection");
+  }
+  catch(popcorn::model_error const& error)
+  {
+    CHECK(error.reg() == "M2CR");
+  }
+  CHECK(b.word(at) == 0x1111'1111);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  CHECK(probe.entries(2).empty());
+  for(std::uint32_t const bad :
+      {at + 1, at + 2, b.spec.sram1_start + 0x200, b.spec.sram3_start + 0x4'0000,
+       b.spec.storage_start, b.spec.storage_start + 0xFFFC, std::uint32_t{0x0800'0000}})
+  {
+    CAPTURE(bad);
+    CHECK_THROWS_AS(hook.inject_ecc_error(bad, 1, 0), std::invalid_argument);
+  }
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK_THROWS_AS(hook.inject_ecc_error(b.spec.storage_start, 1, 0), std::invalid_argument);
+  CHECK_THROWS_AS(hook.inject_ecc_error(at, 0, 0x80), std::invalid_argument);
+  CHECK(probe.entries(2).empty());
+  CHECK(probe.entries(3).empty());
+  CHECK(b.word(at) == 0x1111'1111);
+  hook.inject_ecc_error(at, 1, 0);
+  try
+  {
+    hook.inject_ecc_error(at, 3, 0);
+    FAIL("a word in error took a second injection");
+  }
+  catch(popcorn::model_error const& error)
+  {
+    CHECK(error.reg() == "M2ISR");
+  }
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(probe.entries(2)[0].raw == 0x1111'1110);
+  CHECK(b.word(at) == 0x1111'1111);
+  hook.inject_ecc_error(at + 4, 3, 0);
+  CHECK(probe.entries(2).size() == 2);
+}
+
+TEST_CASE(
+    "an injection into a word whose error a CPU write dropped makes a new error, which the next "
+    "read reports and the next write drops")
+{
+  using ramcfg_cases::bench;
+  bench const b;
+  auto const& probe = ramcfg_cases::shadow(b);
+  auto const  first = b.spec.sram2_start + 0x100;
+  auto const  next  = first + 4;
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.put(first, 0x2222'2222);
+  b.put(next, 0x3333'3333);
+  b.injector().inject_ecc_error(first, 1, 0);
+  b.injector().inject_ecc_error(next, 1, 0);
+  REQUIRE(b.cpu(bench::str_word, next, 0x3333'3333).reason == popcorn::stop_reason::user);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.injector().inject_ecc_error(next, 3, 0);
+  REQUIRE(probe.entries(2).size() == 2);
+  auto const read = ramcfg_cases::cpu_read(b, 2, next);
+  CHECK(read.value == 0x3333'3330);
+  CHECK(read.status == ramcfg_cases::ded);
+  CHECK(read.dual == next);
+  REQUIRE(b.cpu(bench::str_word, next, 0x4444'4444).reason == popcorn::stop_reason::user);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(probe.entries(2)[0].word == 0x40);
+  REQUIRE(b.cpu(bench::str_word, first, 0x2222'2222).reason == popcorn::stop_reason::user);
+  CHECK(probe.entries(2).empty());
+}
+
+TEST_CASE(
+    "an injection into a page the CPU read before is reported by the next CPU read of the word")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.sram2_start + 0x2400;
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.put(at, 0x7777'0000);
+  auto const clean = ramcfg_cases::cpu_read(b, 2, at);
+  REQUIRE(clean.status == 0);
+  b.injector().inject_ecc_error(at, 3, 0);
+  auto const read = ramcfg_cases::cpu_read(b, 2, at);
+  CHECK(read.value == 0x7777'0003);
+  CHECK(read.status == ramcfg_cases::ded);
+  CHECK(read.dual == at);
+}
+
+TEST_CASE(
+    "raise_ecc_error and an injected error on one word share one flag: a set DED blocks both, "
+    "CDED lets the next read set it again")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.sram2_start + 0x880;
+  ramcfg_cases::injected(b, 2, at, 0x0ff0'0ff0, 3);
+  b.write(2, "IER", ramcfg_cases::deie);
+  b.injector().raise_ecc_error("SRAM2", at, true);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::ded);
+  CHECK(b.read(2, "DEAR") == at);
+  b.injector().raise_ecc_error("SRAM2", at + 4, true);
+  CHECK(b.read(2, "DEAR") == at);
+  auto read = ramcfg_cases::cpu_read(b, 2, at);
+  CHECK(read.status == ramcfg_cases::ded);
+  b.write(2, "ICR", ramcfg_cases::ded);
+  CHECK(b.read(2, "ISR") == 0);
+  read = ramcfg_cases::cpu_read(b, 2, at);
+  CHECK(read.status == ramcfg_cases::ded);
+  CHECK(read.dual == at);
+  CHECK(ramcfg_cases::shadow(b).entries(2).size() == 1);
+}
+
+TEST_CASE("a snapshot with an injected error restores it into a fresh machine, read as injected")
+{
+  std::vector<std::byte>                          saved;
+  ramcfg_cases::read_outcome                      expected;
+  std::vector<popcorn::periph::stm32::ecc::entry> made;
+  {
+    ramcfg_cases::bench const b;
+    auto const                at = b.spec.sram3_start + 0x100;
+    ramcfg_cases::injected(b, 3, at, 0xabcd'0123, 1u << 12, 2);
+    made = ramcfg_cases::shadow(b).entries(3);
+    REQUIRE(made.size() == 1);
+    b.write(3, "IER", ramcfg_cases::seie | ramcfg_cases::deie);
+    saved    = b.encoded();
+    expected = ramcfg_cases::cpu_read(b, 3, at);
+  }
+  ramcfg_cases::bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  CHECK(ramcfg_cases::shadow(fresh).entries(3) == made);
+  CHECK(expected.status == ramcfg_cases::ded);
+  CHECK(ramcfg_cases::cpu_read(fresh, 3, fresh.spec.sram3_start + 0x100) == expected);
+}
+
+TEST_CASE(
+    "1000 injections into a word a CPU write then clears leave the RAMCFG state no larger than "
+    "after the first")
+{
+  using ramcfg_cases::bench;
+  bench const b;
+  auto const  kept = b.spec.sram2_start + 0x20;
+  auto const  at   = kept + 4;
+  b.write(2, "CR", ramcfg_cases::ecce);
+  b.injector().inject_ecc_error(kept, 1, 0);
+  b.injector().inject_ecc_error(at, 1, 0);
+  REQUIRE(b.cpu(bench::str_word, at, 0).reason == popcorn::stop_reason::user);
+  auto const size = ramcfg_cases::state_bytes(b);
+  for(int pass = 0; pass < 1000; ++pass)
+  {
+    b.injector().inject_ecc_error(at, 1, 0);
+    REQUIRE(b.cpu(bench::str_word, at, 0).reason == popcorn::stop_reason::user);
+  }
+  CHECK(ramcfg_cases::shadow(b).entries(2).size() == 1);
+  CHECK(ramcfg_cases::state_bytes(b) <= size);
+}
+
+TEST_CASE(
+    "a word whose double error a CPU write of the read value dropped reads clean after ECCE is "
+    "cleared and set again, while the other error of the SRAM stays")
+{
+  using ramcfg_cases::bench;
+  bench const b;
+  auto const& probe  = ramcfg_cases::shadow(b);
+  auto const  first  = b.spec.sram2_start + 0x500;
+  auto const  second = b.spec.sram2_start + 0x900;
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.put(first, 0x1357'9bdf);
+  b.put(second, 0x2468'ace0);
+  b.injector().inject_ecc_error(first, 3, 0);
+  b.injector().inject_ecc_error(second, 3, 0);
+  auto const read = ramcfg_cases::cpu_read(b, 2, first);
+  REQUIRE(read.status == ramcfg_cases::ded);
+  REQUIRE(b.cpu(bench::str_word, first, read.value).reason == popcorn::stop_reason::user);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.write(2, "ICR", ramcfg_cases::ded);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale);
+  auto const left = probe.entries(2);
+  REQUIRE(left.size() == 1);
+  CHECK(left[0].word == 0x900 / 4);
+  auto const again = ramcfg_cases::cpu_read(b, 2, first);
+  CHECK(again.status == 0);
+  CHECK(again.value == read.value);
+}
+
+TEST_CASE(
+    "an injection while an SRAMER erase runs makes an error over the zeroed word that the erase "
+    "end keeps and the next read reports")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.sram2_start + 0x300;
+  b.put(at, 0xffff'ffff);
+  b.unlock_erase(2);
+  b.write(2, "CR", ramcfg_cases::ecce | ramcfg_cases::ale | ramcfg_cases::sramer);
+  REQUIRE((b.read(2, "ISR") & 0x100u) != 0);
+  REQUIRE(b.word(at) == 0);
+  b.injector().inject_ecc_error(at, 3, 0);
+  b.idle_to(b.first_due());
+  REQUIRE((b.read(2, "ISR") & 0x100u) == 0);
+  REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 1);
+  auto const read = ramcfg_cases::cpu_read(b, 2, at);
+  CHECK(read.value == 3);
+  CHECK(read.status == ramcfg_cases::ded);
+  CHECK(read.dual == at);
+}

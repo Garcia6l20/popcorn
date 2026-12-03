@@ -608,6 +608,39 @@ class PeripheralView:
             self._name, sram, checked_int("address", address, 0xFFFF_FFFF), double
         )
 
+    def inject_ecc_error(self, address: int, data_mask: int = 1, check_mask: int = 0) -> None:
+        """Make the word at `address` hold an ECC error as the test procedure of RM0456 6.3.2 and
+        RM0481 6.3.2 leaves it. Memory takes the stored word XOR `data_mask` and the check byte
+        the code of the stored word XOR `check_mask`, then the word is decoded as setting `ECCE`
+        decodes it: a syndrome of 0 leaves the flipped word with no error, the column of a data
+        bit a single error with the corrected word in memory, any other odd syndrome a single
+        error with the word raw, and an even one a double error with the word raw. One flipped
+        bit is a single error, two a double error. The next CPU or DMA read reports the error
+        as it reports one the procedure left. The call sets no flag. Only the built-in RAMCFG of
+        the STM32U5 and STM32H5 has it.
+
+        Args:
+            address: Absolute bus address of the word, through the Non-secure or the Secure
+                alias, in the ECC range of SRAM2, BKPSRAM or the first 256 KB of SRAM3.
+            data_mask: Data bits to flip, 0 to 2**32 - 1.
+            check_mask: Check bits to flip, 0 to 0x7F.
+
+        Raises:
+            TypeError: An argument is a bool or not an int.
+            ValueError: An argument is out of its range, or `address` is not an aligned word in
+                the ECC range of an SRAM of the part.
+            ModelError: `ECCE` of SRAM x is clear, with `register` `"MxCR"`, the word already
+                holds an error, with `register` `"MxISR"`, or the peripheral's model is not the
+                built-in RAMCFG.
+            MachineRunning: The machine is running, outside its callbacks.
+        """
+        self._access.handle.ramcfg_inject_ecc_error(
+            self._name,
+            checked_int("address", address, 0xFFFF_FFFF),
+            checked_int("data_mask", data_mask, 0xFFFF_FFFF),
+            checked_int("check_mask", check_mask, 0x7F),
+        )
+
     @property
     def temperature(self) -> float:
         """Die temperature in degrees Celsius of the DTS, the value of `m.analog.temperature`.

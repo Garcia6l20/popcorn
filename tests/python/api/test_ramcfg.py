@@ -322,3 +322,93 @@ def test_clearing_ecce_of_sram3_writes_its_check_bytes_into_the_u5_block(
     ramcfg.M3ECCKEYR.write(0x75)
     ramcfg.M3CR.write(0)
     assert m.mem.read(block, 2) == (bytes([0, 0x1A]) if part.startswith("STM32U5") else bytes(2))
+
+
+async def load(m: popcorn.Machine, at: int) -> int:
+    code = 0x2000_0100
+    m.mem.write(code, bytes([0x02, 0x68, 0x00, 0xBE]))
+    m.reg.r0 = at
+    m.reg.pc = code
+    assert (await m.run(for_=us(5))).reason is popcorn.StopReason.USER
+    return m.reg.r2
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), PARTS)
+@pytest.mark.parametrize(
+    ("data_mask", "check_mask", "value", "flags"),
+    [
+        (1, 0, PATTERN, SEDC),
+        (3, 0, PATTERN ^ 3, DED),
+        (0, 1, PATTERN, SEDC),
+        (0xF, 0, PATTERN ^ 0xF, 0),
+    ],
+)
+async def test_an_injected_error_is_reported_by_the_next_firmware_read(
+    part: str, elf: Path, address: int, data_mask: int, check_mask: int, value: int, flags: int
+) -> None:
+    m = machine(part, elf)
+    ramcfg = m.periph.RAMCFG
+    ramcfg.M2CR.write(ECCE | ALE)
+    m.mem.u32[address] = PATTERN
+    assert ramcfg.inject_ecc_error(address, data_mask, check_mask) is None
+    assert ramcfg.M2ISR.read() == 0
+    ramcfg.M2IER.write(SEIE | DEIE)
+    assert await load(m, address) == value
+    assert ramcfg.M2ISR.read() & (SEDC | DED) == flags
+    latched = ramcfg.M2DEAR.read() if flags == DED else ramcfg.M2SEAR.read()
+    assert latched == (address if flags else 0)
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), PARTS)
+def test_the_injection_refuses_bad_arguments_ecce_clear_and_a_word_in_error(
+    part: str, elf: Path, address: int
+) -> None:
+    m = machine(part, elf)
+    ramcfg = m.periph.RAMCFG
+    m.mem.u32[address] = PATTERN
+    with pytest.raises(ModelError) as clear:
+        ramcfg.inject_ecc_error(address)
+    assert clear.value.register == "M2CR"
+    ramcfg.M2CR.write(ECCE)
+    with pytest.raises(TypeError, match="data_mask"):
+        ramcfg.inject_ecc_error(address, True)
+    with pytest.raises(ValueError, match="check_mask"):
+        ramcfg.inject_ecc_error(address, 0, 0x80)
+    with pytest.raises(ValueError, match="data_mask"):
+        ramcfg.inject_ecc_error(address, 1 << 32)
+    with pytest.raises(ValueError, match="aligned word"):
+        ramcfg.inject_ecc_error(address + 2)
+    with pytest.raises(ValueError, match="aligned word"):
+        ramcfg.inject_ecc_error(0x2000_0400)
+    with pytest.raises(ModelError):
+        m.periph.RCC.inject_ecc_error(address)
+    assert m.mem.u32[address] == PATTERN
+    ramcfg.inject_ecc_error(address)
+    with pytest.raises(ModelError) as again:
+        ramcfg.inject_ecc_error(address, 3)
+    assert again.value.register == "M2ISR"
+    assert m.mem.u32[address] == PATTERN
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), PARTS)
+async def test_the_injection_refusal_is_the_same_parked_and_from_a_posted_call_of_a_run(
+    part: str, elf: Path, address: int
+) -> None:
+    m = machine(part, elf)
+    ramcfg = m.periph.RAMCFG
+    with pytest.raises(ModelError) as parked:
+        ramcfg.inject_ecc_error(address)
+    refused: list[str] = []
+
+    def inject() -> None:
+        try:
+            ramcfg.inject_ecc_error(address)
+        except ModelError as error:
+            refused.append(error.register)
+
+    m.loop.post(inject, at=m.time + us(2))
+    assert (await m.run(for_=us(10))).reason is popcorn.StopReason.TIME
+    assert refused == [parked.value.register]
+    async with m.running():
+        with pytest.raises(popcorn.MachineRunning):
+            ramcfg.inject_ecc_error(address)
