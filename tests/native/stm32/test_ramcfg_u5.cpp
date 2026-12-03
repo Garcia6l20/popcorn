@@ -14,22 +14,25 @@ namespace ramcfg_cases
 auto the_rig() -> rig_spec const&
 {
   static rig_spec const spec{
-      .firmware           = "rcc_ll",
-      .desc               = &desc,
-      .reset_reg          = "AHB1RSTR",
-      .plain              = {1, 4},
-      .ecc                = {2, 3, 5},
-      .ecc_names          = {"SRAM2", "SRAM3", "BKPSRAM"},
-      .wait_states        = true,
-      .address            = 0x2003'0400,
-      .sram1_start        = 0x2000'0000,
-      .sram1_size         = 0x3'0000,
-      .sram2_start        = 0x2003'0000,
-      .sram3_start        = 0x2004'0000,
-      .hclk_hz            = 4'000'000,
-      .option_reg         = "OPTR",
-      .sram13_reset       = "SRAM1345_RST",
-      .erase_write_raises = true
+      .firmware                = "rcc_ll",
+      .desc                    = &desc,
+      .reset_reg               = "AHB1RSTR",
+      .plain                   = {1, 4},
+      .ecc                     = {2, 3, 5},
+      .ecc_names               = {"SRAM2", "SRAM3", "BKPSRAM"},
+      .wait_states             = true,
+      .address                 = 0x2003'0400,
+      .sram1_start             = 0x2000'0000,
+      .sram1_size              = 0x3'0000,
+      .sram2_start             = 0x2003'0000,
+      .sram3_start             = 0x2004'0000,
+      .hclk_hz                 = 4'000'000,
+      .option_reg              = "OPTR",
+      .sram13_reset            = "SRAM1345_RST",
+      .erase_write_raises      = true,
+      .storage_start           = 0x200B'0000,
+      .sram3_plain             = true,
+      .write_hangs_after_erase = false
   };
   return spec;
 }

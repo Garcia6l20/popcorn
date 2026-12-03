@@ -15,6 +15,16 @@
 
 namespace popcorn::periph::stm32
 {
+/** @brief What a CPU write into the ECC range of an SRAM does right after `ECCE` was set
+ *         following its erase. */
+enum class ecc_enable_after_erase : std::uint8_t
+{
+  /** @brief It lands. */
+  none,
+  /** @brief Silicon hangs the core and the debug port, the model raises model_error. */
+  cpu_write_hangs,
+};
+
 /** @brief One SRAM of the RAMCFG register map, the registers `M<index>CR` and the ones after. */
 struct ramcfg_sram
 {
@@ -40,6 +50,11 @@ struct ramcfg_sram
   field_name reset_option;
   /** @brief Bytes from the start of the SRAM that ECC covers, 0 for all of it. */
   std::uint32_t ecc_bytes = 0;
+  /** @brief Bytes at the end of the SRAM that hold its check bytes, a BusFault for every access
+   *         while `ECCE` is set, 0 for none. */
+  std::uint32_t storage_bytes = 0;
+  /** @brief A CPU write into the ECC range right after `ECCE` was set following an erase. */
+  ecc_enable_after_erase after_erase = ecc_enable_after_erase::none;
 };
 
 /** @brief What a CPU write into an SRAM does while its software erase runs. */
@@ -92,6 +107,9 @@ struct ramcfg_variant
   std::string_view access_rule;
   /** @brief A CPU write into an SRAM during its software erase. */
   erase_write cpu_write_during_erase = erase_write::survives;
+  /** @brief HCLK cycles after an erase end and after an `ECCE` set during which a CPU write of
+   *         an SRAM with ecc_enable_after_erase::cpu_write_hangs hangs. */
+  std::uint32_t settle_cycles = 0;
 };
 
 inline constexpr std::array<ramcfg_sram, 5> u5_srams{
@@ -115,7 +133,8 @@ inline constexpr std::array<ramcfg_sram, 5> u5_srams{
          0,
          {"OPTR", "SRAM3_ECC"},
          {"OPTR", "SRAM1345_RST"},
-         0x4'0000},
+         0x4'0000,
+         0x1'0000},
      {4, "SRAM4", false, false, "SRAM_SRD_NS", 0, 0, {}, {"OPTR", "SRAM1345_RST"}},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTR", "BKPRAM_ECC"}, {}},
      }
@@ -167,7 +186,9 @@ inline constexpr std::array<ramcfg_sram, 4> h5_srams{
          0,
          {"OPTSR2_CUR", "SRAM3_ECC"},
          {"OPTSR2_CUR", "SRAM13_RST"},
-         0x4'0000},
+         0x4'0000,
+         0x1'0000,
+         ecc_enable_after_erase::cpu_write_hangs},
      {5, "BKPSRAM", true, false, "BKPSRAM_NS", 0, 0, {"OPTSR2_CUR", "BKPRAM_ECC"}, {}},
      }
 };
@@ -189,9 +210,10 @@ inline constexpr ramcfg_variant u59_ramcfg{
 /** @brief STM32H5 RAMCFG, RM0481 6.6, SRAM1 256 KB, SRAM2 64 KB, SRAM3 320 KB and BKPSRAM
  *         (Table 42). */
 inline constexpr ramcfg_variant h5_ramcfg{
-    .srams       = h5_srams,
-    .wait_states = false,
-    .access_rule = "RM0481 6.6"};
+    .srams         = h5_srams,
+    .wait_states   = false,
+    .access_rule   = "RM0481 6.6",
+    .settle_cycles = 100'000};
 
 /**
  * @brief Factory of the RAMCFG model, RM0456 section 6, RM0481 section 6.

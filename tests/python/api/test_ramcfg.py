@@ -168,14 +168,18 @@ ECC_PARTS = (
     ("STM32H573AIIx", PREBUILT / "h573" / "ramcfg_ll.elf", 0x2004_0400),
 )
 PATTERN = 0x1234_5678
+SRAM1_STACK = 0x2002_0000
 
 
-async def ecc_entry(part: str, elf: Path, entry: str) -> popcorn.Machine:
+async def ecc_entry(
+    part: str, elf: Path, entry: str, reason: popcorn.StopReason = popcorn.StopReason.USER
+) -> popcorn.Machine:
     m = popcorn.MachineDescription(part=part, images=[popcorn.Elf(elf)]).machine()
     m.reset()
+    m.reg.sp = SRAM1_STACK
     m.reg.pc = m.sym(entry)
-    stop = await m.run(budget=100_000)
-    assert stop.reason is popcorn.StopReason.USER, stop
+    stop = await m.run(budget=1_000_000)
+    assert stop.reason is reason, stop
     return m
 
 
@@ -216,3 +220,89 @@ async def test_a_double_error_read_with_eccnmi_takes_one_nmi_and_no_interrupt(
     assert m.var("seen_isr").value == DED
     assert m.var("seen_address").value == address
     assert m.var("after_isr").value == 0
+
+
+SRAM3_PARTS = (
+    ("STM32U575ZITxQ", 0x2004_0000, 0x200B_0000),
+    ("STM32U585ZITxQ", 0x2004_0000, 0x200B_0000),
+    ("STM32H562RGVx", 0x2005_0000, 0x2009_0000),
+    ("STM32H563IIKx", 0x2005_0000, 0x2009_0000),
+    ("STM32H573IIKxQ", 0x2005_0000, 0x2009_0000),
+)
+CFSR = 0xE000_ED28
+BFAR = 0xE000_ED38
+
+
+async def store(m: popcorn.Machine, at: int, value: int) -> popcorn.StopReason:
+    code = 0x2000_0100
+    m.mem.write(code, bytes([0x01, 0x60, 0x00, 0xBE]))
+    m.mem.u32[CFSR] = 0xFFFF_FFFF
+    m.reg.r0 = at
+    m.reg.r1 = value
+    m.reg.pc = code
+    return (await m.run(for_=us(5))).reason
+
+
+@pytest.mark.parametrize(("part", "sram3", "block"), SRAM3_PARTS)
+async def test_the_sram3_check_byte_block_is_ram_with_ecce_clear_and_a_bus_fault_with_ecce_set(
+    part: str, sram3: int, block: int
+) -> None:
+    m = popcorn.MachineDescription(part=part, images=[]).machine()
+    m.reset()
+    m.periph.RCC.AHB1ENR.RAMCFGEN = 1
+    assert block - sram3 == (0x7_0000 if part.startswith("STM32U5") else 0x4_0000)
+    for at in (block, block + 0xFFFC, block - 4):
+        assert await store(m, at, 0x11) is popcorn.StopReason.USER
+        assert m.mem.u32[at] == 0x11
+    m.periph.RAMCFG.M3CR.write(ECCE)
+    for at in (block, block + 0xFFFC):
+        assert await store(m, at, 0x22) is popcorn.StopReason.FAULT
+        assert m.mem.u32[CFSR] == 0x8200
+        assert m.mem.u32[BFAR] == at
+        assert m.mem.u32[at] == 0x11
+    assert await store(m, block - 4, 0x33) is popcorn.StopReason.USER
+    assert m.mem.u32[block - 4] == 0x33
+    assert await store(m, block + 0x1_0000, 0x44) is popcorn.StopReason.FAULT
+
+
+SRAM3_ECC_PARTS = (
+    ("STM32U575QGIx", PREBUILT / "ramcfg_ll.elf", 0x2004_0000, 0x200B_0000),
+    ("STM32H573AIIx", PREBUILT / "h573" / "ramcfg_ll.elf", 0x2005_0000, 0x2009_0000),
+)
+
+
+@pytest.mark.parametrize(("part", "elf", "sram3", "block"), SRAM3_ECC_PARTS)
+@pytest.mark.parametrize(("entry", "offset"), [("sram3_first", 0), ("sram3_last", 0x3_FFFC)])
+async def test_the_reference_manual_procedure_on_the_first_and_last_sram3_ecc_word(
+    part: str, elf: Path, sram3: int, block: int, entry: str, offset: int
+) -> None:
+    m = await ecc_entry(part, elf, entry)
+    assert m.var("value").value == PATTERN
+    assert m.var("irqs").value == 1
+    assert m.var("seen_isr").value == SEDC
+    assert m.var("seen_address").value == sram3 + offset
+    assert m.mem.u32[sram3 + offset] == PATTERN
+
+
+@pytest.mark.parametrize(("part", "elf", "sram3", "block"), SRAM3_ECC_PARTS)
+async def test_firmware_reading_the_check_byte_block_after_setting_ecce_takes_a_precise_bus_fault(
+    part: str, elf: Path, sram3: int, block: int
+) -> None:
+    m = await ecc_entry(part, elf, "storage", popcorn.StopReason.FAULT)
+    assert m.var("value").value == PATTERN
+    assert m.mem.u32[CFSR] == 0x8200
+    assert m.mem.u32[BFAR] == block + 4
+
+
+@pytest.mark.parametrize(("part", "elf", "sram3", "block"), SRAM3_ECC_PARTS)
+async def test_firmware_writing_sram3_right_after_its_erase_and_ecce_stops_on_the_h5(
+    part: str, elf: Path, sram3: int, block: int
+) -> None:
+    if part.startswith("STM32H5"):
+        with pytest.raises(ModelError):
+            await ecc_entry(part, elf, "erase_write")
+    else:
+        m = await ecc_entry(part, elf, "erase_write")
+        assert m.mem.u32[sram3 + 0x80] == PATTERN
+    m = await ecc_entry(part, elf, "erase_read_write")
+    assert m.mem.u32[sram3 + 0x80] == PATTERN

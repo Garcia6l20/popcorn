@@ -69,6 +69,9 @@ struct rig_spec
   std::string_view         option_reg;
   std::string_view         sram13_reset;
   bool                     erase_write_raises;
+  std::uint32_t            storage_start;
+  bool                     sram3_plain;
+  bool                     write_hangs_after_erase;
 };
 
 auto the_rig() -> rig_spec const&;
@@ -812,17 +815,6 @@ TEST_CASE("the erase key relocks when the erase ends")
   b.write(2, "CR", ramcfg_cases::sramer);
   CHECK(b.read(2, "CR") == 0);
   CHECK(b.events().empty());
-}
-
-TEST_CASE("an SRAM3 erase then ECCE then an immediate CPU write raises nothing in this model")
-{
-  ramcfg_cases::bench const b{true};
-  b.fill(b.spec.sram3_start, 0x2000, 0xFFFF'FFFF);
-  b.erase(3);
-  b.idle_to(b.first_due());
-  b.write(3, "CR", ramcfg_cases::ecce);
-  CHECK_NOTHROW(b.put(b.spec.sram3_start, 0x1234'5678));
-  CHECK(b.word(b.spec.sram3_start) == 0x1234'5678);
 }
 
 TEST_CASE("an erase of one SRAM leaves the others, SRAM1 and SRAM3 sizes follow the line")
@@ -2372,8 +2364,9 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a DMA block grant taken in the SRAM3 tail without ECC stops at the ECC range, so a later DMA "
-    "read of an SRAM3 error word is counted and a later DMA write drops it")
+    "a DMA block grant taken in the STM32U5 SRAM3 part without ECC stops at the ECC range, so a "
+    "later DMA read of an SRAM3 error word is counted and a later DMA write drops it, and on the "
+    "STM32H5 the same tail is the check byte block, refused")
 {
   ramcfg_cases::bench const b;
   auto const&               probe = ramcfg_cases::shadow(b);
@@ -2384,11 +2377,11 @@ TEST_CASE(
   constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
   std::vector<std::byte> block(16);
   auto&                  bus = b.ramcfg_services();
-  REQUIRE(bus.read_block(tail, block, dma));
+  CHECK(bus.read_block(tail, block, dma).has_value() == b.spec.sram3_plain);
   REQUIRE(bus.read_block(at, block, dma));
   CHECK(probe.entry_reads(3) == 1);
   std::vector<std::byte> const zeros(16);
-  REQUIRE(bus.write_block(tail, zeros, dma).has_value());
+  CHECK(bus.write_block(tail, zeros, dma).has_value() == b.spec.sram3_plain);
   REQUIRE(bus.write_block(at, zeros, dma).has_value());
   CHECK(probe.entries(3).empty());
 }
@@ -2701,4 +2694,583 @@ TEST_CASE("a snapshot keeps a half-entered key sequence, an open lock and the fl
   CHECK(fresh.read(2, "CR") == 0);
   fresh.write(3, "CR", 0);
   CHECK(fresh.read(3, "CR") == 0);
+}
+
+namespace ramcfg_cases
+{
+constexpr std::uint16_t ldr_byte      = 0x7802;
+constexpr std::uint32_t storage_bytes = 0x1'0000;
+constexpr std::uint64_t settle_cycles = 100'000;
+
+inline auto settle_ps(std::uint64_t hz) -> std::uint64_t
+{
+  return (settle_cycles * 1'000'000'000'000u + hz - 1) / hz;
+}
+
+inline void erased_sram3(bench const& b)
+{
+  b.erase(3);
+  b.idle_to(b.first_due());
+  REQUIRE(b.read(3, "ISR") == 0);
+}
+
+inline auto hangs(bench const& b, std::uint32_t at, std::uint32_t value) -> bool
+{
+  popcorn::stop stopped{};
+  try
+  {
+    stopped = b.second(bench::str_word, at, value);
+  }
+  catch(popcorn::model_error const&)
+  {
+    b.f->set("pc", sym(b.spec.firmware, "idle"));
+    return true;
+  }
+  b.f->set("pc", sym(b.spec.firmware, "idle"));
+  REQUIRE(stopped.reason == stop_reason::user);
+  return false;
+}
+}
+
+TEST_CASE("measured: with ECCE of SRAM3 clear its check byte block reads and writes as RAM")
+{
+  ramcfg_cases::bench const b;
+  using bench      = ramcfg_cases::bench;
+  auto const first = b.spec.storage_start;
+  auto const last  = first + ramcfg_cases::storage_bytes - 4;
+  for(auto const at : {first, last})
+  {
+    CAPTURE(at);
+    REQUIRE(b.cpu(bench::str_word, at, 0x1234'5678).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == 0x1234'5678);
+  }
+}
+
+TEST_CASE(
+    "measured: with ECCE of SRAM3 set a CPU read or write of a byte or word at the first, a "
+    "middle and the last word of its check byte block is a precise BusFault at its address, the "
+    "word unchanged")
+{
+  ramcfg_cases::bench const b;
+  using bench      = ramcfg_cases::bench;
+  auto const first = b.spec.storage_start;
+  for(auto const at : {first, first + 0x8000u, first + ramcfg_cases::storage_bytes - 4})
+  {
+    b.put(at, 0xa5a5'a5a5);
+  }
+  b.write(3, "CR", ramcfg_cases::ecce);
+  struct leg
+  {
+    std::uint16_t insn;
+    std::uint32_t at;
+  };
+  for(auto const one : {
+          leg{bench::ldr_word,        first                                  },
+          leg{bench::str_word,        first                                  },
+          leg{ramcfg_cases::ldr_byte, first + 0x8001u                        },
+          leg{bench::str_byte,        first + 0x8001u                        },
+          leg{bench::ldr_word,        first + ramcfg_cases::storage_bytes - 4},
+          leg{bench::str_word,        first + ramcfg_cases::storage_bytes - 4},
+  })
+  {
+    CAPTURE(one.at);
+    CAPTURE(one.insn);
+    REQUIRE(b.cpu(one.insn, one.at, 0x1111'1111).reason == popcorn::stop_reason::fault);
+    CHECK(b.word(bench::cfsr) == bench::precise);
+    CHECK(b.word(bench::bfar) == one.at);
+    CHECK(b.word(one.at & ~3u) == 0xa5a5'a5a5);
+  }
+  CHECK(b.logged.empty());
+}
+
+TEST_CASE(
+    "inferred: with ECCE of SRAM3 set an instruction fetch from its check byte block is a "
+    "BusFault, with ECCE clear the code there runs")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.storage_start + 0x100;
+  REQUIRE(b.f->target->mem().write(at, 2, 0xbe00).has_value());
+  b.f->set("pc", at | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{2}}).reason
+      == popcorn::stop_reason::user);
+  auto const run = [&] {
+    b.f->set("pc", at | 1u);
+    return b.f->run_to_stop({.max_instructions = popcorn::icount{2}}).reason;
+  };
+  b.write(3, "CR", ramcfg_cases::ecce);
+  REQUIRE(run() == popcorn::stop_reason::fault);
+  b.unlock_ecc(3);
+  b.write(3, "CR", 0);
+  REQUIRE(run() == popcorn::stop_reason::user);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  REQUIRE(run() == popcorn::stop_reason::fault);
+  b.f->set("pc", popcorn::testing::sym(b.spec.firmware, "idle"));
+  b.pulse_reset();
+  REQUIRE(run() == popcorn::stop_reason::user);
+}
+
+TEST_CASE(
+    "measured: the word below the check byte block is RAM, outside the ECC range on the STM32U5 "
+    "and the last ECC word on the STM32H5, and a word written there with ECCE clear becomes an "
+    "error at the next ECCE set only on the STM32H5")
+{
+  ramcfg_cases::bench const b;
+  using bench         = ramcfg_cases::bench;
+  auto const below    = b.spec.storage_start - 4;
+  auto const last_ecc = b.spec.sram3_start + 0x3'FFFC;
+  b.write(3, "CR", ramcfg_cases::ecce);
+  for(auto const at : {below, last_ecc})
+  {
+    CAPTURE(at);
+    REQUIRE(b.cpu(bench::str_word, at, 0x0F0F'0F0F).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == 0x0F0F'0F0F);
+  }
+  ramcfg_cases::clear_ecce(b, 3);
+  b.put(below, 0x0F0F'0F0E);
+  b.put(last_ecc, 0x0F0F'0F0E);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  std::vector<std::uint32_t> words;
+  for(auto const& one : ramcfg_cases::shadow(b).entries(3))
+  {
+    words.push_back(one.word);
+  }
+  CHECK(words == std::vector<std::uint32_t>{0xFFFF});
+  CHECK(b.word(last_ecc) == 0x0F0F'0F0F);
+  CHECK(b.word(below) == (b.spec.sram3_plain ? 0x0F0F'0F0Eu : 0x0F0F'0F0Fu));
+}
+
+TEST_CASE(
+    "measured: with ECCE of SRAM3 set a DMA read or write of its check byte block fails and a "
+    "GPDMA copy into it sets DTEF, with ECCE clear the copy completes")
+{
+  ramcfg_cases::bench const b;
+  auto const                block = b.spec.storage_start;
+  constexpr auto            dma   = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  auto&                     bus   = b.ramcfg_services();
+  b.put(b.spec.sram1_start + 0x1000, 0x5a5a'5a5a);
+  b.put(block, 0x1111'1111);
+  CHECK(
+      (b.gpdma_copy(b.spec.sram1_start + 0x1000, block + 0x40, 4) & ramcfg_cases::bench::gpdma_tcf)
+      != 0);
+  CHECK(b.word(block + 0x40) == 0x5a5a'5a5a);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK_FALSE(bus.read(block, 4, dma).has_value());
+  CHECK_FALSE(bus.write(block, 4, 0x2222, dma).has_value());
+  CHECK(
+      (b.gpdma_copy(b.spec.sram1_start + 0x1000, block + 0x80, 4) & ramcfg_cases::bench::gpdma_dtef)
+      != 0);
+  CHECK(b.word(block) == 0x1111'1111);
+  CHECK(b.word(block + 0x80) == 0);
+  std::vector<std::byte> bytes(16);
+  CHECK_FALSE(bus.read_block(block - 8, bytes, dma).has_value());
+  CHECK(bus.read_block(block - 0x40, bytes, dma).has_value());
+  CHECK_FALSE(bus.read_block(block, bytes, dma).has_value());
+  CHECK(b.logged.empty());
+}
+
+TEST_CASE(
+    "the DMA grant of an access below the check byte block stops before it while ECCE is set and "
+    "spans it while ECCE is clear")
+{
+  ramcfg_cases::bench const b;
+  auto&                     firewall = b.ramcfg_firewall();
+  auto const                block    = b.spec.storage_start;
+  constexpr auto            dma      = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  using popcorn::arch::memory_op;
+  CHECK(firewall.allowed_extent(block + 4, 4, dma, memory_op::read).last >= block + 0xFFFF);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  for(auto const op : {memory_op::read, memory_op::write})
+  {
+    CAPTURE(op);
+    auto const below = firewall.allowed_extent(block - 4, 4, dma, op);
+    CHECK(below.last == block - 1);
+    auto const inside = firewall.allowed_extent(block + 4, 4, dma, op);
+    CHECK(inside.first > inside.last);
+    auto const above = firewall.allowed_extent(block + ramcfg_cases::storage_bytes, 4, dma, op);
+    CHECK(above.first == block + ramcfg_cases::storage_bytes);
+  }
+}
+
+TEST_CASE(
+    "an ECCE change of SRAM3 by a bus write, a poke, the option bit at an RCC reset or a reset "
+    "refreshes the check byte block verdict the engine cached")
+{
+  using bench = ramcfg_cases::bench;
+  {
+    bench const b;
+    auto const  at = b.spec.storage_start;
+    REQUIRE(b.cpu(bench::str_word, at, 1).reason == popcorn::stop_reason::user);
+    REQUIRE(b.store(3, "CR", ramcfg_cases::ecce).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::str_word, at, 2).reason == popcorn::stop_reason::fault);
+    b.unlock_ecc(3);
+    REQUIRE(b.store(3, "CR", 0).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::str_word, at, 3).reason == popcorn::stop_reason::user);
+    REQUIRE(b.store(3, "CR", ramcfg_cases::ecce).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::str_word, at, 4).reason == popcorn::stop_reason::fault);
+    b.pulse_reset();
+    REQUIRE(b.cpu(bench::str_word, at, 5).reason == popcorn::stop_reason::user);
+    CHECK(b.word(at) == 5);
+  }
+  {
+    bench const b;
+    auto const  at = b.spec.storage_start;
+    REQUIRE(b.cpu(bench::str_word, at, 1).reason == popcorn::stop_reason::user);
+    auto const offset = b.at(3, "CR") - b.base();
+    b.f->target->peripheral("RAMCFG").poke(offset, ramcfg_cases::ecce);
+    b.f->target->model("RAMCFG")->on_poked(offset);
+    REQUIRE(b.cpu(bench::str_word, at, 2).reason == popcorn::stop_reason::fault);
+  }
+  {
+    auto const& spec = ramcfg_cases::the_rig();
+    bench const b{ramcfg_cases::with_option(spec.desc(), spec.option_reg, "SRAM3_ECC", false)};
+    auto const  at = b.spec.storage_start;
+    REQUIRE(b.cpu(bench::str_word, at, 1).reason == popcorn::stop_reason::fault);
+    b.unlock_ecc(3);
+    REQUIRE(b.store(3, "CR", 0).reason == popcorn::stop_reason::user);
+    REQUIRE(b.cpu(bench::str_word, at, 2).reason == popcorn::stop_reason::user);
+    b.pulse_reset();
+    REQUIRE(b.read(3, "CR") == ramcfg_cases::ecce);
+    REQUIRE(b.cpu(bench::str_word, at, 3).reason == popcorn::stop_reason::fault);
+    CHECK(b.word(at) == 2);
+  }
+}
+
+TEST_CASE("an SRAMER erase with ECCE of SRAM3 set zeroes its check byte block too")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.spec.storage_start + 0x200;
+  b.put(at, 0xa5a5'a5a5);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  b.unlock_erase(3);
+  b.write(3, "CR", ramcfg_cases::ecce | ramcfg_cases::sramer);
+  CHECK(b.read(3, "CR") == (ramcfg_cases::ecce | ramcfg_cases::sramer));
+  CHECK(b.word(at) == 0);
+}
+
+TEST_CASE("a check byte block verdict restored from a snapshot into a fresh machine refuses access")
+{
+  using bench = ramcfg_cases::bench;
+  std::vector<std::byte> saved;
+  {
+    bench const b;
+    b.write(3, "CR", ramcfg_cases::ecce);
+    saved = b.encoded();
+  }
+  bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  REQUIRE(
+      fresh.cpu(bench::str_word, fresh.spec.storage_start, 1).reason
+      == popcorn::stop_reason::fault);
+}
+
+TEST_CASE("an SRAM3 row whose ECC range and check byte block exceed the region fails to build")
+{
+  auto const& spec    = ramcfg_cases::the_rig();
+  auto        variant = spec.write_hangs_after_erase ? popcorn::periph::stm32::h5_ramcfg
+                                                     : popcorn::periph::stm32::u5_ramcfg;
+  std::vector<popcorn::periph::stm32::ramcfg_sram> srams{
+      variant.srams.begin(), variant.srams.end()};
+  auto const sram3 =
+      std::ranges::find(srams, std::size_t{3}, &popcorn::periph::stm32::ramcfg_sram::index);
+  REQUIRE(sram3 != srams.end());
+  sram3->storage_bytes     = 0x7'0000;
+  variant.srams            = srams;
+  auto options             = popcorn::testing::stm32_options();
+  options.models["RAMCFG"] = popcorn::periph::stm32::ramcfg_factory(variant);
+  CHECK_THROWS_WITH_AS(
+      popcorn::testing::stm32_fixture(spec.desc(), spec.firmware, std::move(options)),
+      doctest::Contains("check byte block of SRAM3"), popcorn::config_error);
+}
+
+TEST_CASE(
+    "measured on the STM32H5, inferred absent on the STM32U5: after a SRAMER erase of SRAM3 and "
+    "an ECCE set, an immediate CPU write at offset 0 or 0x80 raises model_error after one "
+    "warning with and without strict_peripherals and is not done")
+{
+  for(bool const strict : {false, true})
+  {
+    for(std::uint32_t const offset : {0u, 0x80u})
+    {
+      CAPTURE(strict);
+      CAPTURE(offset);
+      ramcfg_cases::bench const b{strict};
+      auto const                at = b.spec.sram3_start + offset;
+      ramcfg_cases::erased_sram3(b);
+      b.write(3, "CR", ramcfg_cases::ecce);
+      CHECK(ramcfg_cases::hangs(b, at, 0x1234'5678) == b.spec.write_hangs_after_erase);
+      if(b.spec.write_hangs_after_erase)
+      {
+        CHECK(b.word(at) == 0);
+        REQUIRE(b.logged.size() == 1);
+        CHECK(b.logged.front().reg == "M3CR");
+        CHECK(b.logged.front().message.find("SRAM3") != std::string::npos);
+        CHECK(b.logged.front().message.find("erase") != std::string::npos);
+      }
+      else
+      {
+        CHECK(b.word(at) == 0x1234'5678);
+        CHECK(b.logged.empty());
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "measured: with no erase first, or a CPU read of an SRAM3 register between, the write after "
+    "the ECCE set lands, and inferred: a CPU read of another SRAM's register does too, a "
+    "debugger read does not")
+{
+  using bench = ramcfg_cases::bench;
+  {
+    bench const b;
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+  for(auto const& [group, reg] : std::array<std::pair<unsigned, std::string_view>, 2>{
+          {{3u, "ISR"}, {1u, "CR"}}
+  })
+  {
+    CAPTURE(group);
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    REQUIRE(b.cpu(bench::ldr_word, b.at(group, reg), 0).reason == popcorn::stop_reason::user);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+    CHECK(b.word(b.spec.sram3_start) == 1);
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    std::ignore = b.read(3, "ISR");
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start, 1) == b.spec.write_hangs_after_erase);
+  }
+}
+
+TEST_CASE(
+    "inferred: the write after an SRAM3 erase and ECCE set lands once 100000 HCLK cycles passed "
+    "from the erase end to the set or from the set to the write, and the window ends at its due")
+{
+  using bench    = ramcfg_cases::bench;
+  auto const& sp = ramcfg_cases::the_rig();
+  auto const  ps = ramcfg_cases::settle_ps(sp.hclk_hz);
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.idle(ps);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.idle(ps - 1'000'000);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start, 1) == b.spec.write_hangs_after_erase);
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    auto const set = b.now_ps();
+    if(b.spec.write_hangs_after_erase)
+    {
+      CHECK(std::ranges::contains(b.events(), set + ps));
+    }
+    else
+    {
+      CHECK(b.events().empty());
+    }
+    b.idle_to(set + ps - 1'000'000);
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start, 1) == b.spec.write_hangs_after_erase);
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    b.idle_to(b.now_ps() + ps);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+}
+
+TEST_CASE(
+    "inferred: the SRAM3 erase window of 100000 HCLK cycles follows the HCLK prescaler in force "
+    "at the ECCE set")
+{
+  for(std::uint64_t const divide : {2u, 4u})
+  {
+    CAPTURE(divide);
+    ramcfg_cases::bench const b;
+    if(not b.spec.write_hangs_after_erase)
+    {
+      return;
+    }
+    ramcfg_cases::erased_sram3(b);
+    b.put(b.unit_reg("RCC", "CFGR2"), divide == 2 ? 0x8u : 0x9u);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    auto const set = b.now_ps();
+    CHECK(
+        std::ranges::contains(b.events(), set + ramcfg_cases::settle_ps(b.spec.hclk_hz / divide)));
+    b.idle_to(set + ramcfg_cases::settle_ps(b.spec.hclk_hz / divide) - 1'000'000);
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+}
+
+TEST_CASE(
+    "inferred: during the SRAM3 erase window a DMA write and a debugger write land, an ECCE "
+    "clear ends it so a set after the erase window opens none, and a CPU write past the ECC range "
+    "or into SRAM2 lands")
+{
+  using bench        = ramcfg_cases::bench;
+  constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    REQUIRE(b.ramcfg_services().write(b.spec.sram3_start, 4, 7, dma).has_value());
+    b.put(b.spec.sram3_start + 4, 8);
+    CHECK(b.word(b.spec.sram3_start) == 7);
+    CHECK(b.word(b.spec.sram3_start + 4) == 8);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram2_start, 1));
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start + 8, 1) == b.spec.write_hangs_after_erase);
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    b.unlock_ecc(3);
+    b.write(3, "CR", 0);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.storage_start - 4, 1));
+  }
+  {
+    bench const b;
+    auto const  ps = ramcfg_cases::settle_ps(b.spec.hclk_hz);
+    ramcfg_cases::erased_sram3(b);
+    auto const end = b.now_ps();
+    b.idle_to(end + ps / 2);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    b.unlock_ecc(3);
+    b.write(3, "CR", 0);
+    b.idle_to(end + ps + 1'000'000);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+    CHECK(b.logged.empty());
+  }
+}
+
+TEST_CASE(
+    "a CPU block write into SRAM3 during the erase window raises on the STM32H5, also after a "
+    "CPU block below it left a write grant")
+{
+  ramcfg_cases::bench const b;
+  if(not b.spec.write_hangs_after_erase)
+  {
+    return;
+  }
+  constexpr auto               cpu = popcorn::bus_attrs{.by = popcorn::initiator::cpu};
+  std::vector<std::byte> const block(32, std::byte{0x5a});
+  auto&                        bus = b.ramcfg_services();
+  ramcfg_cases::erased_sram3(b);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  REQUIRE(bus.write_block(b.spec.sram3_start - 0x40, block, cpu).has_value());
+  CHECK_THROWS_AS(
+      std::ignore = bus.write_block(b.spec.sram3_start - 0x10, block, cpu), popcorn::model_error);
+  CHECK(b.word(b.spec.sram3_start) == 0);
+}
+
+TEST_CASE(
+    "inferred: after RAMCFGRST or a system reset an ECCE set inside the window from the erase "
+    "end arms the rule again, one after it does not, and the option bit setting ECCE at a "
+    "reset arms nothing")
+{
+  using bench    = ramcfg_cases::bench;
+  auto const& sp = ramcfg_cases::the_rig();
+  for(bool const pulse : {true, false})
+  {
+    CAPTURE(pulse);
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    if(pulse)
+    {
+      b.pulse_reset();
+    }
+    else
+    {
+      b.reset(popcorn::reset_kind::software);
+    }
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK(ramcfg_cases::hangs(b, b.spec.sram3_start, 1) == b.spec.write_hangs_after_erase);
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.pulse_reset();
+    b.idle(ramcfg_cases::settle_ps(sp.hclk_hz));
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    auto const end = b.now_ps();
+    b.reset(popcorn::reset_kind::power_on);
+    REQUIRE(b.now_ps() < end);
+    b.idle_to(end + 1'000'000);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+  {
+    bench const b{ramcfg_cases::with_option(sp.desc(), sp.option_reg, "SRAM3_ECC", false)};
+    ramcfg_cases::erased_sram3(b);
+    b.reset(popcorn::reset_kind::software);
+    REQUIRE(b.read(3, "CR") == ramcfg_cases::ecce);
+    CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  }
+}
+
+TEST_CASE("a snapshot taken inside the SRAM3 erase window restored into a fresh machine keeps it")
+{
+  using bench = ramcfg_cases::bench;
+  std::vector<std::byte> saved;
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    b.write(3, "CR", ramcfg_cases::ecce);
+    saved = b.encoded();
+  }
+  bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  CHECK(
+      ramcfg_cases::hangs(fresh, fresh.spec.sram3_start, 1) == fresh.spec.write_hangs_after_erase);
+  std::vector<std::byte> later;
+  {
+    bench const b;
+    ramcfg_cases::erased_sram3(b);
+    later = b.encoded();
+  }
+  bench const again{popcorn::testing::no_reset};
+  again.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(later)});
+  again.write(3, "CR", ramcfg_cases::ecce);
+  CHECK(
+      ramcfg_cases::hangs(again, again.spec.sram3_start, 1) == again.spec.write_hangs_after_erase);
+}
+
+TEST_CASE(
+    "inferred: an erase of SRAM3 by its erase option bit at a system reset opens no window, the "
+    "ECCE set and the write right after its end land")
+{
+  auto const&               sp = ramcfg_cases::the_rig();
+  ramcfg_cases::bench const b{
+      ramcfg_cases::with_option(sp.desc(), sp.option_reg, sp.sram13_reset, false)};
+  b.reset(popcorn::reset_kind::software);
+  REQUIRE(b.read(3, "ISR") != 0);
+  b.idle_to(std::ranges::max(b.events()));
+  REQUIRE(b.read(3, "ISR") == 0);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK_FALSE(ramcfg_cases::hangs(b, b.spec.sram3_start, 1));
+  CHECK(b.logged.empty());
 }

@@ -30,6 +30,7 @@ namespace
 {
 constexpr std::size_t   groups            = 5;
 constexpr std::uint32_t option_read       = groups + 1;
+constexpr std::uint32_t settle_end        = option_read + 1;
 constexpr std::uint32_t page_bytes        = 0x400;
 constexpr std::size_t   max_quiet_entries = 4096;
 constexpr std::uint32_t page_words        = page_bytes / 4;
@@ -138,6 +139,8 @@ struct ramcfg_state
   std::array<std::uint64_t, groups + 1>          erase_event{};
   std::array<std::vector<std::byte>, groups + 1> check{};
   std::array<entry_records, groups + 1>          entries{};
+  std::array<std::uint64_t, groups + 1>          erase_end{};
+  std::array<std::uint64_t, groups + 1>          settle_until{};
 
   friend auto operator==(ramcfg_state const&, ramcfg_state const&) -> bool = default;
 };
@@ -145,6 +148,7 @@ struct ramcfg_state
 struct group_refs
 {
   bool                       present{};
+  std::string_view           name;
   bool                       ecc{};
   bool                       write_protect{};
   reg_ref                    control;
@@ -169,6 +173,9 @@ struct group_refs
   address                    erase_start{};
   std::size_t                erase_bytes{};
   std::size_t                ecc_bytes{};
+  address                    storage_start{};
+  std::size_t                storage_bytes{};
+  ecc_enable_after_erase     after_erase{};
   std::optional<option_bits> ecc_option;
   std::optional<option_bits> reset_option;
 };
@@ -224,6 +231,17 @@ struct group_refs
  *        view lands, a filtered view write is refused as a CPU write. Every reset kind and the RCC
  *        reset clear every register and the key locks, and lower the lines. The registers `M6*`
  *        and `M7*`, the SRAM5 and SRAM6 of the STM32U5, stay plain storage.
+ *        ECC covers the first 256 KB of SRAM3 and its last 64 KB hold the check bytes: on the
+ *        STM32U575 and U585 the block at 0x200B0000 after 192 KB without ECC, on the STM32H562,
+ *        H563 and H573 the block at 0x20090000 right after the ECC range. While `ECCE` of SRAM3
+ *        is clear the block reads and writes as RAM. While it is set a CPU read or write of the
+ *        block is a precise BusFault with the address in `BFAR`, an instruction fetch from it a
+ *        BusFault, inferred, and a DMA access fails with a transfer error. On the STM32H5 a CPU
+ *        write into the ECC range of SRAM3 raises `ModelError` after one warning, with or without
+ *        strict_peripherals, while `ECCE` was set less than 100000 HCLK cycles after the end of a
+ *        `SRAMER` erase of SRAM3, from the set until 100000 HCLK cycles later, a CPU or DMA read
+ *        of any RAMCFG register or an `ECCE` clear, the 100000 cycle lengths and the ends
+ *        inferred.
  *
  * @limits ramcfg RAMCFG
  *
@@ -277,13 +295,39 @@ struct group_refs
  *   returns the raw word and takes no BusFault. A halfword write over a double error word sets
  *   `DED`, over a single error word it flags nothing, and either leaves no error. Measured on
  *   SRAM2 of an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
+ * - With `ECCE` of SRAM3 set a CPU read or write of any size at the first, a middle or the last
+ *   word of its check byte block is a precise BusFault, `CFSR` 0x8200, and with `ECCE` clear the
+ *   block is RAM. The STM32U5 part of SRAM3 without ECC, 0x20080000 to 0x200AFFFF, is RAM at both
+ *   `ECCE` values. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
+ *
+ * @group h5 rule "CPU write after an SRAM3 erase and ECCE set"
+ * - After a `SRAMER` erase of SRAM3 and an `ECCE` set, a CPU write into its ECC range with no
+ *   RAMCFG register read between raises `ModelError` after one warning, with or without
+ *   strict_peripherals, and the write is not done. On silicon it hangs the core and the debug
+ *   port until a reset, measured on an STM32H573IIKxQ, 2026-11-17. A RAMCFG register read
+ *   between, no erase first, or a delay after the erase or after the set leave the write
+ *   working, measured.
+ * - The window is 100000 HCLK cycles from the erase end to the `ECCE` set and from the set to the
+ *   write, inferred: a delay of about 100000 loop passes avoided the hang, the threshold was not
+ *   searched. Both lengths are counted at the HCLK of the `ECCE` set, and a rate change after the
+ *   set does not move the end, inferred.
+ * - A CPU or DMA read of any RAMCFG register ends the window, inferred, the measured read named
+ *   no register. A debugger read leaves it.
+ * - An `ECCE` clear ends the window, and a set again after the erase window opens none, inferred.
+ * - An erase of SRAM3 by the `SRAM13_RST` option bit at a system reset opens no window, inferred.
+ * - A DMA write and a debugger write into the ECC range during the window land, inferred.
+ * - `RAMCFGRST` and a system reset end the window and keep the erase end, so an `ECCE` set after
+ *   them inside the window from the erase end opens it again, inferred. The `ECCE` set of an ECC
+ *   option bit at a reset opens none, inferred.
  *
  * @group u5 rule "Lines of the STM32U5"
  * - The SRAM sizes are those of RM0456 Table 45: SRAM1 192 KB and SRAM2 64 KB on the STM32U535,
  *   U545, U575 and U585, SRAM3 512 KB on the U575 and U585 only, SRAM1 768 KB, SRAM2 64 KB and
  *   SRAM3 832 KB on the U59x, U5Ax, U5Fx and U5Gx. The erase of an absent SRAM changes nothing.
  * - The U59x variant is never built: those lines build no Machine yet, so its regions are not
- *   checked against a description.
+ *   checked against a description, and the U59x variant models no check byte block.
+ * - A CPU write into SRAM3 right after its erase and an `ECCE` set lands, inferred, the sequence
+ *   that hangs the STM32H5 was not run on an STM32U5.
  *
  * @group h5 rule "Lines of the STM32H5"
  * - The H5 variant is checked against the STM32H562, STM32H563 and STM32H573 lines. A line with
@@ -314,6 +358,8 @@ struct group_refs
  *   inferred.
  * - A DMA read of a word in error reports it as a CPU read does, inferred.
  * - `SEAR` and `DEAR` of an access through the Secure alias hold the alias address, inferred.
+ * - An instruction fetch from the SRAM3 check byte block while `ECCE` is set is a BusFault,
+ *   inferred, as a read and a write are measured.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
@@ -332,6 +378,8 @@ public:
 
   void reset(register_file& regs, reset_kind kind) override;
   void on_bus_reset() override;
+  auto on_read(register_file& regs, std::uint32_t offset, std::uint8_t size, access_ctx ctx)
+      -> std::expected<std::uint32_t, bus_error> override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   void on_poked(std::uint32_t offset) override;
   void load(std::span<std::byte const> in) override;
@@ -370,6 +418,15 @@ private:
   void               start_erase(std::size_t group, bool software);
   void               zero_sram(group_refs const& g);
   [[nodiscard]] auto erase_ps(group_refs const& g) const -> std::uint64_t;
+  [[nodiscard]] auto hclk_ps(std::uint64_t cycles) const -> std::uint64_t;
+  [[nodiscard]] auto storage_blocked(std::size_t group) const -> bool;
+  [[nodiscard]] auto storage_at(std::uint64_t first, std::uint64_t bytes) const -> bool;
+  [[nodiscard]] auto hang_armed(std::size_t group) const -> bool;
+  [[nodiscard]] auto hang_at(std::uint64_t first, std::uint64_t bytes) const -> std::size_t;
+  [[nodiscard]] auto blocked_extent(std::uint64_t first, std::uint64_t bytes) const
+      -> std::optional<std::pair<std::uint64_t, std::uint64_t>>;
+  [[nodiscard]] auto arm_after_erase(std::size_t group) -> bool;
+  [[nodiscard]] auto disarm(bool expired_only) -> bool;
   using option_word = std::optional<std::pair<address, std::uint32_t>>;
   [[nodiscard]] auto
        option_clear(std::optional<option_bits> const& option, option_word& cache) const -> bool;
@@ -407,6 +464,7 @@ private:
   std::uint64_t                                      protect_first_{};
   std::uint64_t                                      protect_bytes_{};
   std::array<std::uint64_t, groups + 1>              physical_start_{};
+  std::array<std::uint64_t, groups + 1>              physical_storage_{};
   bool                                               erasing_{};
   std::array<std::size_t, groups + 1>                live_{};
   std::array<std::vector<std::uint16_t>, groups + 1> page_live_{};
@@ -497,7 +555,9 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
     auto&      g      = group_[sram.index];
     auto const prefix = std::format("M{}", sram.index);
     g.present         = true;
+    g.name            = sram.name;
     g.ecc             = sram.ecc;
+    g.after_erase     = sram.after_erase;
     g.write_protect   = sram.write_protect;
     for(auto const& [entry, what] : all_groups[sram.index - 1])
     {
@@ -546,6 +606,19 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
       g.erase_bytes   = sram.size == 0 ? room : std::min<std::size_t>(sram.size, room);
       g.ecc_bytes     = sram.ecc_bytes == 0 ? g.erase_bytes
                                             : std::min<std::size_t>(sram.ecc_bytes, g.erase_bytes);
+      if(sram.storage_bytes != 0)
+      {
+        if(g.erase_bytes < g.ecc_bytes + sram.storage_bytes)
+        {
+          throw config_error(
+              ctx.part.part, 0, std::format("regions.{}", sram.region),
+              std::format(
+                  "room for the {:#x} ECC bytes and the {:#x} check byte block of {}", g.ecc_bytes,
+                  sram.storage_bytes, sram.name));
+        }
+        g.storage_bytes = sram.storage_bytes;
+        g.storage_start = static_cast<address>(g.erase_start + g.erase_bytes - g.storage_bytes);
+      }
     }
     if(not sram.ecc_option.reg.empty())
     {
@@ -557,7 +630,8 @@ ramcfg::ramcfg(model_context& ctx, peripheral_desc const& desc, ramcfg_variant c
       g.reset_option =
           option_bits_of(ctx, sram.reset_option, "the erase option the RAMCFG reads at reset");
     }
-    physical_start_[sram.index] = physical_of(aliases_, g.erase_start);
+    physical_start_[sram.index]   = physical_of(aliases_, g.erase_start);
+    physical_storage_[sram.index] = physical_of(aliases_, g.storage_start);
     if(sram.write_protect and g.erase_bytes != 0)
     {
       protected_     = &g;
@@ -624,6 +698,78 @@ auto ramcfg::armed_at(std::uint64_t first, std::uint64_t bytes) const -> std::si
   return 0;
 }
 
+auto ramcfg::storage_blocked(std::size_t group) const -> bool
+{
+  auto const& g = group_[group];
+  return g.storage_bytes != 0 and get(regs_, g.ecce) != 0;
+}
+
+auto ramcfg::storage_at(std::uint64_t first, std::uint64_t bytes) const -> bool
+{
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    auto const start = physical_storage_[index];
+    if(storage_blocked(index)
+       and first < start + group_[index].storage_bytes
+       and first + bytes > start)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto ramcfg::hang_armed(std::size_t group) const -> bool
+{
+  auto const until = state_.settle_until[group];
+  return until != 0
+     and ctx_.clock.since_power_on().ps < until
+     and get(regs_, group_[group].ecce) != 0;
+}
+
+auto ramcfg::hang_at(std::uint64_t first, std::uint64_t bytes) const -> std::size_t
+{
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    auto const start = physical_start_[index];
+    if(hang_armed(index) and first < start + group_[index].ecc_bytes and first + bytes > start)
+    {
+      return index;
+    }
+  }
+  return 0;
+}
+
+auto ramcfg::blocked_extent(std::uint64_t first, std::uint64_t bytes) const
+    -> std::optional<std::pair<std::uint64_t, std::uint64_t>>
+{
+  std::uint64_t low  = 0;
+  std::uint64_t high = ~address{};
+  auto const    last = first + bytes - 1u;
+  for(std::size_t index = 1; index <= groups; ++index)
+  {
+    if(not storage_blocked(index))
+    {
+      continue;
+    }
+    auto const start = physical_storage_[index];
+    auto const end   = start + group_[index].storage_bytes;
+    if(last < start)
+    {
+      high = std::min(high, start - 1u);
+    }
+    else if(first >= end)
+    {
+      low = std::max(low, end);
+    }
+    else
+    {
+      return std::nullopt;
+    }
+  }
+  return std::pair{low, high};
+}
+
 auto ramcfg::check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict
 {
   return bus_verdict::allow;
@@ -639,7 +785,7 @@ auto ramcfg::filters_memory() const -> bool
   return true;
 }
 
-auto ramcfg::memory_page(address page, std::uint32_t size, address, bus_attrs, arch::memory_op)
+auto ramcfg::memory_page(address page, std::uint32_t size, address at, bus_attrs, arch::memory_op)
     -> page_verdict
 {
   auto const physical      = std::uint64_t{physical_of(aliases_, page)};
@@ -663,7 +809,10 @@ auto ramcfg::memory_page(address page, std::uint32_t size, address, bus_attrs, a
   return {
       .filter_data = (protects_any() and range_protected(physical, size))
                   or armed_at(physical, size) != 0
-                  or entry_on_page};
+                  or entry_on_page
+                  or storage_at(physical, size)
+                  or hang_at(physical, size) != 0,
+      .deny_fetch  = storage_at(physical_of(aliases_, at), 1)};
 }
 
 auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
@@ -681,11 +830,25 @@ auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::
                     at));
       throw model_error(desc_.name, name, group_[group].control.offset);
     }
+    if(auto const group = hang_at(physical_of(aliases_, at), size); group != 0)
+    {
+      auto const name = std::format("M{}CR", group);
+      warn(
+          name, std::format(
+                    "a CPU write at {:#010x} into {} right after ECCE was set following its "
+                    "erase, with no RAMCFG register read between, which hangs the core on silicon",
+                    at, group_[group].name));
+      throw model_error(desc_.name, name, group_[group].control.offset);
+    }
   }
   auto const physical = std::uint64_t{physical_of(aliases_, at)};
   if(erasing_)
   {
     return bus_verdict::allow;
+  }
+  if(storage_at(physical, size))
+  {
+    return bus_verdict::bus_error;
   }
   if(op == arch::memory_op::write and protects_any() and range_protected(physical, size))
   {
@@ -703,7 +866,8 @@ auto ramcfg::allowed_extent(address at, std::uint8_t size, bus_attrs, arch::memo
 {
   auto const physical = std::uint64_t{physical_of(aliases_, at)};
   auto const around   = entry_extent(physical, size, op);
-  if(not around)
+  auto const open     = blocked_extent(physical, size);
+  if(not around or not open)
   {
     return {.first = ~address{}, .last = 0};
   }
@@ -739,8 +903,10 @@ auto ramcfg::allowed_extent(address at, std::uint8_t size, bus_attrs, arch::memo
     }
     extent = {.first = static_cast<address>(first), .last = static_cast<address>(end - 1u)};
   }
-  extent.first = std::max(extent.first, static_cast<address>(around->first));
-  extent.last  = std::min(extent.last, static_cast<address>(around->second));
+  extent.first = std::max(
+      {extent.first, static_cast<address>(around->first), static_cast<address>(open->first)});
+  extent.last = std::min(
+      {extent.last, static_cast<address>(around->second), static_cast<address>(open->second)});
   return seen_extent(aliases_, at, extent);
 }
 
@@ -793,13 +959,17 @@ template <std::size_t G> void ramcfg::control_written(std::uint32_t old, std::ui
   {
     word = g.ecce.with(word, 1);
   }
+  auto policy = false;
   if(g.ecc and g.ecce.of(old) != 0 and g.ecce.of(word) == 0)
   {
     materialise_check(G);
+    auto const disarmed = std::exchange(state_.settle_until[G], 0) != 0;
+    policy              = g.storage_bytes != 0 or disarmed;
   }
   else if(g.ecc and g.ecce.of(old) == 0 and g.ecce.of(word) != 0)
   {
     ecc_set(G);
+    policy = arm_after_erase(G) or g.storage_bytes != 0;
   }
   if(state_.erase_event[G] != 0)
   {
@@ -817,6 +987,55 @@ template <std::size_t G> void ramcfg::control_written(std::uint32_t old, std::ui
     }
   }
   regs_.poke(g.control.offset, word);
+  if(policy)
+  {
+    ctx_.services.memory_policy_changed();
+  }
+}
+
+auto ramcfg::arm_after_erase(std::size_t group) -> bool
+{
+  auto const& g   = group_[group];
+  auto const  end = state_.erase_end[group];
+  auto const  now = ctx_.clock.since_power_on().ps;
+  if(g.after_erase != ecc_enable_after_erase::cpu_write_hangs or end == 0)
+  {
+    return false;
+  }
+  auto const settle = hclk_ps(variant_.settle_cycles);
+  if(now - end >= settle)
+  {
+    return false;
+  }
+  state_.settle_until[group] = now + settle;
+  ctx_.events.schedule_at(
+      vtime{ctx_.clock.time().ps + settle}, settle_end, state_.generation, ctx_.clock);
+  return true;
+}
+
+auto ramcfg::disarm(bool expired_only) -> bool
+{
+  auto const now     = ctx_.clock.since_power_on().ps;
+  auto       changed = false;
+  for(auto& until : state_.settle_until)
+  {
+    if(until != 0 and (not expired_only or now >= until))
+    {
+      until   = 0;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+auto ramcfg::on_read(register_file& regs, std::uint32_t offset, std::uint8_t size, access_ctx ctx)
+    -> std::expected<std::uint32_t, bus_error>
+{
+  if(ctx.by != initiator::debugger and disarm(false))
+  {
+    ctx_.services.memory_policy_changed();
+  }
+  return dispatch_model::on_read(regs, offset, size, ctx);
 }
 
 template <std::size_t G> void ramcfg::enable_written(std::uint32_t old, std::uint32_t now)
@@ -1339,11 +1558,16 @@ auto ramcfg::option_clear(std::optional<option_bits> const& option, option_word&
   return (cache->second & option->mask) == 0;
 }
 
-auto ramcfg::erase_ps(group_refs const& g) const -> std::uint64_t
+auto ramcfg::hclk_ps(std::uint64_t cycles) const -> std::uint64_t
 {
   auto const hz = std::max<std::uint64_t>(
       ctx_.clock.hz(hclk_) != 0 ? ctx_.clock.hz(hclk_) : ctx_.clock.core_hz(), 1);
-  return (std::uint64_t{g.erase_bytes / 4} * 1'000'000'000'000u + hz - 1) / hz;
+  return (cycles * 1'000'000'000'000u + hz - 1) / hz;
+}
+
+auto ramcfg::erase_ps(group_refs const& g) const -> std::uint64_t
+{
+  return hclk_ps(g.erase_bytes / 4);
 }
 
 void ramcfg::zero_sram(group_refs const& g)
@@ -1409,12 +1633,24 @@ void ramcfg::on_event(std::uint32_t kind, std::uint64_t payload)
     load_options();
     return;
   }
+  if(kind == settle_end)
+  {
+    if(disarm(true))
+    {
+      ctx_.services.memory_policy_changed();
+    }
+    return;
+  }
   if(kind > groups or not group_[kind].present)
   {
     return;
   }
-  auto const& g            = group_[kind];
-  auto const  armed        = erase_armed(kind);
+  auto const& g     = group_[kind];
+  auto const  armed = erase_armed(kind);
+  if(g.sramer.of(regs_.peek(g.control.offset)) != 0)
+  {
+    state_.erase_end[kind] = ctx_.clock.since_power_on().ps;
+  }
   state_.erase_event[kind] = 0;
   state_.erase_lock[kind]  = std::to_underlying(lock::locked);
   regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 0));
@@ -1430,7 +1666,10 @@ void ramcfg::restore_reset_values(reset_kind kind)
   auto protecting = protects_any();
   for(std::size_t index = 1; index <= groups; ++index)
   {
-    protecting = protecting or erase_armed(index);
+    protecting = protecting
+              or erase_armed(index)
+              or storage_blocked(index)
+              or state_.settle_until[index] != 0;
   }
   std::array<bool, groups + 1> cleared{};
   for(std::size_t index = 1; index <= groups; ++index)
@@ -1452,10 +1691,15 @@ void ramcfg::restore_reset_values(reset_kind kind)
   auto const generation = state_.generation + 1;
   auto       check      = std::move(state_.check);
   auto       entries    = std::move(state_.entries);
+  auto const erase_end  = state_.erase_end;
   state_                = {};
   state_.generation     = generation;
   state_.check          = std::move(check);
   state_.entries        = std::move(entries);
+  if(kind != reset_kind::power_on and kind != reset_kind::brown_out)
+  {
+    state_.erase_end = erase_end;
+  }
   for(std::size_t index = 1; index <= groups; ++index)
   {
     if(cleared[index] and get(regs_, group_[index].ecce) == 0)
@@ -1485,11 +1729,16 @@ void ramcfg::load_options()
     }
     if(g.ecc and option_clear(g.ecc_option, cache))
     {
-      if(get(regs_, g.ecce) == 0)
+      auto const was_clear = get(regs_, g.ecce) == 0;
+      if(was_clear)
       {
         ecc_set(index);
       }
       regs_.poke(g.control.offset, g.ecce.with(regs_.peek(g.control.offset), 1));
+      if(was_clear and g.storage_bytes != 0)
+      {
+        ctx_.services.memory_policy_changed();
+      }
     }
     if(state_.system_reset != 0 and option_clear(g.reset_option, cache))
     {
