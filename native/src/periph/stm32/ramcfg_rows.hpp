@@ -63,6 +63,13 @@ public:
   [[nodiscard]] virtual auto entries(std::size_t group) const -> std::vector<ecc::entry> = 0;
 
   /**
+   * @brief How many reads of an entry word RAMCFG has seen for an SRAM since the model was built,
+   *        one per entry word an access covers.
+   * @param group The x of `MxCR`.
+   */
+  [[nodiscard]] virtual auto entry_reads(std::size_t group) const -> std::uint64_t = 0;
+
+  /**
    * @brief The check bytes RAMCFG holds for an SRAM, one per data word, empty while its `ECCE`
    *        is set or before it was ever cleared.
    * @param group The x of `MxCR`.

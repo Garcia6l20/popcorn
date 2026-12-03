@@ -32,6 +32,7 @@ constexpr std::size_t   groups            = 5;
 constexpr std::uint32_t option_read       = groups + 1;
 constexpr std::uint32_t page_bytes        = 0x400;
 constexpr std::size_t   max_quiet_entries = 4096;
+constexpr std::uint32_t page_words        = page_bytes / 4;
 
 using entry_records               = std::vector<std::byte>;
 constexpr std::size_t entry_bytes = 10;
@@ -50,6 +51,45 @@ auto entry_at(entry_records const& records, std::size_t index) -> ecc::entry
   std::memcpy(&one.stored, at + 8, 1);
   std::memcpy(&one.kind, at + 9, 1);
   return one;
+}
+
+auto entry_word(entry_records const& records, std::size_t index) -> std::uint32_t
+{
+  std::uint32_t word = 0;
+  std::memcpy(&word, records.data() + entry_bytes * index, 4);
+  return word;
+}
+
+auto entry_live(entry_records const& records, std::size_t index) -> bool
+{
+  std::uint8_t kind = 0;
+  std::memcpy(&kind, records.data() + entry_bytes * index + 9, 1);
+  return kind != 0;
+}
+
+void kill_entry(entry_records& records, std::size_t index)
+{
+  constexpr std::uint8_t none = 0;
+  std::memcpy(records.data() + entry_bytes * index + 9, &none, 1);
+}
+
+auto entry_from(entry_records const& records, std::uint32_t word) -> std::size_t
+{
+  std::size_t low  = 0;
+  std::size_t high = entry_count(records);
+  while(low < high)
+  {
+    auto const middle = low + (high - low) / 2;
+    if(entry_word(records, middle) < word)
+    {
+      low = middle + 1;
+    }
+    else
+    {
+      high = middle;
+    }
+  }
+  return low;
 }
 
 void append_entry(entry_records& records, ecc::entry const& one)
@@ -151,7 +191,20 @@ struct group_refs
  *        or `SRAM13_RST` (STM32H5) of 0 makes every system reset zero its SRAMs and set `SRAMBUSY`
  *        for the same time, inferred. `IER.ECCNMI` is set by software and cleared by a reset only.
  *        `SEDC` and `DED` are flags that `MxICR` clears by a write of 1 to `CSEDC` and `CDED`, and
- *        `ICR` reads the two flags. The test hook of ecc_error_injector stands for a read that
+ *        `ICR` reads the two flags. Clearing `ECCE` takes one check byte per covered word from
+ *        memory as it stands, and a write while `ECCE` is clear leaves the check bytes. Setting
+ *        `ECCE` decodes each word against its check byte: a syndrome equal to the column of a data
+ *        bit is a single error and memory takes the corrected word, any other odd syndrome is a
+ *        single error with the word raw, and a non-zero even syndrome a double error with the word
+ *        raw. Each makes an error entry for the word. Clearing `ECCE` writes back the raw word of
+ *        each entry whose word still holds what the decode left, and keeps its stored check byte.
+ *        An error survives every reset as its raw word and stored check byte, and the next `ECCE`
+ *        set rebuilds its entry. A reset clears `ECCE` and the entries. The erase of `SRAMER` or
+ *        of an option bit clears the errors. While `ECCE` is set a CPU or DMA read
+ *        of an entry word reads the entry, a word write drops it, and a byte or halfword write
+ *        reads it, then drops it. An access through the Secure alias reaches the entry of its
+ *        physical word, and no DMA grant covers an entry word. The test hook of ecc_error_injector
+ *        stands for a read that
  *        detected an error and does nothing while `ECCE` of the SRAM is clear, as a silicon read
  *        returns the raw value then: a single error sets `SEDC` only with `SEIE` set and no `SEDC`
  *        set, a double error sets `DED` only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR`
@@ -172,8 +225,13 @@ struct group_refs
  * @limits ramcfg RAMCFG
  *
  * @group u5,h5 unmodelled
- * - No SRAM access detects an ECC error and `ECCE` changes no memory. Only the test hook sets the
- *   error flags.
+ * - Only the test hook sets the ECC error flags. A read of a word in error returns the corrected
+ *   or raw word and sets no flag.
+ * - An instruction fetch from a word in error runs the word memory holds, corrected for a single
+ *   error and raw for a double one, and reads no entry.
+ * - A write through the unfiltered memory view, such as `m.mem`, while `ECCE` is set keeps the
+ *   error entry of the word until `ECCE` clears, which then keeps the written word and its own
+ *   check byte.
  * - No access waits for an erase. On the STM32U5 and STM32H5 a read during the erase returns 0 as
  *   on silicon, measured.
  * - `WSC` is stored, wait states change no access time.
@@ -202,6 +260,11 @@ struct group_refs
  *   already there, is a precise BusFault with `BFAR` the written address and the page unchanged,
  *   a GPDMA write sets `DTEF` and leaves the page, a read is served, and `SRAMER` zeroes the
  *   protected pages. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
+ * - A data error of weight 3 is a single error, corrected when its syndrome is the column of a
+ *   data bit and raw otherwise, and one of weight 4 a double error, or no error when its syndrome
+ *   is 0, the word raw. An error survives `RAMCFGRST` and a system reset, `SRAMER` clears it with
+ *   the word reading 0, and a read with `ECCE` clear returns the raw word. Measured on SRAM2 of an
+ *   STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
  * - A single error sets `SEDC` only with `SEIE` set and a double error `DED` only with `DEIE`
  *   set. `SEAR` and `DEAR` hold the absolute bus address 0x20030400 on the STM32U575ZITxQ and
  *   0x20040400 on the STM32H573IIKxQ for the page offset 0x400, and 0 with `ALE` clear.
@@ -237,6 +300,12 @@ struct group_refs
  * - An unaligned CPU store that crosses from an unprotected page into a protected one stores its
  *   bytes in the unprotected page, then takes the precise BusFault, inferred.
  * - A DMA2D write to a protected page ends its transfer with `TEIF` and leaves the page, inferred.
+ * - SRAM3 and BKPSRAM use the ECC code measured on SRAM2, inferred.
+ * - An access through the Secure alias of an SRAM reaches the error entry of the physical word,
+ *   inferred.
+ * - A DMA read of a word in error reads its entry as a CPU read does, inferred.
+ * - A byte or halfword write over a single error word reads the word before the write drops the
+ *   error, inferred. RM0456 6.3.2 states it for a double error.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
@@ -259,6 +328,7 @@ public:
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
   [[nodiscard]] auto check_bytes(std::size_t group) const -> std::span<std::uint8_t const> override;
   [[nodiscard]] auto entries(std::size_t group) const -> std::vector<ecc::entry> override;
+  [[nodiscard]] auto entry_reads(std::size_t group) const -> std::uint64_t override;
 
   auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict override;
   [[nodiscard]] auto filters_peripherals() const -> bool override;
@@ -301,20 +371,36 @@ private:
   [[nodiscard]] auto range_protected(std::uint64_t first, std::uint64_t bytes) const -> bool;
   [[nodiscard]] auto erase_armed(std::size_t group) const -> bool;
   [[nodiscard]] auto armed_at(std::uint64_t first, std::uint64_t bytes) const -> std::size_t;
+  void               index_entries(std::size_t group);
+  void               compact_entries(std::size_t group);
+  [[nodiscard]] auto checking(std::size_t group) const -> bool;
+  [[nodiscard]] auto live_from(std::size_t group, std::uint32_t word) const
+      -> std::optional<std::uint32_t>;
+  [[nodiscard]] auto live_before(std::size_t group, std::uint32_t word) const
+      -> std::optional<std::uint32_t>;
+  [[nodiscard]] auto ecc_words(std::size_t group) const -> std::uint32_t;
+  void               touch_entries(std::uint64_t first, std::uint64_t bytes, arch::memory_op op);
+  void               drop_entry(std::size_t group, std::uint32_t word);
+  [[nodiscard]] auto
+      entry_extent(std::uint64_t first, std::uint64_t bytes, arch::memory_op op) const
+      -> std::optional<std::pair<std::uint64_t, std::uint64_t>>;
   static void
       advance(std::uint8_t& state, std::uint32_t value, std::uint32_t first, std::uint32_t second);
 
-  ramcfg_variant                        variant_;
-  register_file&                        regs_;
-  irq_line&                             line_;
-  std::array<group_refs, groups + 1>    group_;
-  core::clock_domain                    hclk_;
-  std::vector<memory_alias>             aliases_;
-  group_refs const*                     protected_{};
-  std::uint64_t                         protect_first_{};
-  std::uint64_t                         protect_bytes_{};
-  std::array<std::uint64_t, groups + 1> physical_start_{};
-  bool                                  erasing_{};
+  ramcfg_variant                                     variant_;
+  register_file&                                     regs_;
+  irq_line&                                          line_;
+  std::array<group_refs, groups + 1>                 group_;
+  core::clock_domain                                 hclk_;
+  std::vector<memory_alias>                          aliases_;
+  group_refs const*                                  protected_{};
+  std::uint64_t                                      protect_first_{};
+  std::uint64_t                                      protect_bytes_{};
+  std::array<std::uint64_t, groups + 1>              physical_start_{};
+  bool                                               erasing_{};
+  std::array<std::size_t, groups + 1>                live_{};
+  std::array<std::vector<std::uint16_t>, groups + 1> page_live_{};
+  std::array<std::uint64_t, groups + 1>              entry_reads_{};
 };
 
 enum class kind : std::uint8_t
@@ -546,10 +632,28 @@ auto ramcfg::filters_memory() const -> bool
 auto ramcfg::memory_page(address page, std::uint32_t size, address, bus_attrs, arch::memory_op)
     -> page_verdict
 {
-  auto const physical = std::uint64_t{physical_of(aliases_, page)};
+  auto const physical      = std::uint64_t{physical_of(aliases_, page)};
+  auto       entry_on_page = false;
+  for(std::size_t group = 1; group <= groups and not entry_on_page; ++group)
+  {
+    auto const start = physical_start_[group];
+    auto const end   = start + std::uint64_t{4} * ecc_words(group);
+    if(not checking(group) or physical >= end or physical + size <= start)
+    {
+      continue;
+    }
+    auto const& pages = page_live_[group];
+    auto const  from  = (std::max(physical, start) - start) / page_bytes;
+    auto const  to    = (std::min(physical + size, end) - 1u - start) / page_bytes;
+    for(auto page = from; page <= to and not entry_on_page; ++page)
+    {
+      entry_on_page = pages[page] != 0;
+    }
+  }
   return {
-      .filter_data =
-          (protects_any() and range_protected(physical, size)) or armed_at(physical, size) != 0};
+      .filter_data = (protects_any() and range_protected(physical, size))
+                  or armed_at(physical, size) != 0
+                  or entry_on_page};
 }
 
 auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::memory_op op)
@@ -568,19 +672,32 @@ auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::
       throw model_error(desc_.name, name, group_[group].control.offset);
     }
   }
-  if(op != arch::memory_op::write or erasing_ or not protects_any())
+  auto const physical = std::uint64_t{physical_of(aliases_, at)};
+  if(erasing_)
   {
     return bus_verdict::allow;
   }
-  return range_protected(physical_of(aliases_, at), size) ? bus_verdict::bus_error
-                                                          : bus_verdict::allow;
+  if(op == arch::memory_op::write and protects_any() and range_protected(physical, size))
+  {
+    return bus_verdict::bus_error;
+  }
+  if(op != arch::memory_op::fetch)
+  {
+    touch_entries(physical, size, op);
+  }
+  return bus_verdict::allow;
 }
 
 auto ramcfg::allowed_extent(address at, std::uint8_t size, bus_attrs, arch::memory_op op)
     -> memory_extent
 {
-  auto const    physical = std::uint64_t{physical_of(aliases_, at)};
-  auto const    last     = protect_first_ + protect_bytes_ - 1u;
+  auto const physical = std::uint64_t{physical_of(aliases_, at)};
+  auto const around   = entry_extent(physical, size, op);
+  if(not around)
+  {
+    return {.first = ~address{}, .last = 0};
+  }
+  auto const    last = protect_first_ + protect_bytes_ - 1u;
   memory_extent extent{.first = 0, .last = ~address{}};
   if(physical + size - 1u < protect_first_)
   {
@@ -612,6 +729,8 @@ auto ramcfg::allowed_extent(address at, std::uint8_t size, bus_attrs, arch::memo
     }
     extent = {.first = static_cast<address>(first), .last = static_cast<address>(end - 1u)};
   }
+  extent.first = std::max(extent.first, static_cast<address>(around->first));
+  extent.last  = std::min(extent.last, static_cast<address>(around->second));
   return seen_extent(aliases_, at, extent);
 }
 
@@ -744,6 +863,10 @@ void ramcfg::on_poked(std::uint32_t offset)
 void ramcfg::load(std::span<std::byte const> in)
 {
   dispatch_model::load(in);
+  for(std::size_t group = 1; group <= groups; ++group)
+  {
+    index_entries(group);
+  }
   ctx_.services.memory_policy_changed();
 }
 
@@ -797,6 +920,7 @@ void ramcfg::materialise_check(std::size_t group)
     check[one.word] = std::byte{one.stored};
   }
   entries = {};
+  index_entries(group);
   ctx_.services.memory_policy_changed();
 }
 
@@ -842,6 +966,7 @@ void ramcfg::ecc_set(std::size_t group)
     }
   }
   check = {};
+  index_entries(group);
   if(entry_count(entries) > max_quiet_entries)
   {
     warn(
@@ -857,15 +982,215 @@ void ramcfg::ecc_set(std::size_t group)
 
 auto ramcfg::entries(std::size_t group) const -> std::vector<ecc::entry>
 {
-  std::vector<ecc::entry> all;
+  std::vector<ecc::entry> live;
   if(group < state_.entries.size())
   {
     for(std::size_t index = 0; index < entry_count(state_.entries[group]); ++index)
     {
-      all.push_back(entry_at(state_.entries[group], index));
+      if(entry_live(state_.entries[group], index))
+      {
+        live.push_back(entry_at(state_.entries[group], index));
+      }
     }
   }
-  return all;
+  return live;
+}
+
+auto ramcfg::entry_reads(std::size_t group) const -> std::uint64_t
+{
+  return group < entry_reads_.size() ? entry_reads_[group] : 0;
+}
+
+void ramcfg::index_entries(std::size_t group)
+{
+  auto const& entries = state_.entries[group];
+  auto&       pages   = page_live_[group];
+  live_[group]        = 0;
+  pages.assign(entries.empty() ? 0 : (ecc_words(group) + page_words - 1) / page_words, 0);
+  for(std::size_t index = 0; index < entry_count(entries); ++index)
+  {
+    if(entry_live(entries, index))
+    {
+      ++live_[group];
+      ++pages[entry_word(entries, index) / page_words];
+    }
+  }
+}
+
+void ramcfg::compact_entries(std::size_t group)
+{
+  auto&         entries = state_.entries[group];
+  entry_records kept;
+  for(std::size_t index = 0; index < entry_count(entries); ++index)
+  {
+    if(entry_live(entries, index))
+    {
+      append_entry(kept, entry_at(entries, index));
+    }
+  }
+  entries = std::move(kept);
+  index_entries(group);
+}
+
+auto ramcfg::checking(std::size_t group) const -> bool
+{
+  return live_[group] != 0 and get(regs_, group_[group].ecce) != 0;
+}
+
+auto ramcfg::ecc_words(std::size_t group) const -> std::uint32_t
+{
+  auto const& g = group_[group];
+  return g.present and g.ecc ? static_cast<std::uint32_t>(g.ecc_bytes / 4) : 0;
+}
+
+auto ramcfg::live_from(std::size_t group, std::uint32_t word) const -> std::optional<std::uint32_t>
+{
+  auto const& entries = state_.entries[group];
+  auto const& pages   = page_live_[group];
+  for(auto page = word / page_words; page < pages.size(); ++page)
+  {
+    if(pages[page] == 0)
+    {
+      continue;
+    }
+    auto const end = (page + 1) * page_words;
+    for(auto index = entry_from(entries, std::max(word, page * page_words));
+        index < entry_count(entries) and entry_word(entries, index) < end; ++index)
+    {
+      if(entry_live(entries, index))
+      {
+        return entry_word(entries, index);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+auto ramcfg::live_before(std::size_t group, std::uint32_t word) const
+    -> std::optional<std::uint32_t>
+{
+  auto const& entries = state_.entries[group];
+  auto const& pages   = page_live_[group];
+  if(word == 0)
+  {
+    return std::nullopt;
+  }
+  for(auto page = (word - 1) / page_words + 1; page-- > 0;)
+  {
+    if(page >= pages.size() or pages[page] == 0)
+    {
+      continue;
+    }
+    auto const first = page * page_words;
+    for(auto index = entry_from(entries, std::min(word, first + page_words)); index > 0;)
+    {
+      --index;
+      if(entry_word(entries, index) < first)
+      {
+        break;
+      }
+      if(entry_live(entries, index))
+      {
+        return entry_word(entries, index);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+void ramcfg::drop_entry(std::size_t group, std::uint32_t word)
+{
+  auto& entries = state_.entries[group];
+  kill_entry(entries, entry_from(entries, word));
+  --live_[group];
+  --page_live_[group][word / page_words];
+  if(entry_count(entries) - live_[group] > live_[group])
+  {
+    compact_entries(group);
+  }
+}
+
+void ramcfg::touch_entries(std::uint64_t first, std::uint64_t bytes, arch::memory_op op)
+{
+  for(std::size_t group = 1; group <= groups; ++group)
+  {
+    if(not checking(group))
+    {
+      continue;
+    }
+    auto const start = physical_start_[group];
+    auto const end   = start + std::uint64_t{4} * ecc_words(group);
+    if(first >= end or first + bytes <= start)
+    {
+      continue;
+    }
+    auto const last = static_cast<std::uint32_t>((std::min(first + bytes, end) - 1u - start) / 4);
+    auto next = live_from(group, static_cast<std::uint32_t>((std::max(first, start) - start) / 4));
+    while(next and *next <= last)
+    {
+      auto const word = *next;
+      auto const at   = start + std::uint64_t{4} * word;
+      if(op != arch::memory_op::write or first > at or first + bytes < at + 4)
+      {
+        ++entry_reads_[group];
+      }
+      if(op == arch::memory_op::write)
+      {
+        drop_entry(group, word);
+      }
+      next = live_from(group, word + 1);
+    }
+  }
+}
+
+auto ramcfg::entry_extent(std::uint64_t first, std::uint64_t bytes, arch::memory_op op) const
+    -> std::optional<std::pair<std::uint64_t, std::uint64_t>>
+{
+  std::uint64_t low  = 0;
+  std::uint64_t high = ~address{};
+  auto const    last = first + bytes - 1u;
+  for(std::size_t group = 1; group <= groups; ++group)
+  {
+    auto const words = ecc_words(group);
+    if(words == 0)
+    {
+      continue;
+    }
+    auto const start = physical_start_[group];
+    auto const end   = start + std::uint64_t{4} * words - 1u;
+    if(last < start)
+    {
+      high = std::min(high, start - 1u);
+    }
+    else if(first > end)
+    {
+      low = std::max(low, end + 1u);
+    }
+    else
+    {
+      low  = std::max(low, start);
+      high = std::min(high, end);
+      if(op == arch::memory_op::fetch or not checking(group))
+      {
+        continue;
+      }
+      auto const from = static_cast<std::uint32_t>((std::max(first, start) - start) / 4);
+      auto const to   = static_cast<std::uint32_t>((std::min(last, end) - start) / 4);
+      if(auto const hit = live_from(group, from); hit and *hit <= to)
+      {
+        return std::nullopt;
+      }
+      if(auto const below = live_before(group, from))
+      {
+        low = std::max(low, start + std::uint64_t{4} * (*below + 1));
+      }
+      if(auto const above = live_from(group, to + 1))
+      {
+        high = std::min(high, start + std::uint64_t{4} * *above - 1u);
+      }
+    }
+  }
+  return std::pair{low, high};
 }
 
 auto ramcfg::check_bytes(std::size_t group) const -> std::span<std::uint8_t const>
@@ -1030,6 +1355,7 @@ void ramcfg::start_erase(std::size_t group, bool software)
   zero_sram(g);
   std::ranges::fill(state_.check[group], std::byte{0});
   state_.entries[group] = {};
+  index_entries(group);
   regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 1));
   if(software)
   {

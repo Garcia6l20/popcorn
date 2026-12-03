@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <ranges>
@@ -463,8 +464,11 @@ struct bench
     return desc.base + found->offset;
   }
 
-  [[nodiscard]] auto gpdma_copy(std::uint32_t from, std::uint32_t to, std::uint32_t bytes) const
-      -> std::uint32_t
+  [[nodiscard]] auto gpdma_copy(
+      std::uint32_t from,
+      std::uint32_t to,
+      std::uint32_t bytes,
+      bool          source_increment = true) const -> std::uint32_t
   {
     popcorn::testing::enable_clocks(
         *f->target, {
@@ -477,7 +481,8 @@ struct bench
     constexpr std::uint32_t dest_inc    = 1u << 19;
     constexpr std::uint32_t software    = 1u << 9;
     put(unit_reg("GPDMA1", "GPDMA_C0FCR"), clear_flags);
-    put(unit_reg("GPDMA1", "GPDMA_C0TR1"), word_source | source_inc | word_dest | dest_inc);
+    put(unit_reg("GPDMA1", "GPDMA_C0TR1"),
+        word_source | (source_increment ? source_inc : 0u) | word_dest | dest_inc);
     put(unit_reg("GPDMA1", "GPDMA_C0TR2"), software);
     put(unit_reg("GPDMA1", "GPDMA_C0BR1"), bytes);
     put(unit_reg("GPDMA1", "GPDMA_C0SAR"), from);
@@ -2191,6 +2196,244 @@ TEST_CASE("65536 errors over SRAM3 grow the snapshot by less than 700 KB")
   b.write(3, "CR", ramcfg_cases::ecce);
   REQUIRE(ramcfg_cases::shadow(b).entries(3).size() == 0x1'0000);
   CHECK(b.encoded().size() - before < 700'000);
+}
+
+TEST_CASE(
+    "a load of an error word asks RAMCFG at every access and a store drops the error, the other "
+    "pages of SRAM2 run unfiltered, and after clearing ECCE no page is filtered")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::counting_tag{}};
+  using bench       = ramcfg_cases::bench;
+  auto const& probe = ramcfg_cases::shadow(b);
+  auto const  at    = b.page(8) + 0x20;
+  b.write(2, "CR", ramcfg_cases::ecce);
+  b.put(at, 0x0bad'cafe);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.put(at, 0x0bad'cafe ^ (1u << 3));
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  REQUIRE(b.store(2, "CR", ramcfg_cases::ecce).reason == popcorn::stop_reason::user);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.counter->calls.clear();
+  for(int pass = 0; pass < 2; ++pass)
+  {
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == 0x0bad'cafe);
+    REQUIRE(b.cpu(bench::ldr_word, at + 4, 0).reason == popcorn::stop_reason::user);
+  }
+  CHECK(probe.entry_reads(2) == 2);
+  CHECK(b.counter->between(at, at + 4) == 2);
+  CHECK(b.counter->between(at + 4, at + 8) == 2);
+  REQUIRE(b.cpu(bench::ldr_word, b.page(20), 0).reason == popcorn::stop_reason::user);
+  CHECK(b.counter->between(b.page(20), b.page(21)) == 0);
+  REQUIRE(b.cpu(bench::str_byte, at + 1, 0x77).reason == popcorn::stop_reason::user);
+  CHECK(probe.entries(2).empty());
+  CHECK(b.word(at) == 0x0bad'77fe);
+  CHECK(probe.entry_reads(2) == 3);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  CHECK(probe.entry_reads(2) == 3);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  CHECK(probe.entries(2).empty());
+
+  ramcfg_cases::inject(b, 2, at, 0x0bad'cafe, 1u << 3);
+  REQUIRE(probe.entries(2).size() == 1);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.counter->calls.clear();
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  CHECK(b.reg("r2") == (0x0bad'cafe ^ (1u << 3)));
+  CHECK(b.counter->between(b.page(8), b.page(9)) == 0);
+  CHECK(probe.entry_reads(2) == 3);
+}
+
+TEST_CASE("an error word read after a poke of ECCE to 0 asks RAMCFG for nothing")
+{
+  ramcfg_cases::bench const b{ramcfg_cases::counting_tag{}};
+  using bench       = ramcfg_cases::bench;
+  auto const& probe = ramcfg_cases::shadow(b);
+  auto const  at    = b.page(12) + 0x8;
+  ramcfg_cases::inject(b, 2, at, 0x0123'4567, 1u << 17);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.f->target->peripheral("RAMCFG").poke(b.at(2, "CR") - b.base(), 0);
+  b.counter->calls.clear();
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  CHECK(probe.entry_reads(2) == 0);
+  CHECK(b.counter->between(at, at + 4) == 0);
+  constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  std::vector<std::byte> block(16);
+  REQUIRE(b.ramcfg_services().read_block(at - 4, block, dma));
+  CHECK(probe.entry_reads(2) == 0);
+}
+
+TEST_CASE(
+    "a GPDMA channel reading an error word with source increment off asks RAMCFG at every beat, "
+    "again after a restart, and a DMA block read starting at it asks again")
+{
+  ramcfg_cases::bench const b;
+  using bench                   = ramcfg_cases::bench;
+  auto const&             probe = ramcfg_cases::shadow(b);
+  auto const              at    = b.page(9) + 0x10;
+  constexpr std::uint32_t to    = 0x2000'3000;
+  ramcfg_cases::inject(b, 2, at, 0x1357'9bdf, 1u << 30);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK((b.gpdma_copy(at, to, 64, false) & bench::gpdma_tcf) != 0);
+  CHECK(probe.entry_reads(2) == 16);
+  CHECK(b.word(to + 60) == 0x1357'9bdf);
+  CHECK((b.gpdma_copy(at, to, 64, false) & bench::gpdma_tcf) != 0);
+  CHECK(probe.entry_reads(2) == 32);
+  constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  std::vector<std::byte> block(16);
+  auto&                  bus = b.ramcfg_services();
+  REQUIRE(bus.read_block(at, block, dma));
+  REQUIRE(bus.read_block(at, block, dma));
+  CHECK(probe.entry_reads(2) == 34);
+}
+
+TEST_CASE(
+    "a DMA grant taken below an error word stops before it: a GPDMA read across it, a block read "
+    "after one that ended below it and a read through the Secure alias reach it, and a GPDMA "
+    "write across it drops it")
+{
+  ramcfg_cases::bench const b;
+  using bench                   = ramcfg_cases::bench;
+  auto const&             probe = ramcfg_cases::shadow(b);
+  auto const              at    = b.page(10) + 0x40;
+  constexpr std::uint32_t to    = 0x2000'3000;
+  ramcfg_cases::inject(b, 2, at, 0x2468'ace0, 1u << 12);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK((b.gpdma_copy(at - 32, to, 64) & bench::gpdma_tcf) != 0);
+  CHECK(probe.entry_reads(2) == 1);
+  CHECK(b.word(to + 32) == 0x2468'ace0);
+  constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  std::vector<std::byte> block(16);
+  auto&                  bus = b.ramcfg_services();
+  REQUIRE(bus.read_block(at - 16, block, dma));
+  CHECK(probe.entry_reads(2) == 1);
+  REQUIRE(bus.read_block(at, block, dma));
+  CHECK(probe.entry_reads(2) == 2);
+  CHECK(bus.read(at + 0x1000'0000, 4, dma) == 0x2468'ace0u);
+  CHECK(probe.entry_reads(2) == 3);
+  b.put(to, 0x1111'1111);
+  CHECK((b.gpdma_copy(to - 4, at - 4, 12) & bench::gpdma_tcf) != 0);
+  CHECK(probe.entries(2).empty());
+  CHECK(b.word(at) == 0x1111'1111);
+}
+
+TEST_CASE("65536 errors over SRAM3 cleared by one DMA block write leave no error, under 1 s")
+{
+#if defined(__SANITIZE_ADDRESS__) or defined(__SANITIZE_THREAD__)
+  constexpr auto bound = std::chrono::seconds{10};
+#else
+  constexpr auto bound = std::chrono::seconds{1};
+#endif
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  b.write(3, "CR", ramcfg_cases::ecce);
+  ramcfg_cases::clear_ecce(b, 3);
+  std::vector<std::byte> const ones(0x4'0000, std::byte{0x01});
+  REQUIRE(b.f->target->mem().write_block(b.spec.sram3_start, ones).has_value());
+  b.write(3, "CR", ramcfg_cases::ecce);
+  REQUIRE(probe.entries(3).size() == 0x1'0000);
+  std::vector<std::byte> const zeros(0x4'0000);
+  auto const                   started = std::chrono::steady_clock::now();
+  REQUIRE(
+      b.ramcfg_services()
+          .write_block(b.spec.sram3_start, zeros, popcorn::bus_attrs{.by = popcorn::initiator::dma})
+          .has_value());
+  CHECK(std::chrono::steady_clock::now() - started < bound);
+  CHECK(probe.entries(3).empty());
+  CHECK(b.word(b.spec.sram3_start + 0x3'fffc) == 0);
+}
+
+TEST_CASE(
+    "inferred for a single error, RM0456 6.3.2 for a double one: a byte or halfword write over an "
+    "error word reads the word before it drops the error, a word write does not")
+{
+  using bench = ramcfg_cases::bench;
+  for(std::uint32_t const mask : {1u << 8, 3u << 8})
+  {
+    CAPTURE(mask);
+    bench const b;
+    auto const& probe = ramcfg_cases::shadow(b);
+    auto const  at    = b.page(11) + 0x10;
+    ramcfg_cases::inject(b, 2, at, 0x5555'aaaa, mask);
+    ramcfg_cases::inject(b, 2, at + 4, 0x5555'aaaa, mask);
+    REQUIRE(probe.entries(2).size() == 2);
+    REQUIRE(b.cpu(bench::str_half, at + 2, 0x1234).reason == popcorn::stop_reason::user);
+    CHECK(probe.entry_reads(2) == 1);
+    REQUIRE(b.cpu(bench::str_word, at + 4, 0x1234).reason == popcorn::stop_reason::user);
+    CHECK(probe.entry_reads(2) == 1);
+    CHECK(probe.entries(2).empty());
+  }
+}
+
+TEST_CASE(
+    "a DMA block grant taken in the SRAM3 tail without ECC stops at the ECC range, so a later DMA "
+    "read of an SRAM3 error word is counted and a later DMA write drops it")
+{
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                at    = b.spec.sram3_start + 0x100;
+  auto const                tail  = b.spec.sram3_start + 0x4'0000;
+  ramcfg_cases::inject(b, 3, at, 0x0101'0101, 1u << 16);
+  REQUIRE(probe.entries(3).size() == 1);
+  constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  std::vector<std::byte> block(16);
+  auto&                  bus = b.ramcfg_services();
+  REQUIRE(bus.read_block(tail, block, dma));
+  REQUIRE(bus.read_block(at, block, dma));
+  CHECK(probe.entry_reads(3) == 1);
+  std::vector<std::byte> const zeros(16);
+  REQUIRE(bus.write_block(tail, zeros, dma).has_value());
+  REQUIRE(bus.write_block(at, zeros, dma).has_value());
+  CHECK(probe.entries(3).empty());
+}
+
+TEST_CASE(
+    "a snapshot with a dead and two live error records restores into a fresh machine that checks "
+    "CPU and DMA reads of a live one, and saves the same RAMCFG bytes")
+{
+  using bench = ramcfg_cases::bench;
+  std::vector<std::byte> saved;
+  std::vector<std::byte> before;
+  auto const             ramcfg_of = [](popcorn::core::snapshot const& taken) {
+    auto const& parts = taken.data().models;
+    auto const  found =
+        std::ranges::find(parts, std::string_view{"RAMCFG"}, &popcorn::core::snapshot_part::owner);
+    REQUIRE(found != parts.end());
+    return found->data;
+  };
+  auto const at = 0x200u;
+  {
+    bench const b;
+    auto const  first = b.spec.sram2_start + at;
+    b.write(2, "CR", ramcfg_cases::ecce);
+    for(std::uint32_t index = 0; index < 3; ++index)
+    {
+      b.put(first + 4 * index, 0x4444'0000 + index);
+    }
+    ramcfg_cases::clear_ecce(b, 2);
+    for(std::uint32_t index = 0; index < 3; ++index)
+    {
+      b.put(first + 4 * index, (0x4444'0000 + index) ^ (1u << 20));
+    }
+    b.write(2, "CR", ramcfg_cases::ecce);
+    REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 3);
+    REQUIRE(b.cpu(bench::str_word, first + 8, 7).reason == popcorn::stop_reason::user);
+    REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 2);
+    saved  = b.encoded();
+    before = ramcfg_of(b.f->target->snapshot());
+  }
+  bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  CHECK(ramcfg_of(fresh.f->target->snapshot()) == before);
+  auto const& probe = ramcfg_cases::shadow(fresh);
+  REQUIRE(probe.entries(2).size() == 2);
+  auto const word = fresh.spec.sram2_start + at;
+  REQUIRE(fresh.cpu(bench::ldr_word, word, 0).reason == popcorn::stop_reason::user);
+  CHECK(fresh.reg("r2") == 0x4444'0000);
+  constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  CHECK(fresh.ramcfg_services().read(word + 4, 4, dma) == 0x4444'0001u);
+  CHECK(probe.entry_reads(2) == 2);
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")
