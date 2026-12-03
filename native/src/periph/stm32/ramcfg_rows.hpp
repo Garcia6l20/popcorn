@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ecc_code.hpp"
 #include "family_names.hpp"
 #include "row_of.hpp"
 
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace popcorn::periph::stm32
 {
@@ -53,6 +55,13 @@ enum class erase_write : std::uint8_t
 class ecc_shadow_probe
 {
 public:
+  /**
+   * @brief The words RAMCFG holds as ECC errors for an SRAM, by word index, empty while its `ECCE`
+   *        is clear.
+   * @param group The x of `MxCR`.
+   */
+  [[nodiscard]] virtual auto entries(std::size_t group) const -> std::vector<ecc::entry> = 0;
+
   /**
    * @brief The check bytes RAMCFG holds for an SRAM, one per data word, empty while its `ECCE`
    *        is set or before it was ever cleared.

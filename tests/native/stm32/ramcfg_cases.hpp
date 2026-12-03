@@ -1956,6 +1956,243 @@ TEST_CASE("code in SRAM2 rewritten through the RAMCFG write path runs as the new
   CHECK(run({0x2002, 0xbe00}) == 2);
 }
 
+namespace ramcfg_cases
+{
+inline void inject(
+    bench const&  b,
+    unsigned      group,
+    std::uint32_t at,
+    std::uint32_t written,
+    std::uint32_t mask)
+{
+  b.write(group, "CR", ecce);
+  b.put(at, written);
+  clear_ecce(b, group);
+  b.put(at, written ^ mask);
+  b.write(group, "CR", ecce);
+}
+
+inline auto kind_of(stm32::ecc::entry const& one) -> stm32::ecc::syndrome_kind
+{
+  return static_cast<stm32::ecc::syndrome_kind>(one.kind);
+}
+}
+
+TEST_CASE(
+    "measured: the reference manual procedure leaves a single error corrected and a double error "
+    "raw in SRAM2, and clearing ECCE restores the raw word, reads it with no entry, and setting "
+    "it again finds the error again")
+{
+  using popcorn::periph::stm32::ecc::syndrome_kind;
+  using ramcfg_cases::kind_of;
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                at    = b.spec.sram2_start + 0x400;
+  constexpr std::uint32_t   word  = 0x1234'5678;
+  b.erase(2);
+  b.idle_to(b.first_due());
+  ramcfg_cases::inject(b, 2, at, word, 1);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(probe.entries(2)[0].word == 0x100);
+  CHECK(probe.entries(2)[0].raw == (word ^ 1));
+  CHECK(kind_of(probe.entries(2)[0]) == syndrome_kind::data_bit);
+  CHECK(b.word(at) == word);
+  CHECK(probe.check_bytes(2).empty());
+  ramcfg_cases::clear_ecce(b, 2);
+  CHECK(probe.entries(2).empty());
+  CHECK(b.word(at) == (word ^ 1));
+  REQUIRE(probe.check_bytes(2).size() == 0x1'0000 / 4);
+  CHECK(probe.check_bytes(2)[0x100] == popcorn::periph::stm32::ecc::code(word));
+  b.write(2, "CR", ramcfg_cases::ecce);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(b.word(at) == word);
+  for(std::uint32_t const mask : {3u, 0x8000'0001u})
+  {
+    CAPTURE(mask);
+    ramcfg_cases::clear_ecce(b, 2);
+    b.put(at, word);
+    b.write(2, "CR", ramcfg_cases::ecce);
+    CHECK(probe.entries(2).empty());
+    CHECK(b.word(at) == word);
+    ramcfg_cases::inject(b, 2, at, word, mask);
+    REQUIRE(probe.entries(2).size() == 1);
+    CHECK(kind_of(probe.entries(2)[0]) == syndrome_kind::double_error);
+    CHECK(b.word(at) == (word ^ mask));
+  }
+}
+
+TEST_CASE(
+    "measured: an error survives RAMCFGRST and a system reset, read corrected or raw once "
+    "ECCE is set again, and an erase clears it with the word reading 0")
+{
+  using popcorn::periph::stm32::ecc::syndrome_kind;
+  using ramcfg_cases::kind_of;
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                at    = b.spec.sram2_start + 0x800;
+  ramcfg_cases::inject(b, 2, at, 0xcafe'f00d, 1u << 4);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.pulse_reset();
+  CHECK(probe.entries(2).empty());
+  CHECK(b.word(at) == (0xcafe'f00d ^ (1u << 4)));
+  b.write(2, "CR", ramcfg_cases::ecce);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(kind_of(probe.entries(2)[0]) == syndrome_kind::data_bit);
+  CHECK(b.word(at) == 0xcafe'f00d);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.put(at, 0xcafe'f00d ^ 0x30u);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  REQUIRE(probe.entries(2).size() == 1);
+  b.reset(popcorn::reset_kind::software);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  REQUIRE(probe.entries(2).size() == 1);
+  CHECK(kind_of(probe.entries(2)[0]) == syndrome_kind::double_error);
+  CHECK(b.word(at) == (0xcafe'f00d ^ 0x30u));
+  b.erase(2);
+  CHECK(probe.entries(2).empty());
+  CHECK(b.word(at) == 0);
+}
+
+TEST_CASE("a snapshot with an entry restores it into a fresh machine")
+{
+  std::vector<std::byte> saved;
+  {
+    ramcfg_cases::bench const b;
+    ramcfg_cases::inject(b, 2, b.spec.sram2_start + 0x40, 0x1111'2222, 1u << 9);
+    REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 1);
+    saved = b.encoded();
+  }
+  ramcfg_cases::bench const fresh{popcorn::testing::no_reset};
+  fresh.f->target->restore(popcorn::core::snapshot{popcorn::core::decode_snapshot(saved)});
+  auto const entries = ramcfg_cases::shadow(fresh).entries(2);
+  REQUIRE(entries.size() == 1);
+  CHECK(entries[0].word == 0x10);
+  CHECK(entries[0].raw == (0x1111'2222 ^ (1u << 9)));
+  CHECK(fresh.word(fresh.spec.sram2_start + 0x40) == 0x1111'2222);
+}
+
+TEST_CASE(
+    "a data error in code in SRAM2 corrected when ECCE is set runs as the corrected code, and "
+    "65536 errors over SRAM3 log one warning")
+{
+  ramcfg_cases::bench const b;
+  auto const                code = b.spec.sram2_start + 0x200;
+  b.write(2, "CR", ramcfg_cases::ecce);
+  b.put(code, 0xbe00'2001);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.f->set("pc", code | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{3}}).reason
+      == popcorn::stop_reason::user);
+  REQUIRE(b.reg("r0") == 1);
+  b.put(code, 0xbe00'2003);
+  b.f->set("pc", code | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{3}}).reason
+      == popcorn::stop_reason::user);
+  REQUIRE(b.reg("r0") == 3);
+  b.write(2, "CR", ramcfg_cases::ecce);
+  REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 1);
+  b.f->set("pc", code | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{3}}).reason
+      == popcorn::stop_reason::user);
+  CHECK(b.reg("r0") == 1);
+
+  b.write(3, "CR", ramcfg_cases::ecce);
+  ramcfg_cases::clear_ecce(b, 3);
+  std::vector<std::byte> const ones(0x4'0000, std::byte{0x01});
+  REQUIRE(b.f->target->mem().write_block(b.spec.sram3_start, ones).has_value());
+  auto const before = b.logged.size();
+  b.write(3, "CR", ramcfg_cases::ecce);
+  CHECK(ramcfg_cases::shadow(b).entries(3).size() == 0x1'0000);
+  CHECK(b.logged.size() == before + 1);
+}
+
+TEST_CASE(
+    "ECCE set by a firmware store corrects a word the same block then loads, and translated code "
+    "the correction rewrites runs as the corrected code after an ISB")
+{
+  ramcfg_cases::bench const b;
+  auto const                code     = b.spec.sram2_start + 0x300;
+  auto const                data     = b.spec.sram2_start + 0x340;
+  auto const                put_code = [&](std::uint32_t tail) {
+    b.put(code, 0x681a'6001);
+    b.put(code + 4, 0x8f6f'f3bf);
+    b.put(code + 8, tail);
+  };
+  b.write(2, "CR", ramcfg_cases::ecce);
+  put_code(0xbe00'2001);
+  b.put(data, 0x5a5a'0f0f);
+  ramcfg_cases::clear_ecce(b, 2);
+  b.put(code + 8, 0xbe00'2003);
+  b.put(data, 0x5a5a'0f0f ^ (1u << 20));
+  b.f->set("pc", (code + 8) | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{3}}).reason
+      == popcorn::stop_reason::user);
+  REQUIRE(b.reg("r0") == 3);
+  b.f->set("r0", b.at(2, "CR"));
+  b.f->set("r1", ramcfg_cases::ecce);
+  b.f->set("r2", 0);
+  b.f->set("r3", data);
+  b.f->set("pc", code | 1u);
+  REQUIRE(
+      b.f->run_to_stop({.max_instructions = popcorn::icount{6}}).reason
+      == popcorn::stop_reason::user);
+  CHECK(ramcfg_cases::shadow(b).entries(2).size() == 2);
+  CHECK(b.reg("r2") == 0x5a5a'0f0f);
+  CHECK(b.reg("r0") == 1);
+}
+
+TEST_CASE(
+    "a host write over an error word at ECCE 1 stays when ECCE is cleared or a system reset "
+    "clears it, takes its own check byte and leaves no error at the next ECCE set")
+{
+  using popcorn::periph::stm32::ecc::code;
+  for(bool const by_reset : {false, true})
+  {
+    for(std::uint32_t const mask : {1u << 6, 3u << 6})
+    {
+      CAPTURE(by_reset);
+      CAPTURE(mask);
+      ramcfg_cases::bench const b;
+      auto const&               probe = ramcfg_cases::shadow(b);
+      auto const                at    = b.spec.sram2_start + 0x600;
+      ramcfg_cases::inject(b, 2, at, 0x7654'3210, mask);
+      REQUIRE(probe.entries(2).size() == 1);
+      b.put(at, 0x0f0f'5a5a);
+      if(by_reset)
+      {
+        b.reset(popcorn::reset_kind::software);
+      }
+      else
+      {
+        ramcfg_cases::clear_ecce(b, 2);
+      }
+      CHECK(b.word(at) == 0x0f0f'5a5a);
+      REQUIRE(probe.check_bytes(2).size() == 0x1'0000 / 4);
+      CHECK(probe.check_bytes(2)[0x180] == code(0x0f0f'5a5a));
+      b.write(2, "CR", ramcfg_cases::ecce);
+      CHECK(probe.entries(2).empty());
+      CHECK(b.word(at) == 0x0f0f'5a5a);
+    }
+  }
+}
+
+TEST_CASE("65536 errors over SRAM3 grow the snapshot by less than 700 KB")
+{
+  ramcfg_cases::bench const b;
+  b.write(3, "CR", ramcfg_cases::ecce);
+  auto const before = b.encoded().size();
+  ramcfg_cases::clear_ecce(b, 3);
+  std::vector<std::byte> const ones(0x4'0000, std::byte{0x01});
+  REQUIRE(b.f->target->mem().write_block(b.spec.sram3_start, ones).has_value());
+  b.write(3, "CR", ramcfg_cases::ecce);
+  REQUIRE(ramcfg_cases::shadow(b).entries(3).size() == 0x1'0000);
+  CHECK(b.encoded().size() - before < 700'000);
+}
+
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")
 {
   ramcfg_cases::bench const b;

@@ -1,4 +1,5 @@
 #include "ecc_code.hpp"
+#include "ecc_shadow.hpp"
 #include "flash_option.hpp"
 #include "memory_alias.hpp"
 #include "model_base.hpp"
@@ -27,9 +28,40 @@ namespace popcorn::periph::stm32
 {
 namespace
 {
-constexpr std::size_t   groups      = 5;
-constexpr std::uint32_t option_read = groups + 1;
-constexpr std::uint32_t page_bytes  = 0x400;
+constexpr std::size_t   groups            = 5;
+constexpr std::uint32_t option_read       = groups + 1;
+constexpr std::uint32_t page_bytes        = 0x400;
+constexpr std::size_t   max_quiet_entries = 4096;
+
+using entry_records               = std::vector<std::byte>;
+constexpr std::size_t entry_bytes = 10;
+
+auto entry_count(entry_records const& records) -> std::size_t
+{
+  return records.size() / entry_bytes;
+}
+
+auto entry_at(entry_records const& records, std::size_t index) -> ecc::entry
+{
+  ecc::entry  one;
+  auto const* at = records.data() + entry_bytes * index;
+  std::memcpy(&one.word, at, 4);
+  std::memcpy(&one.raw, at + 4, 4);
+  std::memcpy(&one.stored, at + 8, 1);
+  std::memcpy(&one.kind, at + 9, 1);
+  return one;
+}
+
+void append_entry(entry_records& records, ecc::entry const& one)
+{
+  auto const end = records.size();
+  records.resize(end + entry_bytes);
+  auto* at = records.data() + end;
+  std::memcpy(at, &one.word, 4);
+  std::memcpy(at + 4, &one.raw, 4);
+  std::memcpy(at + 8, &one.stored, 1);
+  std::memcpy(at + 9, &one.kind, 1);
+}
 
 constexpr auto system_reset(reset_kind kind) -> bool
 {
@@ -65,6 +97,7 @@ struct ramcfg_state
   std::array<std::uint8_t, groups + 1>           erase_lock{};
   std::array<std::uint64_t, groups + 1>          erase_event{};
   std::array<std::vector<std::byte>, groups + 1> check{};
+  std::array<entry_records, groups + 1>          entries{};
 
   friend auto operator==(ramcfg_state const&, ramcfg_state const&) -> bool = default;
 };
@@ -225,6 +258,7 @@ public:
   void load(std::span<std::byte const> in) override;
   void raise_ecc_error(std::string_view sram, std::uint32_t address, bool double_error) override;
   [[nodiscard]] auto check_bytes(std::size_t group) const -> std::span<std::uint8_t const> override;
+  [[nodiscard]] auto entries(std::size_t group) const -> std::vector<ecc::entry> override;
 
   auto check_peripheral(std::size_t, bus_attrs, arch::memory_op) -> bus_verdict override;
   [[nodiscard]] auto filters_peripherals() const -> bool override;
@@ -725,7 +759,8 @@ template <std::size_t G> void ramcfg::protect2_written(std::uint32_t old, std::u
 
 void ramcfg::materialise_check(std::size_t group)
 {
-  auto const&            g = group_[group];
+  auto const&            g       = group_[group];
+  auto&                  entries = state_.entries[group];
   std::vector<std::byte> memory(g.ecc_bytes);
   if(not memory.empty()
      and not ctx_.services.read_block(g.erase_start, memory, initiator::debugger))
@@ -740,12 +775,97 @@ void ramcfg::materialise_check(std::size_t group)
     std::memcpy(&word, memory.data() + 4 * index, 4);
     check[index] = std::byte{ecc::code(word)};
   }
+  for(std::size_t index = 0; index < entry_count(entries); ++index)
+  {
+    auto const    one  = entry_at(entries, index);
+    auto const    kind = static_cast<ecc::syndrome_kind>(one.kind);
+    std::uint32_t now  = 0;
+    std::memcpy(&now, memory.data() + 4 * one.word, 4);
+    auto const left = kind == ecc::syndrome_kind::data_bit
+                        ? one.raw ^ (std::uint32_t{1} << ecc::decode(one.raw, one.stored).bit)
+                        : one.raw;
+    if(now != left)
+    {
+      continue;
+    }
+    std::array<std::byte, 4> raw{};
+    std::memcpy(raw.data(), &one.raw, 4);
+    if(not write_through(ctx_.services, static_cast<address>(g.erase_start + 4 * one.word), raw))
+    {
+      throw model_error(desc_.name, "", 0);
+    }
+    check[one.word] = std::byte{one.stored};
+  }
+  entries = {};
   ctx_.services.memory_policy_changed();
 }
 
 void ramcfg::ecc_set(std::size_t group)
 {
-  state_.check[group] = {};
+  auto& check = state_.check[group];
+  if(check.empty())
+  {
+    return;
+  }
+  auto const&            g = group_[group];
+  std::vector<std::byte> memory(check.size() * 4);
+  if(not ctx_.services.read_block(g.erase_start, memory, initiator::debugger))
+  {
+    throw model_error(desc_.name, "", 0);
+  }
+  auto& entries = state_.entries[group];
+  entries.clear();
+  for(std::size_t index = 0; index < check.size(); ++index)
+  {
+    std::uint32_t word = 0;
+    std::memcpy(&word, memory.data() + 4 * index, 4);
+    auto const stored  = std::to_integer<std::uint8_t>(check[index]);
+    auto const meaning = ecc::decode(word, stored);
+    if(meaning.kind == ecc::syndrome_kind::none)
+    {
+      continue;
+    }
+    append_entry(
+        entries, {.word   = static_cast<std::uint32_t>(index),
+                  .raw    = word,
+                  .stored = stored,
+                  .kind   = std::to_underlying(meaning.kind)});
+    if(meaning.kind == ecc::syndrome_kind::data_bit)
+    {
+      auto const               corrected = word ^ (std::uint32_t{1} << meaning.bit);
+      std::array<std::byte, 4> bytes{};
+      std::memcpy(bytes.data(), &corrected, 4);
+      if(not write_through(ctx_.services, static_cast<address>(g.erase_start + 4 * index), bytes))
+      {
+        throw model_error(desc_.name, "", 0);
+      }
+    }
+  }
+  check = {};
+  if(entry_count(entries) > max_quiet_entries)
+  {
+    warn(
+        std::format("M{}CR", group), std::format(
+                                         "setting ECCE found {} words in error, more than {}",
+                                         entry_count(entries), max_quiet_entries));
+  }
+  if(not entries.empty())
+  {
+    ctx_.services.memory_policy_changed();
+  }
+}
+
+auto ramcfg::entries(std::size_t group) const -> std::vector<ecc::entry>
+{
+  std::vector<ecc::entry> all;
+  if(group < state_.entries.size())
+  {
+    for(std::size_t index = 0; index < entry_count(state_.entries[group]); ++index)
+    {
+      all.push_back(entry_at(state_.entries[group], index));
+    }
+  }
+  return all;
 }
 
 auto ramcfg::check_bytes(std::size_t group) const -> std::span<std::uint8_t const>
@@ -909,6 +1029,7 @@ void ramcfg::start_erase(std::size_t group, bool software)
   auto const& g = group_[group];
   zero_sram(g);
   std::ranges::fill(state_.check[group], std::byte{0});
+  state_.entries[group] = {};
   regs_.poke(g.status.offset, g.busy.with(regs_.peek(g.status.offset), 1));
   if(software)
   {
@@ -977,9 +1098,11 @@ void ramcfg::restore_reset_values(reset_kind kind)
   }
   auto const generation = state_.generation + 1;
   auto       check      = std::move(state_.check);
+  auto       entries    = std::move(state_.entries);
   state_                = {};
   state_.generation     = generation;
   state_.check          = std::move(check);
+  state_.entries        = std::move(entries);
   for(std::size_t index = 1; index <= groups; ++index)
   {
     if(cleared[index] and get(regs_, group_[index].ecce) == 0)
