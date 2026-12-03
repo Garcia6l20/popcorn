@@ -161,3 +161,58 @@ async def test_a_cpu_write_during_a_software_erase_stops_on_the_u5_and_lands_on_
     else:
         await m.run(for_=us(1))
         assert m.mem.u32[address] == 0xDEAD_BEEF
+
+
+ECC_PARTS = (
+    ("STM32U575QGIx", PREBUILT / "ramcfg_ll.elf", 0x2003_0400),
+    ("STM32H573AIIx", PREBUILT / "h573" / "ramcfg_ll.elf", 0x2004_0400),
+)
+PATTERN = 0x1234_5678
+
+
+async def ecc_entry(part: str, elf: Path, entry: str) -> popcorn.Machine:
+    m = popcorn.MachineDescription(part=part, images=[popcorn.Elf(elf)]).machine()
+    m.reset()
+    m.reg.pc = m.sym(entry)
+    stop = await m.run(budget=100_000)
+    assert stop.reason is popcorn.StopReason.USER, stop
+    return m
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), ECC_PARTS)
+async def test_the_reference_manual_procedure_leaves_a_single_error_the_firmware_handler_sees(
+    part: str, elf: Path, address: int
+) -> None:
+    m = await ecc_entry(part, elf, "single")
+    assert m.var("value").value == PATTERN
+    assert m.var("irqs").value == 1
+    assert m.var("seen_isr").value == SEDC
+    assert m.var("seen_address").value == address
+    assert m.var("after_isr").value == 0
+    assert m.mem.u32[address] == PATTERN
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), ECC_PARTS)
+async def test_a_double_error_read_returns_the_raw_word_and_interrupts_with_ded(
+    part: str, elf: Path, address: int
+) -> None:
+    m = await ecc_entry(part, elf, "dual")
+    assert m.var("value").value == PATTERN ^ 3
+    assert m.var("irqs").value == 1
+    assert m.var("nmis").value == 0
+    assert m.var("seen_isr").value == DED
+    assert m.var("seen_address").value == address
+    assert m.var("after_isr").value == 0
+
+
+@pytest.mark.parametrize(("part", "elf", "address"), ECC_PARTS)
+async def test_a_double_error_read_with_eccnmi_takes_one_nmi_and_no_interrupt(
+    part: str, elf: Path, address: int
+) -> None:
+    m = await ecc_entry(part, elf, "nmi")
+    assert m.var("value").value == PATTERN ^ 3
+    assert m.var("nmis").value == 1
+    assert m.var("irqs").value == 0
+    assert m.var("seen_isr").value == DED
+    assert m.var("seen_address").value == address
+    assert m.var("after_isr").value == 0

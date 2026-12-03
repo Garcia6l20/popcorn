@@ -201,14 +201,17 @@ struct group_refs
  *        An error survives every reset as its raw word and stored check byte, and the next `ECCE`
  *        set rebuilds its entry. A reset clears `ECCE` and the entries. The erase of `SRAMER` or
  *        of an option bit clears the errors. While `ECCE` is set a CPU or DMA read
- *        of an entry word reads the entry, a word write drops it, and a byte or halfword write
- *        reads it, then drops it. An access through the Secure alias reaches the entry of its
- *        physical word, and no DMA grant covers an entry word. The test hook of ecc_error_injector
- *        stands for a read that
- *        detected an error and does nothing while `ECCE` of the SRAM is clear, as a silicon read
- *        returns the raw value then: a single error sets `SEDC` only with `SEIE` set and no `SEDC`
- *        set, a double error sets `DED` only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR`
- *        and `DEAR` latch the absolute address of the word only with `ALE` set when the flag sets.
+ *        of an entry word reports its error and returns the corrected word for a correctable
+ *        single error, the raw word otherwise, with no BusFault. The entry stays, so the next read
+ *        reports it again. A word write drops the entry, and a byte or halfword write reads the
+ *        word, reports a double error, then drops the entry. An access through the Secure alias
+ *        reaches the entry of its physical word, and no DMA grant covers an entry word. The test
+ *        hook of ecc_error_injector reports an error as such a read does, and does nothing while
+ *        `ECCE` of the SRAM is clear, as a silicon read returns the raw value then. A report sets
+ *        `SEDC` for a single error only with `SEIE` set and no `SEDC` set, and `DED` for a double
+ *        error only with `DEIE` or `ECCNMI` set and no `DED` set. `SEAR` and `DEAR` latch the bus
+ *        address of the word as the access issued it, word aligned, only with `ALE` set when the
+ *        flag sets.
  *        The maskable interrupt `RAMCFG_IRQn` is the OR over the SRAMs of `SEIE & SEDC` and of
  *        `DEIE & !ECCNMI & DED`, and `ECCNMI & DED` raises the non-maskable interrupt. The write
  *        protection words `WPR1` and `WPR2` only gain bits, a write ORs in and a write of 0 clears
@@ -225,8 +228,9 @@ struct group_refs
  * @limits ramcfg RAMCFG
  *
  * @group u5,h5 unmodelled
- * - Only the test hook sets the ECC error flags. A read of a word in error returns the corrected
- *   or raw word and sets no flag.
+ * - A byte or halfword write to an SRAM with ECC takes no extra cycle. Silicon takes `WSC` + 2 AHB
+ *   cycles for its read-modify-write, RM0456 6.3.2.
+ * - An access through the unfiltered memory view, such as `m.mem`, reports no error.
  * - An instruction fetch from a word in error runs the word memory holds, corrected for a single
  *   error and raw for a double one, and reads no entry.
  * - A write through the unfiltered memory view, such as `m.mem`, while `ECCE` is set keeps the
@@ -268,6 +272,11 @@ struct group_refs
  * - A single error sets `SEDC` only with `SEIE` set and a double error `DED` only with `DEIE`
  *   set. `SEAR` and `DEAR` hold the absolute bus address 0x20030400 on the STM32U575ZITxQ and
  *   0x20040400 on the STM32H573IIKxQ for the page offset 0x400, and 0 with `ALE` clear.
+ * - A read of a single error word sets `SEDC` and returns the corrected word, and after `ICR`
+ *   clears the flag the next read sets it again. A read of a double error word sets `DED`,
+ *   returns the raw word and takes no BusFault. A halfword write over a double error word sets
+ *   `DED`, over a single error word it flags nothing, and either leaves no error. Measured on
+ *   SRAM2 of an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.
  *
  * @group u5 rule "Lines of the STM32U5"
  * - The SRAM sizes are those of RM0456 Table 45: SRAM1 192 KB and SRAM2 64 KB on the STM32U535,
@@ -303,13 +312,14 @@ struct group_refs
  * - SRAM3 and BKPSRAM use the ECC code measured on SRAM2, inferred.
  * - An access through the Secure alias of an SRAM reaches the error entry of the physical word,
  *   inferred.
- * - A DMA read of a word in error reads its entry as a CPU read does, inferred.
- * - A byte or halfword write over a single error word reads the word before the write drops the
- *   error, inferred. RM0456 6.3.2 states it for a double error.
+ * - A DMA read of a word in error reports it as a CPU read does, inferred.
+ * - `SEAR` and `DEAR` of an access through the Secure alias hold the alias address, inferred.
  *
  * @group u5,h5 note "Debugger"
  * - A write through the unfiltered memory view, such as `m.mem`, lands on a protected page. A
  *   filtered view write is refused as a CPU write.
+ * - A read through a filtered view, such as `m.mem.secure` or `m.mem.nonsecure`, reports an ECC
+ *   error as a CPU read does, and a write through it drops the error as a CPU write does.
  */
 class ramcfg final : public dispatch_model<ramcfg, ramcfg_state>,
                      public bus_reset_listener,
@@ -379,8 +389,8 @@ private:
   [[nodiscard]] auto live_before(std::size_t group, std::uint32_t word) const
       -> std::optional<std::uint32_t>;
   [[nodiscard]] auto ecc_words(std::size_t group) const -> std::uint32_t;
-  void               touch_entries(std::uint64_t first, std::uint64_t bytes, arch::memory_op op);
-  void               drop_entry(std::size_t group, std::uint32_t word);
+  void touch_entries(address seen, std::uint64_t first, std::uint64_t bytes, arch::memory_op op);
+  void drop_entry(std::size_t group, std::uint32_t word);
   [[nodiscard]] auto
       entry_extent(std::uint64_t first, std::uint64_t bytes, arch::memory_op op) const
       -> std::optional<std::pair<std::uint64_t, std::uint64_t>>;
@@ -683,7 +693,7 @@ auto ramcfg::check_memory(address at, std::uint8_t size, bus_attrs attrs, arch::
   }
   if(op != arch::memory_op::fetch)
   {
-    touch_entries(physical, size, op);
+    touch_entries(at, physical, size, op);
   }
   return bus_verdict::allow;
 }
@@ -1110,7 +1120,11 @@ void ramcfg::drop_entry(std::size_t group, std::uint32_t word)
   }
 }
 
-void ramcfg::touch_entries(std::uint64_t first, std::uint64_t bytes, arch::memory_op op)
+void ramcfg::touch_entries(
+    address         seen,
+    std::uint64_t   first,
+    std::uint64_t   bytes,
+    arch::memory_op op)
 {
   for(std::size_t group = 1; group <= groups; ++group)
   {
@@ -1128,15 +1142,28 @@ void ramcfg::touch_entries(std::uint64_t first, std::uint64_t bytes, arch::memor
     auto next = live_from(group, static_cast<std::uint32_t>((std::max(first, start) - start) / 4));
     while(next and *next <= last)
     {
-      auto const word = *next;
-      auto const at   = start + std::uint64_t{4} * word;
-      if(op != arch::memory_op::write or first > at or first + bytes < at + 4)
+      auto const word    = *next;
+      auto const at      = start + std::uint64_t{4} * word;
+      auto const issued  = static_cast<std::uint32_t>(seen + at - first);
+      auto const partial = first > at or first + bytes < at + 4;
+      auto const dual =
+          entry_at(state_.entries[group], entry_from(state_.entries[group], word)).kind
+          == std::to_underlying(ecc::syndrome_kind::double_error);
+      if(op != arch::memory_op::write or partial)
       {
         ++entry_reads_[group];
       }
       if(op == arch::memory_op::write)
       {
+        if(dual and partial)
+        {
+          flag_ecc_error(group, issued, true);
+        }
         drop_entry(group, word);
+      }
+      else
+      {
+        flag_ecc_error(group, issued, dual);
       }
       next = live_from(group, word + 1);
     }

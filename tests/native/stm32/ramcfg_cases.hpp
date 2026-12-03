@@ -1968,13 +1968,14 @@ inline void inject(
     unsigned      group,
     std::uint32_t at,
     std::uint32_t written,
-    std::uint32_t mask)
+    std::uint32_t mask,
+    std::uint32_t control = ecce)
 {
   b.write(group, "CR", ecce);
   b.put(at, written);
   clear_ecce(b, group);
   b.put(at, written ^ mask);
-  b.write(group, "CR", ecce);
+  b.write(group, "CR", control);
 }
 
 inline auto kind_of(stm32::ecc::entry const& one) -> stm32::ecc::syndrome_kind
@@ -2274,12 +2275,16 @@ TEST_CASE(
   auto const              at    = b.page(9) + 0x10;
   constexpr std::uint32_t to    = 0x2000'3000;
   ramcfg_cases::inject(b, 2, at, 0x1357'9bdf, 1u << 30);
+  b.write(2, "IER", ramcfg_cases::seie);
   REQUIRE(probe.entries(2).size() == 1);
   CHECK((b.gpdma_copy(at, to, 64, false) & bench::gpdma_tcf) != 0);
   CHECK(probe.entry_reads(2) == 16);
   CHECK(b.word(to + 60) == 0x1357'9bdf);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+  b.write(2, "ICR", ramcfg_cases::sedc);
   CHECK((b.gpdma_copy(at, to, 64, false) & bench::gpdma_tcf) != 0);
   CHECK(probe.entry_reads(2) == 32);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
   constexpr auto         dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
   std::vector<std::byte> block(16);
   auto&                  bus = b.ramcfg_services();
@@ -2434,6 +2439,222 @@ TEST_CASE(
   constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
   CHECK(fresh.ramcfg_services().read(word + 4, 4, dma) == 0x4444'0001u);
   CHECK(probe.entry_reads(2) == 2);
+}
+
+TEST_CASE(
+    "measured: a read of an error word with its IER bit clear sets no flag and no address with ALE "
+    "set, and returns the corrected or raw word")
+{
+  using bench = ramcfg_cases::bench;
+  for(std::uint32_t const mask : {1u << 5, 5u << 5})
+  {
+    CAPTURE(mask);
+    bench const b;
+    auto const  at = b.page(4);
+    ramcfg_cases::inject(b, 2, at, 0x1122'3344, mask, ramcfg_cases::ecce | ramcfg_cases::ale);
+    REQUIRE(ramcfg_cases::shadow(b).entries(2).size() == 1);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == (mask == (1u << 5) ? 0x1122'3344u : 0x1122'3344u ^ mask));
+    CHECK(b.read(2, "ISR") == 0);
+    CHECK(b.read(2, "SEAR") == 0);
+    CHECK(b.read(2, "DEAR") == 0);
+    CHECK_FALSE(b.f->pending(ramcfg_cases::irq));
+  }
+}
+
+TEST_CASE(
+    "measured: a single error read with SEIE sets SEDC, SEAR to the absolute word address with "
+    "ALE, returns the corrected word, sets SEDC again after ICR, and memory keeps the raw word")
+{
+  using bench = ramcfg_cases::bench;
+  for(bool const latch : {true, false})
+  {
+    CAPTURE(latch);
+    bench const b;
+    auto const  at = b.spec.sram2_start + 8;
+    ramcfg_cases::inject(
+        b, 2, at, 0x0765'4321, 1u << 31, ramcfg_cases::ecce | (latch ? ramcfg_cases::ale : 0u));
+    b.write(2, "IER", ramcfg_cases::seie);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == 0x0765'4321);
+    CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+    CHECK(b.read(2, "SEAR") == (latch ? at : 0u));
+    CHECK(b.read(2, "DEAR") == 0);
+    CHECK(b.f->pending(ramcfg_cases::irq));
+    b.write(2, "ICR", ramcfg_cases::sedc);
+    CHECK(b.read(2, "ISR") == 0);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+    ramcfg_cases::clear_ecce(b, 2);
+    CHECK(b.word(at) == (0x0765'4321u ^ (1u << 31)));
+  }
+}
+
+TEST_CASE(
+    "measured: a double error read with DEIE sets DED and DEAR, returns the raw word with no "
+    "BusFault, and pends RAMCFG_IRQn")
+{
+  using bench = ramcfg_cases::bench;
+  for(bool const latch : {true, false})
+  {
+    CAPTURE(latch);
+    bench const b;
+    auto const  at = b.page(6) + 0xc;
+    ramcfg_cases::inject(
+        b, 2, at, 0xa5a5'0000, 0x11u, ramcfg_cases::ecce | (latch ? ramcfg_cases::ale : 0u));
+    b.write(2, "IER", ramcfg_cases::deie);
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == 0xa5a5'0011);
+    CHECK(b.word(bench::cfsr) == 0);
+    CHECK(b.read(2, "ISR") == ramcfg_cases::ded);
+    CHECK(b.read(2, "DEAR") == (latch ? at : 0u));
+    CHECK(b.read(2, "SEAR") == 0);
+    CHECK(b.f->pending(ramcfg_cases::irq));
+  }
+}
+
+TEST_CASE(
+    "a double error read with ECCNMI and DEIE pends the NMI and not RAMCFG_IRQn, and CDED "
+    "lowers the NMI line")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.page(6) + 0x20;
+  ramcfg_cases::inject(b, 2, at, 0x0f0f'0f0f, 0x300u);
+  b.write(2, "IER", ramcfg_cases::deie | ramcfg_cases::eccnmi);
+  constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  CHECK(b.ramcfg_services().read(at, 4, dma) == (0x0f0f'0f0fu ^ 0x300u));
+  CHECK(b.read(2, "ISR") == ramcfg_cases::ded);
+  CHECK_FALSE(b.f->pending(ramcfg_cases::irq));
+  CHECK((b.word(ramcfg_cases::icsr) & ramcfg_cases::nmipendset) != 0);
+  auto const raised = b.f->target->snapshot();
+  auto const before = std::ranges::find(
+      raised.data().peripherals, std::string_view{"RAMCFG"},
+      &popcorn::core::peripheral_image::peripheral);
+  REQUIRE(before != raised.data().peripherals.end());
+  CHECK(before->nmi_level != 0);
+  b.write(2, "ICR", ramcfg_cases::ded);
+  CHECK(b.read(2, "ISR") == 0);
+  auto const saved = b.f->target->snapshot();
+  auto const found = std::ranges::find(
+      saved.data().peripherals, std::string_view{"RAMCFG"},
+      &popcorn::core::peripheral_image::peripheral);
+  REQUIRE(found != saved.data().peripherals.end());
+  CHECK(found->nmi_level == 0);
+}
+
+TEST_CASE(
+    "measured: a halfword write into a single error word flags nothing and merges with the "
+    "corrected bytes, into a double error word sets DED and merges with the raw bytes, and both "
+    "leave no error")
+{
+  using bench = ramcfg_cases::bench;
+  for(std::uint32_t const mask : {1u, 3u})
+  {
+    CAPTURE(mask);
+    bench const b;
+    auto const& probe = ramcfg_cases::shadow(b);
+    auto const  at    = b.page(7);
+    ramcfg_cases::inject(b, 2, at, 0x1112'5678, mask, ramcfg_cases::ecce | ramcfg_cases::ale);
+    b.write(2, "IER", ramcfg_cases::seie | ramcfg_cases::deie);
+    REQUIRE(b.cpu(bench::str_half, at + 2, 0x00ab).reason == popcorn::stop_reason::user);
+    auto const dual = mask == 3u;
+    CHECK(b.read(2, "ISR") == (dual ? ramcfg_cases::ded : 0u));
+    CHECK(b.read(2, "DEAR") == (dual ? at : 0u));
+    CHECK(probe.entries(2).empty());
+    REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+    CHECK(b.reg("r2") == (0x00ab'5678u ^ (dual ? mask : 0u)));
+    CHECK(b.read(2, "SEAR") == 0);
+  }
+  bench const b;
+  auto const  at = b.page(7) + 4;
+  ramcfg_cases::inject(b, 2, at, 0x1112'5678, 3u);
+  b.write(2, "IER", ramcfg_cases::deie);
+  REQUIRE(b.cpu(bench::str_word, at, 0x4321).reason == popcorn::stop_reason::user);
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(ramcfg_cases::shadow(b).entries(2).empty());
+}
+
+TEST_CASE(
+    "inferred: a DMA read of an error word flags as a CPU read does, and through the Secure alias "
+    "SEAR holds the address as issued")
+{
+  ramcfg_cases::bench const b;
+  auto const                at = b.page(3) + 0x40;
+  ramcfg_cases::inject(b, 2, at, 0x2222'1111, 1u << 9, ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.write(2, "IER", ramcfg_cases::seie);
+  constexpr auto dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+  auto&          bus = b.ramcfg_services();
+  CHECK(bus.read(at + 2, 2, dma) == 0x2222u);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+  CHECK(b.read(2, "SEAR") == at);
+  b.write(2, "ICR", ramcfg_cases::sedc);
+  CHECK(bus.read(at + 0x1000'0000, 4, dma) == 0x2222'1111u);
+  CHECK(b.read(2, "SEAR") == at + 0x1000'0000);
+}
+
+TEST_CASE(
+    "the test hook and a read of an error word share one flag: no second SEDC or SEAR, and the IER "
+    "gate holds for both")
+{
+  using bench = ramcfg_cases::bench;
+  bench const b;
+  auto const  at = b.page(2);
+  ramcfg_cases::inject(b, 2, at, 0x3333'4444, 1u << 2, ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.write(2, "IER", ramcfg_cases::seie);
+  b.injector().raise_ecc_error("SRAM2", at + 0x100, false);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+  CHECK(b.read(2, "SEAR") == at + 0x100);
+  b.write(2, "ICR", ramcfg_cases::sedc);
+  b.write(2, "IER", 0);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  b.injector().raise_ecc_error("SRAM2", at, false);
+  CHECK(b.read(2, "ISR") == 0);
+}
+
+TEST_CASE(
+    "measured: an RCC RAMCFGRST pulse clears the flags, addresses and ECCE, and keeps the error, "
+    "found again when ECCE is set")
+{
+  using bench = ramcfg_cases::bench;
+  bench const b;
+  auto const  at = b.page(9);
+  ramcfg_cases::inject(b, 2, at, 0x6666'7777, 1u << 1, ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.write(2, "IER", ramcfg_cases::seie);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  REQUIRE(b.read(2, "ISR") == ramcfg_cases::sedc);
+  b.pulse_reset();
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(b.read(2, "SEAR") == 0);
+  CHECK(b.read(2, "CR") == 0);
+  CHECK(b.word(at) == (0x6666'7777u ^ (1u << 1)));
+  b.write(2, "CR", ramcfg_cases::ecce);
+  b.write(2, "IER", ramcfg_cases::seie);
+  REQUIRE(b.cpu(bench::ldr_word, at, 0).reason == popcorn::stop_reason::user);
+  CHECK(b.reg("r2") == 0x6666'7777);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+}
+
+TEST_CASE(
+    "a filtered debugger read of an error word reports it as a CPU read does and a filtered write "
+    "drops it, the unfiltered view reports nothing")
+{
+  ramcfg_cases::bench const b;
+  auto const&               probe = ramcfg_cases::shadow(b);
+  auto const                at    = b.page(13) + 0x30;
+  ramcfg_cases::inject(b, 2, at, 0x2468'1357, 1u << 11, ramcfg_cases::ecce | ramcfg_cases::ale);
+  b.write(2, "IER", ramcfg_cases::seie);
+  auto&          bus = b.ramcfg_services();
+  constexpr auto filtered =
+      popcorn::bus_attrs{.by = popcorn::initiator::debugger, .filtered = true};
+  constexpr auto plain = popcorn::bus_attrs{.by = popcorn::initiator::debugger};
+  CHECK(bus.read(at, 4, plain) == 0x2468'1357u);
+  CHECK(b.read(2, "ISR") == 0);
+  CHECK(bus.read(at, 4, filtered) == 0x2468'1357u);
+  CHECK(b.read(2, "ISR") == ramcfg_cases::sedc);
+  CHECK(b.read(2, "SEAR") == at);
+  REQUIRE(bus.write(at, 4, 0x1111'2222, filtered).has_value());
+  CHECK(probe.entries(2).empty());
 }
 
 TEST_CASE("an RCC reset and a system reset clear CR, IER, the flags and the key locks")
