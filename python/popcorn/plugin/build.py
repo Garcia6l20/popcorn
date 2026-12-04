@@ -24,22 +24,15 @@ import json
 import re
 import sysconfig
 import tomllib
-from collections.abc import Callable, Sequence
-from importlib import import_module
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
-from pcons import (  # pyright: ignore[reportMissingTypeStubs]
-    Project,
-    Target,
-    find_c_toolchain,
-)
+from pcons import Project, Target, find_c_toolchain, get_var
 
 from popcorn._errors import ConfigError
 from popcorn.plugin._build_cache import ignored
 from popcorn.plugin._sdk import MANIFEST, Sdk, package_directory, sdk
-
-get_var: Callable[[str, bool], bool] = import_module("pcons").get_var
 
 _REQUIREMENT = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(\[[^\]]*\])?(.*)", re.DOTALL)
 

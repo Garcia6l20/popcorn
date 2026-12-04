@@ -1,26 +1,50 @@
+import json
 import tomllib
 from pathlib import Path
 
 import pytest
+from pcons.core.errors import ConfigureError
 
 from popcorn_build.check import stages
-from popcorn_build.options import parse_switch, switch
+from popcorn_build.options import switch
 
 PYPROJECT = Path(__file__).resolve().parents[3] / "pyproject.toml"
 
 
+@pytest.fixture(autouse=True)
+def fresh_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pcons.core.vars._cli_vars", None)
+    monkeypatch.delenv("PCONS_VARS", raising=False)
+    monkeypatch.delenv("POPCORN_BUILD_TESTS", raising=False)
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [("ON", True), ("on", True), ("1", True), ("OFF", False), ("Off", False), ("0", False)],
+    [
+        ("ON", True),
+        ("on", True),
+        ("1", True),
+        ("yes", True),
+        ("OFF", False),
+        ("Off", False),
+        ("0", False),
+        ("no", False),
+    ],
 )
-def test_a_switch_takes_on_off_1_or_0_in_any_case(raw: str, expected: bool) -> None:
-    assert parse_switch("POPCORN_BUILD_TESTS", raw) is expected
+def test_a_switch_takes_the_pcons_boolean_spellings_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, raw: str, expected: bool
+) -> None:
+    monkeypatch.setenv("POPCORN_BUILD_TESTS", raw)
+    assert switch("POPCORN_BUILD_TESTS", "tests") is expected
 
 
-@pytest.mark.parametrize("raw", ["yes", "", "2", "true"])
-def test_any_other_switch_value_stops_the_configure(raw: str) -> None:
-    with pytest.raises(SystemExit, match=r"POPCORN_BUILD_TESTS=.*expected ON, OFF, 1 or 0"):
-        parse_switch("POPCORN_BUILD_TESTS", raw)
+@pytest.mark.parametrize("raw", ["maybe", "", "2"])
+def test_any_other_switch_value_stops_the_configure(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("POPCORN_BUILD_TESTS", raw)
+    with pytest.raises(ConfigureError, match=r"POPCORN_BUILD_TESTS=.*is not a boolean"):
+        switch("POPCORN_BUILD_TESTS", "tests")
 
 
 def test_the_package_build_turns_tests_and_examples_off() -> None:
@@ -28,16 +52,34 @@ def test_the_package_build_turns_tests_and_examples_off() -> None:
     assert variables == {"POPCORN_BUILD_TESTS": "OFF", "POPCORN_BUILD_EXAMPLES": "OFF"}
 
 
+def test_a_package_build_variable_off_reads_as_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    variables = tomllib.loads(PYPROJECT.read_text())["tool"]["pcons"]["variables"]
+    monkeypatch.setenv("PCONS_VARS", json.dumps(variables))
+    assert switch("POPCORN_BUILD_TESTS", "tests") is False
+    assert switch("POPCORN_BUILD_EXAMPLES", "examples") is False
+
+
 @pytest.mark.parametrize("raw", [True, False])
-def test_a_toml_bool_is_refused_with_the_switch_name(raw: bool) -> None:
-    with pytest.raises(SystemExit, match=r"POPCORN_BUILD_TESTS=.*expected ON, OFF, 1 or 0"):
-        parse_switch("POPCORN_BUILD_TESTS", raw)
+def test_a_toml_bool_is_refused_with_the_switch_name(
+    monkeypatch: pytest.MonkeyPatch, raw: bool
+) -> None:
+    monkeypatch.setenv("PCONS_VARS", json.dumps({"POPCORN_BUILD_TESTS": raw}))
+    with pytest.raises(ConfigureError, match=r"POPCORN_BUILD_TESTS.*must be strings"):
+        switch("POPCORN_BUILD_TESTS", "tests")
 
 
-def test_an_unset_switch_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PCONS_VARS", raising=False)
-    monkeypatch.delenv("POPCORN_BUILD_TESTS", raising=False)
+def test_an_unset_switch_is_on() -> None:
     assert switch("POPCORN_BUILD_TESTS", "tests") is True
+
+
+def test_an_off_switch_is_announced_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("POPCORN_BUILD_TESTS", "OFF")
+    switch("POPCORN_BUILD_TESTS", "tests")
+    assert capsys.readouterr().err == (
+        "popcorn: POPCORN_BUILD_TESTS=OFF, tests not built, pass POPCORN_BUILD_TESTS=ON for them\n"
+    )
 
 
 @pytest.mark.parametrize("asan", [False, True])

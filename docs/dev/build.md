@@ -173,7 +173,8 @@ build directory keeps the values it was last configured with, and the package bu
 | `POPCORN_BUILD_TESTS` | `ON` | native tests, test firmware, the header check, `popcorn_testing._smoke`, the firmware packages of `deps.toml`, but doctest is still fetched |
 | `POPCORN_BUILD_EXAMPLES` | `ON` | example firmware, and the firmware packages when tests are off too |
 
-Each takes `ON`, `OFF`, `1` or `0`, in any case. Anything else stops the configure.
+Each takes a pcons boolean: `1`, `on`, `yes`, `true`, `y` or `0`, `off`, `no`, `false`, `n`, in any case.
+Anything else stops the configure.
 
 pcons keeps a `KEY=value` variable in the build directory, and the package build uses `build/`.
 After a `uv sync`, or any `uv run` that re-syncs the editable package, pass both `ON` once to get

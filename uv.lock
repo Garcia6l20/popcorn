@@ -504,16 +504,16 @@ wheels = [
 
 [[package]]
 name = "pcons"
-version = "0.32.0"
+version = "0.34.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "tomli-w" },
     { name = "watchfiles", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/09/2cf2953a6798e4ef4b2907f05802910aa075fc7e9602da9fe793ca940c6c/pcons-0.32.0.tar.gz", hash = "sha256:4c08c23f754aab706cbf1bcf8d7661507a9018ae91a95f1229f8f029903c383e", size = 4500403, upload-time = "2026-11-01T23:14:50.982Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d0/d3/09201ff32c753add75e2a99c43ff3ad6b62b51997f708f672d2e0f00ec6b/pcons-0.34.0.tar.gz", hash = "sha256:7c5c61e51beb6f086f489aafe1f0f9a57621b3051328ffb626ef7b14cc15e06a", size = 4597390, upload-time = "2026-12-01T22:50:52.507Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/12/ca285230df738b7699d94c256a104ac52cbaa690708488dc10e73bbdaa23/pcons-0.32.0-py3-none-any.whl", hash = "sha256:752a9fec9ce22daace615335f5f5846e1adb1971001c30bb7ff356b180e2345e", size = 805294, upload-time = "2026-11-01T23:14:49.58Z" },
+    { url = "https://files.pythonhosted.org/packages/58/e0/f3765924be8c77461d98c97bb1be62defa8b464dc73cddf61f88da3eb79f/pcons-0.34.0-py3-none-any.whl", hash = "sha256:a697e05ca28726c10b72facf9de7ba2c70cef21f3901efa2275f6a36de191053", size = 826678, upload-time = "2026-12-01T22:50:50.427Z" },
 ]
 
 [[package]]
@@ -575,7 +575,7 @@ docs = [
 requires-dist = [
     { name = "click", specifier = ">=8.4,<9" },
     { name = "ninja", marker = "extra == 'plugin'" },
-    { name = "pcons", marker = "extra == 'plugin'", specifier = "==0.32.0" },
+    { name = "pcons", marker = "extra == 'plugin'", specifier = "==0.34.0" },
     { name = "pyelftools" },
     { name = "pytest", marker = "extra == 'pytest'", specifier = ">=9.1" },
 ]
