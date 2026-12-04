@@ -129,7 +129,7 @@ TEST_CASE("a saved form of format 16 is a config_error naming the format")
   data.format = 16;
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("format, expected snapshot_format_version 33, bytes have 16"),
+      doctest::Contains("format, expected snapshot_format_version 34, bytes have 16"),
       popcorn::config_error);
 }
 
@@ -252,4 +252,14 @@ TEST_CASE("a pending reset request survives the saved form")
   CHECK(back.reset_pending == popcorn::reset_kind::watchdog);
   CHECK(back == data);
   CHECK(back != filled());
+}
+
+TEST_CASE("a saved form of the format before the current one is a config_error naming the format")
+{
+  auto data   = filled();
+  data.format = core::snapshot_format_version - 1;
+  CHECK_THROWS_WITH_AS(
+      std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
+      doctest::Contains("format, expected snapshot_format_version 34, bytes have 33"),
+      popcorn::config_error);
 }

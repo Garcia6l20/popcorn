@@ -409,11 +409,12 @@ public:
   }
 
   /**
-   * @brief Installs the machine's bus firewall, which MMIO dispatch asks before every access to
-   *        a peripheral window when its periph::bus_firewall::filters_peripherals() is true.
-   *        Called through periph::model_context::install_firewall.
+   * @brief Installs a bus firewall of the machine, which MMIO dispatch asks before every access
+   *        to a peripheral window when its periph::bus_firewall::filters_peripherals() is true.
+   *        A machine holds up to four, composed in install order as periph::bus_firewall
+   *        describes. Called through periph::model_context::install_firewall.
    * @param firewall Firewall, which must outlive every access of the machine.
-   * @throws model_error when the machine already has a firewall or no longer builds its
+   * @throws model_error when the machine already has four firewalls or no longer builds its
    *         models, and config_error from an implementation without a firewall.
    */
   void install_firewall(periph::bus_firewall& firewall)
@@ -449,7 +450,7 @@ public:
   }
 
   /**
-   * @brief From the model that owns the bus firewall, after a change of its memory policy, a
+   * @brief From a model that owns a bus firewall, after a change of its memory policy, a
    *        periph::bus_firewall::memory_page verdict: drops every page verdict the engine keeps,
    *        so the next access of each page asks the firewall again. A data verdict then holds
    *        from the next access. Code already running inside a page whose fetch verdict changed

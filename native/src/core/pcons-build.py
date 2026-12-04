@@ -16,6 +16,7 @@ sources = [
         "calls.cpp",
         "coverage.cpp",
         "engine.cpp",
+        "firewall_chain.cpp",
         "hooks.cpp",
         "host.cpp",
         "intercepts.cpp",

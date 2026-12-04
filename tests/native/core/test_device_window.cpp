@@ -3716,6 +3716,52 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "popcorn drops a CPU store and reads zero for a CPU load whose firewall throws, with no "
+    "report, and stops with the error after that instruction, late in its block")
+{
+  struct leg
+  {
+    store_target     target;
+    std::uint16_t    insn;
+    popcorn::address offset;
+  };
+  for(bool const live : {false, true})
+  {
+    for(auto const one : {
+            leg{store_target::sram,   0x600a, 0},
+            leg{store_target::sram,   0x680a, 0},
+            leg{store_target::routed, 0x600a, 2},
+    })
+    {
+      CAPTURE(live);
+      CAPTURE(static_cast<int>(one.target));
+      CAPTURE(one.insn);
+      store_rig r{one.target, live};
+      r.refuse(r.at, r.at + 8, popcorn::periph::bus_verdict::allow);
+      r.f.gater->firewall.throws = true;
+      r.f.put16(sram_code, {0x2301, one.insn, 0x2055, 0xbe00});
+      r.f.set("r0", 0x11);
+      r.f.set("r1", r.at + one.offset);
+      r.f.set("r2", 0x1122'3344);
+      r.f.set("r3", 0);
+      CHECK_THROWS_AS(r.f.run_from(sram_code), popcorn::model_error);
+      CHECK(r.f.reg("pc") == sram_code + 4);
+      CHECK(r.f.reg("r3") == 1);
+      CHECK(r.f.reg("r0") == 0x11);
+      CHECK(r.f.reg("r2") == (one.insn == 0x680a ? 0 : 0x1122'3344));
+      CHECK(r.f.target->mem().read(r.at, 4).value() == 0xaaaa'aaaa);
+      CHECK(r.f.target->mem().read(r.at + 4, 4).value() == 0xbbbb'bbbb);
+      CHECK(r.hits.empty());
+      CHECK(r.traced(r.at, true) == 0);
+      CHECK(r.traced(r.at, false) == 0);
+      r.f.gater->firewall.throws = false;
+      CHECK(r.f.run_from(sram_code + 4).reason == popcorn::stop_reason::user);
+      CHECK(r.f.reg("r0") == 0x55);
+    }
+  }
+}
+
 TEST_CASE("popcorn serves a view to a DMA read through a cached grant")
 {
   rig   f{{view_window()}};

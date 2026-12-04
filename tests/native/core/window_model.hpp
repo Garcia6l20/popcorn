@@ -1,5 +1,6 @@
 #pragma once
 
+#include <popcorn/core/errors.hpp>
 #include <popcorn/core/window.hpp>
 #include <popcorn/periph/firewall.hpp>
 #include <popcorn/periph/model.hpp>
@@ -130,6 +131,10 @@ public:
          and at < deny_end
          and (op == arch::memory_op::write ? deny_writes : deny_reads))
       {
+        if(throws)
+        {
+          throw model_error("FIREWALL", "", at);
+        }
         return verdict;
       }
       return periph::bus_verdict::allow;
@@ -145,6 +150,8 @@ public:
     bool deny_writes{};
     /** @brief What a refusal returns. */
     periph::bus_verdict verdict{periph::bus_verdict::bus_error};
+    /** @brief Whether a refusal throws model_error instead of returning verdict. */
+    bool throws{};
     /** @brief What memory_page returns for a page at or above page_from. */
     periph::page_verdict page{};
     /** @brief First page address memory_page returns page for. */

@@ -675,7 +675,7 @@ namespace
 class memory_firewall final : public popcorn::testing::inert_model, public periph::bus_firewall
 {
 public:
-  explicit memory_firewall(periph::model_context& ctx)
+  explicit memory_firewall(periph::model_context& ctx) : context{ctx}
   {
     ctx.install_firewall(*this);
   }
@@ -696,6 +696,18 @@ public:
   auto check_memory(address at, std::uint8_t size, bus_attrs attrs, memory_op op)
       -> bus_verdict override
   {
+    if(raise_at and at == *raise_at)
+    {
+      raise_at.reset();
+      if(raise_nmi)
+      {
+        context.nmi.raise();
+      }
+      else
+      {
+        context.irqs[0].raise();
+      }
+    }
     return op == refused_op
                and at <= refused_at
                and at + size > refused_at
@@ -710,11 +722,14 @@ public:
                            : periph::memory_extent{.first = refused_at + 1u, .last = ~address{}};
   }
 
-  address             refused_at = 0xffff'fff0;
-  memory_op           refused_op = memory_op::write;
-  bus_verdict         refused    = bus_verdict::allow;
-  std::optional<bool> refused_secure{};
-  bool                filter_pages = true;
+  address                refused_at = 0xffff'fff0;
+  memory_op              refused_op = memory_op::write;
+  bus_verdict            refused    = bus_verdict::allow;
+  std::optional<bool>    refused_secure{};
+  bool                   filter_pages = true;
+  std::optional<address> raise_at{};
+  bool                   raise_nmi{};
+  periph::model_context& context;
 };
 
 struct frame_outcome
@@ -816,6 +831,59 @@ TEST_CASE(
           == std::array<std::uint64_t, 5>{0x1000'0000, 0x1000'0001, 0x1000'0002, 0x1000'0003, 0});
       CHECK(ignored.ipsr == 0);
     }
+  }
+}
+
+TEST_CASE(
+    "an interrupt or the NMI a memory firewall raises from check_memory on a load late in its "
+    "block is taken after that load and before the next instruction")
+{
+  constexpr address vectors = code_at + 0x1000;
+  constexpr address vtor    = 0xE000'ED08;
+  constexpr address handler = code_at + 0x20;
+  constexpr address word    = 0x2004'0000;
+  constexpr address iser0   = 0xE000'E100;
+  constexpr address stack   = code_at + 0x4000;
+  for(bool const nmi : {false, true})
+  {
+    CAPTURE(nmi);
+    std::shared_ptr<memory_firewall> firewall;
+    core::machine_options            options;
+    options.models.emplace(
+        "TESTDEV",
+        [&firewall](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> {
+          firewall = std::make_shared<memory_firewall>(ctx);
+          return firewall;
+        });
+    arch_fixture f{m33_trustzone(), "scs", std::move(options)};
+    REQUIRE(f.run_to_stop().reason == stop_reason::user);
+    REQUIRE(firewall->context.irqs.size() == 1);
+    CHECK(core::machine_internals::filter_page_bytes(*f.target) == 0x400);
+    REQUIRE(f.target->mem().write(code_at, 2, 0x2301));
+    REQUIRE(f.target->mem().write(code_at + 2, 2, 0x680a));
+    REQUIRE(f.target->mem().write(code_at + 4, 2, 0x2405));
+    REQUIRE(f.target->mem().write(code_at + 6, 2, bkpt));
+    REQUIRE(f.target->mem().write(handler, 2, bkpt));
+    REQUIRE(f.target->mem().write(vectors + 4 * (nmi ? 2 : 16 + 3), 4, handler | 1u));
+    REQUIRE(f.target->mem().write(vtor, 4, vectors));
+    REQUIRE(f.target->mem().write(iser0, 4, 1u << 3));
+    REQUIRE(f.target->mem().write(word, 4, 0x1234'5678));
+    f.set("msp", stack);
+    f.set("r1", word);
+    f.set("r2", 0);
+    f.set("r3", 0);
+    f.set("r4", 0);
+    f.set("pc", code_at | 1u);
+    firewall->raise_at  = word;
+    firewall->raise_nmi = nmi;
+    REQUIRE(f.run_to_stop({.max_instructions = icount{8}}).reason == stop_reason::user);
+    CHECK_FALSE(firewall->raise_at.has_value());
+    CHECK((f.reg("xpsr") & 0x1ffu) == (nmi ? 2u : 19u));
+    CHECK(f.reg("r3") == 1);
+    CHECK(f.reg("r2") == 0x1234'5678);
+    CHECK(f.reg("r4") == 0);
+    CHECK(f.word(stack - 0x20 + 24) == code_at + 4);
   }
 }
 
@@ -1292,12 +1360,12 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("a second firewall is refused at machine build, and install_firewall after it")
+TEST_CASE("a fifth firewall is refused at machine build, and install_firewall after it")
 {
   auto options = core::machine_options{};
-  for(auto const name : {"UNMODELLED", "TESTDEV"})
+  for(auto const name : {"FW1", "FW2", "FW3", "FW4", "FW5"})
   {
-    options.models.emplace(
+    options.hidden_models.emplace(
         name,
         [](periph::model_context& ctx, popcorn::peripheral_desc const&)
             -> std::shared_ptr<periph::model> { return std::make_shared<probe_firewall>(ctx); });
@@ -1305,12 +1373,18 @@ TEST_CASE("a second firewall is refused at machine build, and install_firewall a
   try
   {
     arch_fixture const built{m33_trustzone(), "scs", options};
-    FAIL("the machine was built with two firewalls");
+    FAIL("the machine was built with five firewalls");
   }
   catch(popcorn::model_error const& error)
   {
-    CHECK(error.peripheral() == "UNMODELLED");
+    CHECK(error.peripheral() == "FW5");
   }
+  options.hidden_models.erase("FW5");
+  arch_fixture const four{m33_trustzone(), "scs", options};
+  auto const* const  chain =
+      dynamic_cast<core::firewall_chain const*>(core::machine_internals::firewall(*four.target));
+  REQUIRE(chain != nullptr);
+  CHECK(chain->members().size() == 4);
   auto r = booted(false, true);
   CHECK_THROWS_AS(r.model->context().install_firewall(*r.firewall), popcorn::model_error);
   REQUIRE(r.f->target->mem().write(testdev + data, 4, 9));
@@ -1341,6 +1415,32 @@ TEST_CASE("a factory that installs a firewall and returns no model is refused at
   catch(popcorn::model_error const& error)
   {
     CHECK(error.peripheral() == "UNMODELLED");
+  }
+  options.models.emplace(
+      "TESTDEV",
+      [](periph::model_context& ctx, popcorn::peripheral_desc const&)
+          -> std::shared_ptr<periph::model> { return std::make_shared<probe_firewall>(ctx); });
+  for(auto const& orphan_name : {"UNMODELLED", "FW1"})
+  {
+    CAPTURE(orphan_name);
+    auto chained = core::machine_options{};
+    chained.models.emplace("TESTDEV", options.models.at("TESTDEV"));
+    chained.hidden_models.emplace(
+        "FW0",
+        [](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> { return std::make_shared<probe_firewall>(ctx); });
+    auto& factories =
+        std::string_view{orphan_name} == "UNMODELLED" ? chained.models : chained.hidden_models;
+    factories.emplace(orphan_name, options.models.at("UNMODELLED"));
+    try
+    {
+      arch_fixture const built{m33_trustzone(), "scs", chained};
+      FAIL("the machine was built with a chained firewall no model owns");
+    }
+    catch(popcorn::model_error const& error)
+    {
+      CHECK(error.peripheral() == orphan_name);
+    }
   }
 }
 

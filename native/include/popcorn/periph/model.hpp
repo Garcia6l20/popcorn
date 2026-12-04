@@ -401,12 +401,13 @@ struct POPCORN_API model_context
   bool trustzone{};
 
   /**
-   * @brief Installs the machine's bus firewall, forwarding to services. Only from the model's
+   * @brief Installs a bus firewall of the machine, forwarding to services. Only from the model's
    *        factory or constructor: from then on the machine asks it before every access to a
-   *        peripheral window, when its bus_firewall::filters_peripherals() is true.
+   *        peripheral window, when its bus_firewall::filters_peripherals() is true, after the
+   *        firewalls installed before it.
    * @param firewall Firewall, which must live as long as the model.
-   * @throws model_error naming the peripheral being built when the machine already has a
-   *         firewall, or when the machine no longer builds its models. The machine also raises
+   * @throws model_error naming the peripheral being built when the machine already has four
+   *         firewalls, or when the machine no longer builds its models. The machine also raises
    *         it, naming the peripheral, when a factory installs a firewall and returns no model.
    */
   void install_firewall(bus_firewall& firewall);

@@ -1,5 +1,6 @@
 #include "../../../native/src/core/machine_impl.hpp"
 #include "../support/bench.hpp"
+#include "../support/inert_model.hpp"
 #include "bench_common.hpp"
 
 #include <popcorn/arch/armv8m/armv8m.hpp>
@@ -7,6 +8,7 @@
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
 #include <popcorn/image/image.hpp>
+#include <popcorn/periph/firewall.hpp>
 #include <popcorn/periph/stm32/board.hpp>
 #include <popcorn/periph/stm32/builtin.hpp>
 #include <popcorn/periph/uart.hpp>
@@ -83,6 +85,34 @@ public:
   }
 };
 
+class chain_member final : public popcorn::testing::inert_model, public periph::bus_firewall
+{
+public:
+  explicit chain_member(periph::model_context& ctx)
+  {
+    ctx.install_firewall(*this);
+  }
+
+  auto check_peripheral(std::size_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> periph::bus_verdict override
+  {
+    return periph::bus_verdict::allow;
+  }
+  [[nodiscard]] auto filters_peripherals() const -> bool override
+  {
+    return false;
+  }
+  [[nodiscard]] auto filters_memory() const -> bool override
+  {
+    return true;
+  }
+  auto allowed_extent(popcorn::address, std::uint8_t, popcorn::bus_attrs, popcorn::arch::memory_op)
+      -> periph::memory_extent override
+  {
+    return {.first = 0, .last = ~popcorn::address{}};
+  }
+};
+
 struct ns_region
 {
   popcorn::address base{};
@@ -137,6 +167,8 @@ struct options
   std::int64_t               warmup_ms  = 100;
   std::optional<std::string> only;
   std::optional<std::string> dump_dir;
+  bool                       chain_member{};
+  std::optional<bool>        flush_probe;
 };
 
 struct translation_counts
@@ -252,7 +284,7 @@ struct lone
   std::unique_ptr<core::machine> target;
   std::uint64_t                  origin{};
 
-  explicit lone(row const& r)
+  explicit lone(row const& r, bool with_member = false)
   {
     stm32::register_builtin_models();
     stm32::board board{};
@@ -262,6 +294,13 @@ struct lone
     options.faults         = popcorn::arch::fault_policy::stop;
     options.spin_threshold = 0;
     options.models         = stm32::factories(board, u575());
+    if(with_member)
+    {
+      options.hidden_models.emplace(
+          "BENCH_CHAIN_MEMBER",
+          [](periph::model_context& ctx, popcorn::peripheral_desc const&)
+              -> std::shared_ptr<periph::model> { return std::make_shared<chain_member>(ctx); });
+    }
     if(r.trustzone)
     {
       options.models.erase("FLASH");
@@ -272,6 +311,10 @@ struct lone
     }
     target = std::make_unique<core::machine>(
         u575(), popcorn::arch::armv8m::factory(), std::move(options));
+    if(with_member and not core::machine_internals::chained(*target))
+    {
+      throw std::runtime_error{"the bench chain member did not join a firewall chain"};
+    }
     target->load(firmware());
     target->reset();
     auto const booted = target->run_slice(
@@ -472,7 +515,7 @@ auto difference(core::run_counters const& to, core::run_counters const& from) ->
 
 auto measure(options const& how, row const& r) -> sample
 {
-  lone       m{r};
+  lone       m{r, how.chain_member};
   auto const warmup = how.warmup_ms * ms_ps;
   auto const span   = how.virtual_ms * ms_ps / r.divisor;
   m.run_to(warmup);
@@ -537,6 +580,14 @@ auto parse(std::vector<std::string_view> const& args) -> options
     else if(flag == "--dump")
     {
       out.dump_dir = std::string{value};
+    }
+    else if(flag == "--chain-member")
+    {
+      out.chain_member = parse_number(value) != 0;
+    }
+    else if(flag == "--flush-probe")
+    {
+      out.flush_probe = value == "on";
     }
     else
     {
@@ -758,11 +809,56 @@ void bench_snapshot(options const& how)
   std::fflush(stdout);
 }
 
+constexpr std::uint32_t flush_pages = 16;
+constexpr std::int64_t  flush_calls = 20'000;
+
+auto flush_probe(bool flush) -> int
+{
+  lone const m{
+      {.name = "flush", .entry = "irq_rate"}
+  };
+  constexpr popcorn::address             code = 0x2000'0400;
+  constexpr std::array<std::uint16_t, 7> loop{
+      0x2200 | flush_pages, 0x4620, 0x6001, 0x1940, 0x3a01, 0xd1fb, 0xbe00};
+  for(std::size_t index = 0; index < loop.size(); ++index)
+  {
+    m.write(code + 2 * static_cast<popcorn::address>(index), loop[index], 2);
+  }
+  auto regs = m.target->regs();
+  regs.write(*regs.find("r4"), 0x2003'0000);
+  regs.write(*regs.find("r5"), 0x400);
+  auto&         services = core::machine_internals::services(*m.target);
+  std::uint64_t ran      = 0;
+  for(std::int64_t call = 0; call < flush_calls; ++call)
+  {
+    if(flush)
+    {
+      services.memory_policy_changed();
+    }
+    regs.write(*regs.find("pc"), code | 1u);
+    auto const result = m.target->run_slice(
+        {.max_instructions = icount{4 * flush_pages + 4}, .wall_budget = std::chrono::seconds{60}});
+    if(not result.stopped or result.stopped->reason != popcorn::stop_reason::user)
+    {
+      throw std::runtime_error{"the flush probe loop did not reach its breakpoint"};
+    }
+    ++ran;
+  }
+  std::println(
+      "# flush-probe flush={} calls={} pages={} chained={}", flush ? 1 : 0, ran, flush_pages,
+      core::machine_internals::chained(*m.target) ? 1 : 0);
+  return 0;
+}
+
 auto bench(options const& how) -> int
 {
+  if(how.flush_probe)
+  {
+    return flush_probe(*how.flush_probe);
+  }
   std::println(
-      "# bench-irq runs={} virtual_ms={} warmup_ms={} spin_threshold=0", how.runs, how.virtual_ms,
-      how.warmup_ms);
+      "# bench-irq runs={} virtual_ms={} warmup_ms={} spin_threshold=0 chain_member={}", how.runs,
+      how.virtual_ms, how.warmup_ms, how.chain_member ? 1 : 0);
   std::println("# build {} compiler=gcc {}", POPCORN_BENCH_BUILD, __VERSION__);
   env_line();
   if(how.dump_dir)
