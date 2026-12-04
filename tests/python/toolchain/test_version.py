@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from popcorn_build import backend
 from popcorn_build.version import (
     PROJECT_DIR,
     main,
@@ -114,34 +113,14 @@ def test_the_pretend_variable_wins_over_pkg_info(
     assert popcorn_version(tmp_path) == "7.8.9"
 
 
-def test_the_backend_gives_pcons_the_computed_version(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(backend, "PROJECT_DIR", repo.resolve())
-    (repo / "pyproject.toml").write_text(PYPROJECT + '\n[tool.pcons]\nvariant = "release"\n')
-    git(repo, "commit", "-q", "-a", "-m", "pcons")
-    git(repo, "tag", "v2.3.4")
-    monkeypatch.chdir(repo)
-    info = backend.prepare_metadata_for_build_wheel(str(tmp_path))
-    assert info == "popcorn-2.3.4.dist-info"
-    assert "Version: 2.3.4\n" in (tmp_path / info / "METADATA").read_text()
-
-
 def test_the_project_has_no_static_version() -> None:
     assert 'dynamic = ["version"]' in (PROJECT_DIR / "pyproject.toml").read_text()
     assert popcorn_version()
 
 
-def test_the_backend_leaves_another_projects_static_version_alone(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    (repo / "pyproject.toml").write_text(
-        '[project]\nname = "other"\nversion = "9.9.9"\n\n[tool.pcons]\nvariant = "release"\n'
-    )
-    git(repo, "commit", "-q", "-a", "-m", "other")
-    git(repo, "tag", "v1.0.0")
-    monkeypatch.chdir(repo)
-    assert backend.prepare_metadata_for_build_wheel(str(tmp_path)) == "other-9.9.9.dist-info"
+def test_the_project_names_popcorn_version_as_its_version_provider() -> None:
+    table = tomllib.loads((PROJECT_DIR / "pyproject.toml").read_text())["tool"]["pcons"]
+    assert table["version-provider"] == "popcorn_build.version:popcorn_version"
 
 
 def test_the_project_counts_only_v_prefixed_tags() -> None:

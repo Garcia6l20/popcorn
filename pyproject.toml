@@ -1,7 +1,6 @@
 [build-system]
 requires = ["pcons==0.34.0", "setuptools-scm==10.3.4", "vcs-versioning==2.6.0"]
-build-backend = "popcorn_build.backend"
-backend-path = ["."]
+build-backend = "pcons.pyproject"
 
 [project]
 name = "popcorn"
@@ -57,8 +56,8 @@ prefix = "v"
 strict = true
 
 [tool.pcons]
+version-provider = "popcorn_build.version:popcorn_version"
 variant = "release"
-variables = { POPCORN_BUILD_TESTS = "OFF", POPCORN_BUILD_EXAMPLES = "OFF" }
 jobs = 8
 
 [tool.ruff]

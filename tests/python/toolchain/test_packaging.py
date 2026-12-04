@@ -85,6 +85,12 @@ def test_the_pytest_plugin_entry_point_stays_registered() -> None:
     assert project()["entry-points"]["pytest11"] == {"popcorn.pytest": "popcorn.pytest"}
 
 
+def test_the_project_builds_with_the_pcons_backend() -> None:
+    table = tomllib.loads(PYPROJECT.read_text())
+    assert table["build-system"]["build-backend"] == "pcons.pyproject"
+    assert "backend-path" not in table["build-system"]
+
+
 def test_the_build_backend_publishes_the_extras() -> None:
     extras = distribution("popcorn").metadata.get_all("Provides-Extra") or []
     assert {"pytest", "plugin"} <= set(extras)

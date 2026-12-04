@@ -41,14 +41,15 @@ modified tracked file gives the next dev version, `0.1.1.dev0`. Untracked files 
 unchanged.
 
 `popcorn_build.version.popcorn_version` computes it for the wheel and sdist metadata, `sdk.json`,
-`popcorn.version()` and `pcons-build.py`. `python -m popcorn_build.version` prints it. The build
-backend `popcorn_build.backend` hands it to `pcons.pyproject`, which reads a static
-`[project].version`.
+`popcorn.version()` and `pcons-build.py`. `python -m popcorn_build.version` prints it.
+`[tool.pcons] version-provider` names it for `pcons.pyproject`, which calls it with the project
+directory when `[project].version` is dynamic.
 
 - `SETUPTOOLS_SCM_PRETEND_VERSION` sets the version for a tree without git metadata. The Docker
   build passes the version the workflow derived from the tags this way.
 - An sdist carries its version in `PKG-INFO`, so a wheel built from it has the same version and
-  needs no git.
+  needs no git. pcons reads `PKG-INFO` before it calls the version provider, so in a tree that has
+  one the `PKG-INFO` version wins over `SETUPTOOLS_SCM_PRETEND_VERSION` in the package metadata.
 - A source build from an sdist has no git checkout of `third_party/unicorn`, so it needs
   `POPCORN_UNICORN_COMMIT` set to the commit the submodule pins.
 - `uv sync` rebuilds the editable install after a new commit or tag, through `cache-keys` in
@@ -163,28 +164,20 @@ The documentation dependencies are the `docs` dependency group of `pyproject.tom
 
 ## Build variables
 
-The package build, `uv sync` or `pip install`, compiles the package only: `[tool.pcons]` in
-`pyproject.toml` sets both variables below to `OFF`. A pcons build defaults both to `ON`, but a
-build directory keeps the values it was last configured with, and the package build configures
-`build/` with both `OFF`.
+A pcons build defaults both variables to `ON`. A wheel build, `uv build --wheel` or `pip install`,
+defaults both to `OFF` and compiles the package only: pcons sets `PCONS_BUILD_WHEEL` in a wheel
+build. The editable install of `uv sync` does not set it, so it configures `build/` with both `ON`.
+An explicit value wins in both modes.
 
 | Variable | Default | `OFF` skips |
 | --- | --- | --- |
-| `POPCORN_BUILD_TESTS` | `ON` | native tests, test firmware, the header check, `popcorn_testing._smoke`, the firmware packages of `deps.toml`, but doctest is still fetched |
-| `POPCORN_BUILD_EXAMPLES` | `ON` | example firmware, and the firmware packages when tests are off too |
+| `POPCORN_BUILD_TESTS` | `ON`, `OFF` in a wheel build | native tests, test firmware, the header check, `popcorn_testing._smoke`, the firmware packages of `deps.toml`, but doctest is still fetched |
+| `POPCORN_BUILD_EXAMPLES` | `ON`, `OFF` in a wheel build | example firmware, and the firmware packages when tests are off too |
 
 Each takes a pcons boolean: `1`, `on`, `yes`, `true`, `y` or `0`, `off`, `no`, `false`, `n`, in any case.
 Anything else stops the configure.
 
-pcons keeps a `KEY=value` variable in the build directory, and the package build uses `build/`.
-After a `uv sync`, or any `uv run` that re-syncs the editable package, pass both `ON` once to get
-the tests and examples back:
-
-```sh
-uv run --no-sync pcons -B build POPCORN_BUILD_TESTS=ON POPCORN_BUILD_EXAMPLES=ON
-```
-
-`pcons run check` passes both `ON` itself.
+pcons keeps a `KEY=value` variable in the build directory. `pcons run check` passes both `ON` itself.
 
 The `release` variant, the default, builds Unicorn with `UC_LOAD_HELPER_NO_STACK_PROTECTOR`.
 It drops the stack protector from Unicorn's guest load helper. The `debug`, `asan` and `tsan` variants and a Unicorn build outside popcorn keep it.

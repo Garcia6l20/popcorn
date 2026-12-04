@@ -56,8 +56,8 @@ def stages(asan: bool, jobs: int | None = None, fail_fast: bool = False) -> list
 
     The docs stage builds `site/` before the pytest stage, whose `tests/docs` read it.
 
-    The build stages set the test and example switches ON: a package build persists them OFF in
-    the same build directory. @p jobs sets the job count of every parallel stage, build, native
+    The build stages set the test and example switches ON, whatever a build directory was last
+    configured with. @p jobs sets the job count of every parallel stage, build, native
     tests, pytest, examples and the example collection, `DEFAULT_JOBS` when None. 1 runs the tests
     serially. The examples stage runs every example on its own part, `examples-collect` collects
     each example directory in its own process to prove it runs standalone, and `examples-parts`

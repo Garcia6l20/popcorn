@@ -4,12 +4,16 @@
 `popcorn_version_string.hpp` behind `popcorn::core::version()`, `sdk.json` and the build script
 all read it. `release_version` is the version field of the plugin ABI tag.
 
-The order of the sources is:
+The order of the sources of `popcorn_version` is:
 
 - `SETUPTOOLS_SCM_PRETEND_VERSION`, for builds without git metadata such as the container image.
 - git, with the `[tool.setuptools_scm]` table of `pyproject.toml`.
 - the `Version` field of the `PKG-INFO` an sdist carries, which setuptools_scm reads when the
   tree has no `.git`.
+
+When pcons builds a wheel from a tree that carries a `PKG-INFO`, it takes the metadata version from
+that file and never calls `popcorn_version`, so the `PKG-INFO` version wins over
+`SETUPTOOLS_SCM_PRETEND_VERSION` there.
 """
 
 from __future__ import annotations
