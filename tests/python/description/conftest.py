@@ -8,7 +8,7 @@ import pytest
 from popcorn.stm32.description._cubemx import DbIp
 from popcorn.stm32.description._errors import DescriptionError
 from popcorn.stm32.description._layers import factor, line_name
-from popcorn.stm32.description._model import CoreDesc, IrqDesc, PeripheralDesc
+from popcorn.stm32.description._model import CoreDesc, IrqDesc, PeripheralDesc, PeripheralIrq
 from popcorn.stm32.description._patches import PatchTarget
 from popcorn.stm32.description._sources import Sources, find_sources
 from popcorn.stm32.description._svd import SvdDevice
@@ -115,7 +115,7 @@ def target_from_svd(device: SvdDevice, db_ips: Mapping[str, DbIp] | None = None)
                 size=sp.size,
                 registers=sp.registers,
                 cross_rules=[],
-                irqs=[number for number, _ in sp.interrupts],
+                irqs=[PeripheralIrq(number=number, name=name) for number, name in sp.interrupts],
             )
         )
         for number, name in sp.interrupts:

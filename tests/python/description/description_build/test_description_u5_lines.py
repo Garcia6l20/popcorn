@@ -58,7 +58,7 @@ def test_the_otg_fs_core_belongs_to_the_u575_and_u585_only(part: str) -> None:
 def test_an_irq_of_a_peripheral_the_svd_omits_is_listed_with_no_owner(part: str) -> None:
     description = build_description_with_report(find_sources(part))[0]
     numbers = {irq.number: irq.name for irq in description.irqs}
-    owned = {n for p in description.peripherals for n in p.irqs}
+    owned = {line.number for p in description.peripherals for line in p.irqs}
     for name in UNOWNED[part]:
         assert numbers[IRQS[name]] == f"{name}_IRQn"
         assert IRQS[name] not in owned
@@ -167,7 +167,7 @@ def test_the_spi_clear_flags_pair_with_their_status_flags(part: str) -> None:
 )
 def test_the_u599_and_u5a9_lines_build_with_their_own_svd_irqs(part: str) -> None:
     description = build_description_with_report(find_sources(part))[0]
-    owned = {n for p in description.peripherals if p.name != "HSPI1" for n in p.irqs}
+    owned = {line.number for p in description.peripherals if p.name != "HSPI1" for line in p.irqs}
     assert any(irq.number == 131 and irq.name == "HSPI1_IRQn" for irq in description.irqs)
     assert 131 not in owned
     gpdma = next(p for p in description.peripherals if p.name == "GPDMA1")

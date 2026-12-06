@@ -23,7 +23,7 @@
 namespace popcorn
 {
 /** @brief Schema version of the part description format, bumped on any breaking change. */
-inline constexpr std::uint32_t description_schema_version = 2;
+inline constexpr std::uint32_t description_schema_version = 3;
 
 /** @brief Access permitted to a register or field, as SVD `access` spells it. */
 enum class[[= reflex::derive{reflex::Format, reflex::Parse}]] access
@@ -192,6 +192,21 @@ struct adc_pad_desc
   friend auto operator==(adc_pad_desc const&, adc_pad_desc const&) -> bool = default;
 };
 
+/** @brief IRQ line a peripheral raises. */
+struct peripheral_irq
+{
+  /** @brief IRQ number, the `number` of an `irq_desc` of the part. */
+  std::uint16_t number{};
+  /** @brief Name local to the peripheral, upper-case ASCII `[A-Z_][A-Z0-9_]*`, unique within the
+   * peripheral, such as `BRK` of `TIM1` or `CHANNEL12` of `GPDMA1`. `IRQ` names the only line of a
+   * peripheral. It also names the line that carries the peripheral's own name in a peripheral with
+   * several lines, such as `RCC`, `RTC` or `ETH`. */
+  std::string name;
+
+  /** @brief Member-wise equality. */
+  friend auto operator==(peripheral_irq const&, peripheral_irq const&) -> bool = default;
+};
+
 /** @brief Peripheral instance. */
 struct[[= reflex::serde::omit_if_empty{^^std::optional}]] peripheral_desc
 {
@@ -209,8 +224,8 @@ struct[[= reflex::serde::omit_if_empty{^^std::optional}]] peripheral_desc
   std::vector<register_desc> registers;
   /** @brief Cross-register rules. */
   std::vector<cross_rule> cross_rules;
-  /** @brief IRQ numbers raised by the instance. */
-  std::vector<std::uint16_t> irqs;
+  /** @brief IRQ lines raised by the instance, each with its local name. */
+  std::vector<peripheral_irq> irqs;
   /** @brief Peripheral whose storage this one aliases, such as a `SEC_*` instance. */
   std::optional<std::string> alias_of;
   /** @brief Alternate functions of the pins of a GPIO port, by pin, then function, then signal.

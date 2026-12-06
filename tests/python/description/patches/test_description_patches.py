@@ -101,9 +101,9 @@ def test_apply_good_patch_touches_every_rule_kind() -> None:
     assert cross.target_field == "F"
 
     assert "A_IRQ" not in {irq.name for irq in target.irqs}
-    assert 3 not in a.irqs
+    assert 3 not in [line.number for line in a.irqs]
     assert any(irq.number == 5 and irq.name == "NEW_IRQ" for irq in target.irqs)
-    assert 5 in b.irqs
+    assert 5 in [line.number for line in b.irqs]
 
     assert target.core.reset_clock_hz == 8_000_000
 

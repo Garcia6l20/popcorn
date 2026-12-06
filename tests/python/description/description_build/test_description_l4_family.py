@@ -108,6 +108,10 @@ def _peripheral(description: PartDescription, name: str) -> PeripheralDesc:
     return next(p for p in description.peripherals if p.name == name)
 
 
+def _irq_numbers(description: PartDescription, name: str) -> list[int]:
+    return [line.number for line in _peripheral(description, name).irqs]
+
+
 def _region(description: PartDescription, name: str) -> RegionDesc:
     return next(r for r in description.regions if r.name == name)
 
@@ -124,9 +128,9 @@ def _info_bytes(description: PartDescription, offset: int, size: int) -> bytes:
 @pytest.mark.parametrize("name", LINE_PARTS)
 def test_the_exti_fed_lines_belong_to_exti_on_each_svd(name: str) -> None:
     description = _description(name)
-    assert set(EXTI_FED) <= set(_peripheral(description, "EXTI").irqs)
+    assert set(EXTI_FED) <= set(_irq_numbers(description, "EXTI"))
     for owner in ("RTC", "COMP"):
-        assert not set(EXTI_FED) & set(_peripheral(description, owner).irqs), owner
+        assert not set(EXTI_FED) & set(_irq_numbers(description, owner)), owner
     numbers = {irq.number for irq in description.irqs}
     assert set(EXTI_FED) <= numbers
 
@@ -458,7 +462,7 @@ def test_the_otg_is_one_block_on_a_1_kb_page_with_its_irq_and_identity(name: str
     assert not set(OTG_SPLIT) & names
     otg = _peripheral(description, "OTG_FS")
     assert (otg.base, otg.size, otg.base % 1024) == (0x5000_0000, 0x20000, 0)
-    assert otg.irqs == [67]
+    assert [line.number for line in otg.irqs] == [67]
     assert (otg.ip, otg.ip_version) == ("USB_OTG_FS", "otgfs1_v2_0_Cube")
     offsets = {r.name: r.offset for r in otg.registers}
     assert {k: offsets.get(k) for k in OTG_OFFSETS} == OTG_OFFSETS
@@ -746,7 +750,7 @@ def test_the_l48x_lines_take_the_l486_svd_and_the_aes_irq(name: str) -> None:
     require_pin_data()
     assert find_sources(name).svd.name == "STM32L486.svd"
     description = _description(name)
-    assert _peripheral(description, "AES").irqs == [79]
+    assert _irq_numbers(description, "AES") == [79]
     fmc = _peripheral(description, "FMC")
     assert (fmc.ip, fmc.ip_version) == ("FMC", "nornand_fmc_v1_1")
 
@@ -1101,7 +1105,7 @@ def test_tim15_to_tim17_take_the_rm0351_32_6_and_32_7_layouts(name: str) -> None
         ccmr = {f.name: (f.lsb, f.width) for f in registers["CCMR1_Output"].fields}
         assert ccmr["OC1M_bit3"] == (16, 1) and "OC1M_2" not in ccmr
         assert {f.name: (f.lsb, f.width) for f in registers["OR2"].fields}[dfsdm] == (8, 1)
-        irqs = _peripheral(description, unit).irqs
+        irqs = _irq_numbers(description, unit)
         assert irqs == [{"TIM15": 24, "TIM16": 25, "TIM17": 26}[unit]]
     for unit in ("TIM16", "TIM17"):
         registers = _registers(description, unit)
@@ -1109,7 +1113,7 @@ def test_tim15_to_tim17_take_the_rm0351_32_6_and_32_7_layouts(name: str) -> None
             assert not dropped & {f.name for f in registers[register].fields}, (unit, register)
         assert {f.name: f.width for f in registers["OR1"].fields} == {"TI1_RMP": 2}
         assert "SMCR" not in registers
-    assert _peripheral(description, "TIM1").irqs == [24, 25, 26, 27]
+    assert _irq_numbers(description, "TIM1") == [24, 25, 26, 27]
 
 
 @pytest.mark.timeout(60)
@@ -1165,7 +1169,7 @@ def test_the_adcs_take_the_rm0351_18_7_and_18_8_names_and_fields(name: str) -> N
         "CDR": ["ADC_CDR"],
     }
     assert common["CSR"].fields[0].name == "ADRDY_MST"
-    irqs = {unit: _peripheral(description, unit).irqs for unit in ("ADC1", "ADC2", "ADC3")}
+    irqs = {unit: _irq_numbers(description, unit) for unit in ("ADC1", "ADC2", "ADC3")}
     assert irqs == {"ADC1": [18], "ADC2": [18], "ADC3": [47]}
 
 
@@ -1174,7 +1178,11 @@ def test_the_adcs_take_the_rm0351_18_7_and_18_8_names_and_fields(name: str) -> N
 def test_the_rng_control_register_carries_ced_and_no_configuration_block(name: str) -> None:
     description = _description(name)
     rng = _peripheral(description, "RNG")
-    assert (rng.ip, rng.ip_version, rng.irqs) == ("RNG", "rng1_v1_1", [80])
+    assert (rng.ip, rng.ip_version, [line.number for line in rng.irqs]) == (
+        "RNG",
+        "rng1_v1_1",
+        [80],
+    )
     assert _fields(description, "RNG", "CR") == {"CED": (5, 1), "IE": (3, 1), "RNGEN": (2, 1)}
     ced = next(f for f in _registers(description, "RNG")["CR"].fields if f.name == "CED")
     assert ced.acc == Access.READ_WRITE

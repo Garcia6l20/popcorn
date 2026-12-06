@@ -94,6 +94,7 @@ REFLEX_PY_MODULE(_core, m)
   m.bind<popcorn::field_desc>("FieldDesc");
   m.bind<popcorn::register_desc>("RegisterDesc");
   m.bind<popcorn::cross_rule>("CrossRule");
+  m.bind<popcorn::peripheral_irq>("PeripheralIrq");
   m.bind<popcorn::peripheral_desc>("PeripheralDesc")
       .def(
           "register",

@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "part": "TOY1",
   "generator": "hand-written",
   "sources": {
@@ -63,7 +63,7 @@
       "cross_rules": [
         { "reg": "ICR", "field": "TCCF", "target_reg": "ISR", "target_field": "TC", "effect": "clear" }
       ],
-      "irqs": [0]
+      "irqs": [{ "number": 0, "name": "IRQ" }]
     },
     {
       "name": "TIMER1",
@@ -85,7 +85,7 @@
         }
       ],
       "cross_rules": [],
-      "irqs": [1]
+      "irqs": [{ "number": 1, "name": "IRQ" }]
     }
   ],
   "irqs": [

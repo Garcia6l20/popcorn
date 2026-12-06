@@ -286,9 +286,7 @@
         },
         "irqs": {
           "items": {
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/$defs/peripheral_irq"
           },
           "type": "array"
         },
@@ -316,6 +314,24 @@
         "registers",
         "cross_rules",
         "irqs"
+      ],
+      "type": "object"
+    },
+    "peripheral_irq": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "number": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "number",
+        "name"
       ],
       "type": "object"
     },
@@ -537,7 +553,7 @@
       "type": "array"
     },
     "schema_version": {
-      "const": 2
+      "const": 3
     },
     "sources": {
       "additionalProperties": {

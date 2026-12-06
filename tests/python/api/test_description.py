@@ -47,3 +47,12 @@ def test_region_content_past_its_region_is_a_config_error(m33_json: Path) -> Non
     with pytest.raises(popcorn.ConfigError) as caught:
         popcorn.Machine(description)
     assert caught.value.key == "regions.FLASH.content[0]"
+
+
+def test_a_peripheral_irq_reads_back_with_its_number_and_local_name(m33_json: Path) -> None:
+    raw = json.loads(m33_json.read_text())
+    peripheral = next(p for p in raw["peripherals"] if p["irqs"])
+    peripheral["irqs"] = [{"number": 3, "name": "BRK"}, {"number": 2, "name": "UP"}]
+    description = popcorn.parse_description(json.dumps(raw), "m33.json")
+    irqs = next(p for p in description.peripherals if p.name == peripheral["name"]).irqs
+    assert [(irq.number, irq.name) for irq in irqs] == [(3, "BRK"), (2, "UP")]

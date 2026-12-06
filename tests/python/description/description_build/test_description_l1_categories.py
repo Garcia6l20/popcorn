@@ -299,7 +299,7 @@ def _check_versions(name: str, category: str) -> None:
         ("PR", "PR"): lines,
     }
     names = {irq.number: irq.name for irq in _built(name).irqs}
-    assert {names[n] for n in peripherals["EXTI"].irqs} == EXTI_IRQS
+    assert {names[line.number] for line in peripherals["EXTI"].irqs} == EXTI_IRQS
     assert (peripherals["ADC"].ip_version == "STM32L1_adc_cat12") == early
     assert (peripherals["RTC"].ip_version == "STM32L1_rtc_cat1") == (category == "cat1")
     spi = {peripherals[p].ip_version for p in ("SPI1", "SPI2")}
@@ -486,7 +486,7 @@ def _check_vector_table(name: str, category: str) -> None:
     assert {irq.number for irq in built.irqs} == numbers
     assert built.core.num_irqs == max(numbers) + 1
     for number in sorted(numbers):
-        owners = [p.name for p in built.peripherals if number in p.irqs]
+        owners = [p.name for p in built.peripherals if number in [line.number for line in p.irqs]]
         assert owners == [OWNER_OF_LINE[number]], number
 
 
@@ -680,6 +680,6 @@ def test_every_l1_name_takes_its_irqs_from_the_header_of_its_line_and_category(n
 )
 def test_the_lcd_line_follows_the_header_of_each_line(name: str, lcd: str | None) -> None:
     assert _header_irqs(name).get(24) == lcd
-    owners = [p.name for p in _built(name).peripherals if 24 in p.irqs]
+    owners = [p.name for p in _built(name).peripherals if 24 in [line.number for line in p.irqs]]
     assert owners == (["LCD"] if lcd else [])
     assert ("LCD" in _peripherals(name)) == (lcd is not None)

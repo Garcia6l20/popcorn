@@ -266,7 +266,7 @@ protected:
     auto const named = std::ranges::find(ctx.part.irqs, gtzc_irq_name, &irq_desc::name);
     if(named != ctx.part.irqs.end())
     {
-      auto const at = std::ranges::find(desc.irqs, named->number);
+      auto const at = std::ranges::find(desc.irqs, named->number, &peripheral_irq::number);
       if(at != desc.irqs.end())
       {
         line_ = &ctx.irqs[static_cast<std::size_t>(at - desc.irqs.begin())];

@@ -375,14 +375,17 @@ auto irq_sources(
     peripheral_desc const&  peripheral,
     bool                    trustzone) -> std::vector<std::uint16_t>
 {
-  auto sources = peripheral.irqs;
+  auto const numbers = [](peripheral_desc const& source) {
+    return source.irqs | std::views::transform(&peripheral_irq::number);
+  };
+  std::vector<std::uint16_t> sources(std::from_range, numbers(peripheral));
   if(trustzone)
   {
     for(auto const& other : description.peripherals)
     {
       if(other.alias_of == peripheral.name)
       {
-        sources.append_range(other.irqs);
+        sources.append_range(numbers(other));
       }
     }
   }

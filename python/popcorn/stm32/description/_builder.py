@@ -33,6 +33,7 @@ from popcorn.stm32.description._model import (
     PadRole,
     PartDescription,
     PeripheralDesc,
+    PeripheralIrq,
 )
 from popcorn.stm32.description._patches import (
     PatchReport,
@@ -258,7 +259,7 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
                 size=sp.size,
                 registers=sp.registers,
                 cross_rules=[],
-                irqs=[number for number, _ in sp.interrupts],
+                irqs=[PeripheralIrq(number=number, name=name) for number, name in sp.interrupts],
             )
         )
 
@@ -311,10 +312,13 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
     )
 
     by_name = {p.name: p for p in target.peripherals}
+    global_names = {irq.number: irq.name for irq in irq_table.irqs}
     for name, numbers in irq_table.by_peripheral.items():
         peripheral = by_name.get(name)
         if peripheral is not None:
-            peripheral.irqs = numbers
+            peripheral.irqs = [
+                PeripheralIrq(number=number, name=global_names[number]) for number in numbers
+            ]
 
     target.core.num_irqs = irq_table.num_irqs
 

@@ -105,6 +105,12 @@ class IrqDesc:
 
 
 @dataclass(slots=True, kw_only=True)
+class PeripheralIrq:
+    number: int = field(metadata={"minimum": 0, "maximum": 65535})
+    name: str
+
+
+@dataclass(slots=True, kw_only=True)
 class RegisterDesc:
     name: str
     offset: int = field(metadata={"minimum": 0, "maximum": 4294967295})
@@ -126,7 +132,7 @@ class PeripheralDesc:
     size: int = field(metadata={"minimum": 0, "maximum": 4294967295})
     registers: list[RegisterDesc]
     cross_rules: list[CrossRule]
-    irqs: list[int]
+    irqs: list[PeripheralIrq]
     alias_of: str | None = None
     alternates: list[AlternateDesc] | None = None
     bonded: int | None = field(default=None, metadata={"minimum": 0, "maximum": 65535})
@@ -174,7 +180,7 @@ class RegionDesc:
 
 @dataclass(slots=True, kw_only=True)
 class PartDescription:
-    schema_version: int = field(default=2, metadata={"const": 2})
+    schema_version: int = field(default=3, metadata={"const": 3})
     part: str
     generator: str
     sources: dict[str, str]

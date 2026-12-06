@@ -36,7 +36,9 @@ auto synthetic_description() -> popcorn::part_description
     peripheral.ip_version = "sci3_v1_2_Cube";
     peripheral.base       = static_cast<popcorn::address>(0x4000'0000 + p * 0x400);
     peripheral.size       = 0x400;
-    peripheral.irqs       = {static_cast<std::uint16_t>(p % 125)};
+    peripheral.irqs       = {
+        {static_cast<std::uint16_t>(p % 125), "IRQ"}
+    };
     for(auto const r : std::views::iota(std::size_t{0}, registers_per_peripheral))
     {
       popcorn::register_desc reg;

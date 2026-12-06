@@ -25,6 +25,7 @@ from popcorn.stm32.description._model import (
     FieldDesc,
     IrqDesc,
     PeripheralDesc,
+    PeripheralIrq,
     ReadEffect,
     RegionAccess,
     RegionContent,
@@ -1286,8 +1287,8 @@ def _apply_irqs(
         number = matching[0].number
         irqs[:] = [irq for irq in irqs if irq.name != name]
         for peripheral in peripherals.values():
-            if number in peripheral.irqs:
-                peripheral.irqs = [n for n in peripheral.irqs if n != number]
+            if any(line.number == number for line in peripheral.irqs):
+                peripheral.irqs = [line for line in peripheral.irqs if line.number != number]
         report.irqs_dropped += 1
 
     for add in rule.add or []:
@@ -1301,8 +1302,8 @@ def _apply_irqs(
                     file, 0, f"irqs.add.{add.name}", f"a peripheral named {add.peripheral}"
                 )
         irqs.append(IrqDesc(number=add.number, name=add.name))
-        if owner is not None and add.number not in owner.irqs:
-            owner.irqs = [*owner.irqs, add.number]
+        if owner is not None and all(line.number != add.number for line in owner.irqs):
+            owner.irqs = [*owner.irqs, PeripheralIrq(number=add.number, name=add.name)]
         report.irqs_added += 1
 
 
@@ -1456,7 +1457,8 @@ def _apply_peripheral_merge(
         moved = [replace(copy.deepcopy(r), offset=r.offset + delta) for r in source.registers]
         groups.append(moved)
         merged.add(name)
-        irqs.extend(number for number in source.irqs if number not in irqs)
+        known = {line.number for line in irqs}
+        irqs.extend(line for line in source.irqs if line.number not in known)
     names = {r.name for r in into.registers}
     for index, group in enumerate(groups[1:], start=1):
         for register in group:

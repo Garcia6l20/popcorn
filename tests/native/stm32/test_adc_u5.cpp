@@ -337,7 +337,8 @@ TEST_CASE("an ADC2 beside ADC1 reads VREFINT on 0, the sensor on 19 and its inpu
   auto adc2 = *adc1;
   adc2.name = "ADC2";
   adc2.base = 0x4202'8100;
-  description.irqs.push_back(popcorn::irq_desc{.number = adc2.irqs.front(), .name = "ADC2_IRQn"});
+  description.irqs.push_back(
+      popcorn::irq_desc{.number = adc2.irqs.front().number, .name = "ADC2_IRQn"});
   description.peripherals.push_back(std::move(adc2));
   adc_fixture const f{description};
   auto* const       port = f.model_of<stm32::analog_port>("ADC2");

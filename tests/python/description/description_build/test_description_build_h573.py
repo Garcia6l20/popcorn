@@ -144,8 +144,10 @@ def test_interrupts_the_svd_lacks_are_added(h573_sources: Sources) -> None:
     assert names[103] == "FPU_IRQn"
     assert names[119] == "CEC_IRQn"
     peripherals = _by_name(description)
-    assert peripherals["LPUART"].irqs == [63]
-    assert {2, 3} <= set(peripherals["RTC"].irqs)
+    assert [(line.number, line.name) for line in peripherals["LPUART"].irqs] == [
+        (63, "LPUART1_IRQn")
+    ]
+    assert {2, 3} <= {line.number for line in peripherals["RTC"].irqs}
 
 
 def test_the_dcache_line_has_one_name_with_and_without_the_cmsis_header(
@@ -154,7 +156,9 @@ def test_the_dcache_line_has_one_name_with_and_without_the_cmsis_header(
     for sources in (h573_sources, replace(h573_sources, cmsis_header=None)):
         description = build_description(sources)
         assert _irq_names(description)[105] == "DCACHE1_IRQn"
-        assert _by_name(description)["DCACHE"].irqs == [105]
+        assert [(line.number, line.name) for line in _by_name(description)["DCACHE"].irqs] == [
+            (105, "DCACHE1_IRQn")
+        ]
 
 
 def test_the_cmsis_header_renames_exactly_the_documented_interrupts(

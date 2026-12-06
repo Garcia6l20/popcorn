@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from popcorn.stm32.description._errors import DescriptionError
 from popcorn.stm32.description._irqs import build_irq_table
+from popcorn.stm32.description._model import PeripheralIrq
 from popcorn.stm32.description._patches import (
     IrqAdd,
     PatchIrqs,
@@ -50,14 +51,33 @@ def test_an_add_without_a_peripheral_gives_a_number_and_a_name_and_no_owner(
     target, report = _apply(tmp_path, '{ number = 9, name = "HSPI1" }')
     assert report.irqs_added == 1
     assert {irq.number for irq in target.irqs} == {5, 9}
-    assert target_peripheral(target, "A").irqs == [5]
+    assert [line.number for line in target_peripheral(target, "A").irqs] == [5]
     assert target_peripheral(target, "B").irqs == []
 
 
 def test_an_add_with_a_peripheral_gives_it_the_number(tmp_path: Path) -> None:
     target, report = _apply(tmp_path, '{ number = 9, name = "HSPI1", peripheral = "B" }')
     assert report.irqs_added == 1
-    assert target_peripheral(target, "B").irqs == [9]
+    assert [(line.number, line.name) for line in target_peripheral(target, "B").irqs] == [
+        (9, "HSPI1")
+    ]
+
+
+def test_an_add_for_a_peripheral_already_holding_the_number_adds_no_second_entry(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "patch.toml"
+    path.write_text(
+        'format = 1\n[match]\nparts = ["TOY*"]\n[irqs]\n'
+        'add = [{ number = 9, name = "HSPI1", peripheral = "B" }]\n',
+        encoding="utf-8",
+    )
+    target = target_from_svd(_device())
+    target_peripheral(target, "B").irqs = [PeripheralIrq(number=9, name="HELD")]
+    apply_patches(load_patches([path], part="TOY1", svd_name="toy.svd"), target)
+    assert [(line.number, line.name) for line in target_peripheral(target, "B").irqs] == [
+        (9, "HELD")
+    ]
 
 
 def test_an_add_on_a_used_number_is_refused_without_a_peripheral(tmp_path: Path) -> None:

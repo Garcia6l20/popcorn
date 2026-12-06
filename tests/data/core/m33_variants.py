@@ -62,7 +62,7 @@ def _peripheral(
         "size": size,
         "registers": registers,
         "cross_rules": [],
-        "irqs": irqs or [],
+        "irqs": [{"number": number, "name": "IRQ"} for number in irqs or []],
     }
 
 

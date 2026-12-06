@@ -133,8 +133,21 @@ def test_a_merge_moves_registers_by_the_base_distance_and_removes_the_merged_blo
 def test_a_merge_moves_the_irqs_of_the_merged_blocks(tmp_path: Path) -> None:
     target = _target()
     _apply(target, _write(tmp_path, _merge()))
-    assert target_peripheral(target, "OTG_FS_GLOBAL").irqs == [67, 68]
-    assert target_peripheral(target, "TIM2").irqs == [28]
+    otg = target_peripheral(target, "OTG_FS_GLOBAL")
+    assert [(line.number, line.name) for line in otg.irqs] == [
+        (67, "OTG_FS_GLOBAL"),
+        (68, "OTG_FS_HOST"),
+    ]
+    assert [line.number for line in target_peripheral(target, "TIM2").irqs] == [28]
+
+
+def test_a_merge_keeps_one_entry_for_a_number_both_blocks_raise(tmp_path: Path) -> None:
+    blocks = dict(_BLOCKS)
+    blocks["OTG_FS_HOST"] = (0x5000_0400, [("FS_HCFG", 0x0), ("HFIR", 0x4)], 67)
+    target = _target(blocks)
+    _apply(target, _write(tmp_path, _merge()))
+    otg = target_peripheral(target, "OTG_FS_GLOBAL")
+    assert [(line.number, line.name) for line in otg.irqs] == [(67, "OTG_FS_GLOBAL")]
 
 
 def test_a_merge_keeps_the_fields_of_the_moved_registers(tmp_path: Path) -> None:
@@ -374,4 +387,4 @@ def test_a_built_description_keeps_the_irqs_moved_into_an_unrenamed_block(tmp_pa
     description = build_description(replace(sources, patches=[*sources.patches, path]))
     by_name = {p.name: p for p in description.peripherals}
     assert "DAC" not in by_name
-    assert by_name["I2C1"].irqs == [21, 31, 32]
+    assert [line.number for line in by_name["I2C1"].irqs] == [21, 31, 32]
