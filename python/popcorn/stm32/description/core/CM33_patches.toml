@@ -1,0 +1,481 @@
+format = 1
+
+[match]
+parts = ["CM33"]
+svd = ["Cortex-M33.svd"]
+
+[peripherals]
+drop = ["CM"]
+renames = { FPE = "FPU" }
+source = "Inferred: M33 TRM r1p0 Table 3-2 gives CLIDR reset 0x00000000, no cache level, while Table 3-1 gives CLIDR as cache-configuration dependent, so the cache maintenance block is dropped for the STM32 parts. The floating-point block is named FPU as DDI0553B D1.1 Register index does"
+
+[[peripheral_splits]]
+peripheral = "NVIC"
+drop_rest = true
+source = "DDI0553B D1.1 Register index: NVIC_ISER0 is at 0xE000E100, the ST SVD base 0xE000E004 holds ICTR, which the ICB block owns"
+
+[[peripheral_splits.parts]]
+name = "NVIC"
+base = 0xE000E100
+size = 0x204F0
+
+[[peripheral_merges]]
+into = "NVIC"
+peripherals = ["SIG"]
+size = 0x204F0
+source = "DDI0553B D1.1 Register index: STIR is at 0xE000EF00, inside the NVIC block"
+
+[[register_drops]]
+peripheral = "NVIC"
+names = ["ICTR_NS"]
+source = "DDI0553B D1.1 Register index: ICTR_NS at 0xE002E004 belongs to the Implementation Control Block, it is added there"
+
+[[peripheral_sizes]]
+peripheral = "ICB"
+size = 0x20010
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure ICB registers end at +0x20010, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "DIB"
+size = 0x20050
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: DAUTHSTATUS_NS and the last Non-secure DIB register end at +0x20050 of 0xE000EFB0, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "FPU"
+size = 0x20018
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure FPU registers end at +0x20018, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "MPU"
+size = 0x20038
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure MPU registers end at +0x20038, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "SCB"
+size = 0x2008c
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure SCB registers end at +0x2008C, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "SYST"
+size = 0x20010
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure SysTick registers end at +0x20010, past the window the ST SVD declares"
+
+[[peripheral_sizes]]
+peripheral = "DCB"
+size = 0x20018
+source = "DDI0553B D1.1 Register index, the Non-secure alias at +0x20000: the Non-secure DCB registers end at +0x20018, past the window the ST SVD declares"
+
+[[registers]]
+peripheral = "ICB"
+name = "ICTR_NS"
+offset = 0x20004
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_only"
+fields = [{ name = "INTLINESNUM", lsb = 0, width = 4 }]
+source = "DDI0553B D1.2.127 ICTR, ICTR_NS at 0xE002E004 (agrees with M33 TRM Table 5-1)"
+
+[[registers]]
+peripheral = "ICB"
+name = "ACTLR_NS"
+offset = 0x20008
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_write"
+fields = [{ name = "IMPLEMENTATION_DEFINED", lsb = 0, width = 32 }]
+source = "DDI0553B ACTLR_NS at 0xE002E008 (agrees with M33 TRM section 3 ACTLR)"
+
+[[registers]]
+peripheral = "ICB"
+name = "CPPWR_NS"
+offset = 0x2000c
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_write"
+fields = [{ name = "SU0", lsb = 0, width = 1 }, { name = "SUS0", lsb = 1, width = 1 }, { name = "SU1", lsb = 2, width = 1 }, { name = "SUS1", lsb = 3, width = 1 }, { name = "SU2", lsb = 4, width = 1 }, { name = "SUS2", lsb = 5, width = 1 }, { name = "SU3", lsb = 6, width = 1 }, { name = "SUS3", lsb = 7, width = 1 }, { name = "SU4", lsb = 8, width = 1 }, { name = "SUS4", lsb = 9, width = 1 }, { name = "SU5", lsb = 10, width = 1 }, { name = "SUS5", lsb = 11, width = 1 }, { name = "SU6", lsb = 12, width = 1 }, { name = "SUS6", lsb = 13, width = 1 }, { name = "SU7", lsb = 14, width = 1 }, { name = "SUS7", lsb = 15, width = 1 }, { name = "SU10", lsb = 20, width = 1 }, { name = "SUS10", lsb = 21, width = 1 }, { name = "SU11", lsb = 22, width = 1 }, { name = "SUS11", lsb = 23, width = 1 }]
+source = "DDI0553B CPPWR_NS at 0xE002E00C"
+
+[[registers]]
+peripheral = "DCB"
+name = "DHCSR_NS"
+offset = 0x20000
+width = 32
+reset = 0x0
+reset_mask = 0xffffffff
+acc = "read_write"
+fields = [{ name = "C_DEBUGEN", lsb = 0, width = 1 }, { name = "C_HALT", lsb = 1, width = 1 }, { name = "C_STEP", lsb = 2, width = 1 }, { name = "C_MASKINTS", lsb = 3, width = 1 }, { name = "C_SNAPSTALL", lsb = 5, width = 1 }, { name = "C_PMOV", lsb = 6, width = 1 }, { name = "S_REGRDY", lsb = 16, width = 1 }, { name = "S_HALT", lsb = 17, width = 1 }, { name = "S_SLEEP", lsb = 18, width = 1 }, { name = "S_LOCKUP", lsb = 19, width = 1 }, { name = "S_SDE", lsb = 20, width = 1 }, { name = "S_NSUIDE", lsb = 21, width = 1 }, { name = "S_SUIDE", lsb = 22, width = 1 }, { name = "S_FPD", lsb = 23, width = 1 }, { name = "S_RETIRE_ST", lsb = 24, width = 1 }, { name = "S_RESET_ST", lsb = 25, width = 1 }, { name = "S_RESTART_ST", lsb = 26, width = 1 }]
+source = "DDI0553B D1.2.39 DHCSR, DHCSR_NS at 0xE002EDF0 (agrees with M33 TRM Table 9-4)"
+
+[[registers]]
+peripheral = "DCB"
+name = "DCRDR_NS"
+offset = 0x20008
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_write"
+fields = [{ name = "DBGTMP", lsb = 0, width = 32 }]
+source = "DDI0553B D1.2.33 DCRDR, DCRDR_NS at 0xE002EDF8 (agrees with M33 TRM Table 9-4, reset UNKNOWN)"
+
+[[registers]]
+peripheral = "DCB"
+name = "DEMCR_NS"
+offset = 0x2000c
+width = 32
+reset = 0x0
+reset_mask = 0xffffffff
+acc = "read_write"
+fields = [{ name = "VC_CORERESET", lsb = 0, width = 1 }, { name = "VC_MMERR", lsb = 4, width = 1 }, { name = "VC_NOCPERR", lsb = 5, width = 1 }, { name = "VC_CHKERR", lsb = 6, width = 1 }, { name = "VC_STATERR", lsb = 7, width = 1 }, { name = "VC_BUSERR", lsb = 8, width = 1 }, { name = "VC_INTERR", lsb = 9, width = 1 }, { name = "VC_HARDERR", lsb = 10, width = 1 }, { name = "VC_SFERR", lsb = 11, width = 1 }, { name = "MON_EN", lsb = 16, width = 1 }, { name = "MON_PEND", lsb = 17, width = 1 }, { name = "MON_STEP", lsb = 18, width = 1 }, { name = "MON_REQ", lsb = 19, width = 1 }, { name = "SDME", lsb = 20, width = 1 }, { name = "UMON_EN", lsb = 21, width = 1 }, { name = "MONPRKEY", lsb = 23, width = 1 }, { name = "TRCENA", lsb = 24, width = 1 }]
+source = "DDI0553B D1.2.37 DEMCR, DEMCR_NS at 0xE002EDFC (M33 TRM Table 9-4 lists the row at 0xE000EDFC, the Arm ARM address is taken)"
+
+[[registers]]
+peripheral = "DCB"
+name = "DAUTHCTRL_NS"
+offset = 0x20014
+width = 32
+reset = 0x0
+reset_mask = 0xffffffff
+acc = "read_write"
+fields = [{ name = "SPIDENSEL", lsb = 0, width = 1 }, { name = "INTSPIDEN", lsb = 1, width = 1 }, { name = "SPNIDENSEL", lsb = 2, width = 1 }, { name = "INTSPNIDEN", lsb = 3, width = 1 }, { name = "UIDAPEN", lsb = 9, width = 1 }, { name = "UIDEN", lsb = 10, width = 1 }]
+source = "DDI0553B D1.2.20 DAUTHCTRL, DAUTHCTRL_NS at 0xE002EE04 (agrees with M33 TRM Table 9-4)"
+
+[[register_edits]]
+peripheral = "SCB"
+register = "BFSR_S"
+alternate_of = "CFSR_S"
+source = "DDI0553B D1.2.11 CFSR: BFSR is a part of the 32-bit CFSR at 0xE000ED28, a byte at 0xE000ED29"
+
+[[register_edits]]
+peripheral = "SCB"
+register = "BFSR_NS"
+alternate_of = "CFSR_NS"
+source = "DDI0553B D1.2.11 CFSR: BFSR is a part of the 32-bit CFSR at 0xE000ED28, a byte at 0xE000ED29"
+
+[[register_edits]]
+peripheral = "SCB"
+register = "UFSR_S"
+width = 16
+alternate_of = "CFSR_S"
+source = "DDI0553B D1.2.11 CFSR: UFSR is a part of the 32-bit CFSR at 0xE000ED28, a halfword at 0xE000ED2A"
+
+[[register_edits]]
+peripheral = "SCB"
+register = "UFSR_NS"
+width = 16
+alternate_of = "CFSR_NS"
+source = "DDI0553B D1.2.11 CFSR: UFSR is a part of the 32-bit CFSR at 0xE000ED28, a halfword at 0xE000ED2A"
+
+[[register_edits]]
+peripheral = "DCB"
+register = "DEMCR"
+acc = "read_write"
+source = "D1.2.37 DEMCR, M33 TRM Table 9-4: DEMCR is read/write, the ST SVD says read-only"
+
+[[register_edits]]
+peripheral = "DCB"
+register = "DSCSR"
+acc = "read_write"
+source = "D1.2.51 DSCSR, M33 TRM Table 9-4: DSCSR is read/write, the ST SVD says read-only"
+
+[[resets]]
+peripheral = "SCB"
+register = "ICSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "SCR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "SHPR1_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "SHPR2_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "SHPR3_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "SHCSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "CFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "MMFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "BFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "UFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "HFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "DFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "AFSR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "CSSELR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "CPACR_S"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "NSACR"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "SCB"
+register = "CCR_S"
+reset = 0x201
+source = "M33 TRM r1p0 Issue 08 Table 3-1"
+
+[[resets]]
+peripheral = "DCB"
+register = "DHCSR"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 9-4"
+
+[[resets]]
+peripheral = "DCB"
+register = "DEMCR"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 9-4"
+
+[[resets]]
+peripheral = "DCB"
+register = "DAUTHCTRL"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 9-4"
+
+[[resets]]
+peripheral = "DCB"
+register = "DSCSR"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 9-4"
+
+[[resets]]
+peripheral = "SAU"
+register = "SAU_CTRL"
+reset = 0x0
+reset_mask = 0x3
+source = "M33 TRM r1p0 Issue 08 section 4.2, ENABLE and ALLNS"
+
+[[resets]]
+peripheral = "MPU"
+register = "MPU_CTRL"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 section 4.3 Table 4-3 MPU register summary"
+
+[[resets]]
+peripheral = "MPU"
+register = "MPU_CTRL_NS"
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 section 4.3 Table 4-3 MPU register summary"
+
+[[resets]]
+peripheral = "SYST"
+register = "SYST_CSR_S"
+reset = 0x0
+reset_mask = 0x10003
+source = "DDI0553B D1.2.241: COUNTFLAG, TICKINT and ENABLE reset to zero, CLKSOURCE is IMPLEMENTATION DEFINED"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_ISER0", "NVIC_ISER1", "NVIC_ISER2", "NVIC_ISER3",
+  "NVIC_ISER4", "NVIC_ISER5", "NVIC_ISER6", "NVIC_ISER7",
+  "NVIC_ISER8", "NVIC_ISER9", "NVIC_ISER10", "NVIC_ISER11",
+  "NVIC_ISER12", "NVIC_ISER13", "NVIC_ISER14", "NVIC_ISER15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_ICER0", "NVIC_ICER1", "NVIC_ICER2", "NVIC_ICER3",
+  "NVIC_ICER4", "NVIC_ICER5", "NVIC_ICER6", "NVIC_ICER7",
+  "NVIC_ICER8", "NVIC_ICER9", "NVIC_ICER10", "NVIC_ICER11",
+  "NVIC_ICER12", "NVIC_ICER13", "NVIC_ICER14", "NVIC_ICER15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_ISPR0", "NVIC_ISPR1", "NVIC_ISPR2", "NVIC_ISPR3",
+  "NVIC_ISPR4", "NVIC_ISPR5", "NVIC_ISPR6", "NVIC_ISPR7",
+  "NVIC_ISPR8", "NVIC_ISPR9", "NVIC_ISPR10", "NVIC_ISPR11",
+  "NVIC_ISPR12", "NVIC_ISPR13", "NVIC_ISPR14", "NVIC_ISPR15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_ICPR0", "NVIC_ICPR1", "NVIC_ICPR2", "NVIC_ICPR3",
+  "NVIC_ICPR4", "NVIC_ICPR5", "NVIC_ICPR6", "NVIC_ICPR7",
+  "NVIC_ICPR8", "NVIC_ICPR9", "NVIC_ICPR10", "NVIC_ICPR11",
+  "NVIC_ICPR12", "NVIC_ICPR13", "NVIC_ICPR14", "NVIC_ICPR15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_IABR0", "NVIC_IABR1", "NVIC_IABR2", "NVIC_IABR3",
+  "NVIC_IABR4", "NVIC_IABR5", "NVIC_IABR6", "NVIC_IABR7",
+  "NVIC_IABR8", "NVIC_IABR9", "NVIC_IABR10", "NVIC_IABR11",
+  "NVIC_IABR12", "NVIC_IABR13", "NVIC_IABR14", "NVIC_IABR15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "ITNS0", "ITNS1", "ITNS2", "ITNS3",
+  "ITNS4", "ITNS5", "ITNS6", "ITNS7",
+  "ITNS8", "ITNS9", "ITNS10", "ITNS11",
+  "ITNS12", "ITNS13", "ITNS14", "ITNS15",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_IPR0", "NVIC_IPR1", "NVIC_IPR2", "NVIC_IPR3",
+  "NVIC_IPR4", "NVIC_IPR5", "NVIC_IPR6", "NVIC_IPR7",
+  "NVIC_IPR8", "NVIC_IPR9", "NVIC_IPR10", "NVIC_IPR11",
+  "NVIC_IPR12", "NVIC_IPR13", "NVIC_IPR14", "NVIC_IPR15",
+  "NVIC_IPR16", "NVIC_IPR17", "NVIC_IPR18", "NVIC_IPR19",
+  "NVIC_IPR20", "NVIC_IPR21", "NVIC_IPR22", "NVIC_IPR23",
+  "NVIC_IPR24", "NVIC_IPR25", "NVIC_IPR26", "NVIC_IPR27",
+  "NVIC_IPR28", "NVIC_IPR29", "NVIC_IPR30", "NVIC_IPR31",
+  "NVIC_IPR32", "NVIC_IPR33", "NVIC_IPR34", "NVIC_IPR35",
+  "NVIC_IPR36", "NVIC_IPR37", "NVIC_IPR38", "NVIC_IPR39",
+  "NVIC_IPR40", "NVIC_IPR41", "NVIC_IPR42", "NVIC_IPR43",
+  "NVIC_IPR44", "NVIC_IPR45", "NVIC_IPR46", "NVIC_IPR47",
+  "NVIC_IPR48", "NVIC_IPR49", "NVIC_IPR50", "NVIC_IPR51",
+  "NVIC_IPR52", "NVIC_IPR53", "NVIC_IPR54", "NVIC_IPR55",
+  "NVIC_IPR56", "NVIC_IPR57", "NVIC_IPR58", "NVIC_IPR59",
+  "NVIC_IPR60", "NVIC_IPR61", "NVIC_IPR62", "NVIC_IPR63",
+  "NVIC_IPR64", "NVIC_IPR65", "NVIC_IPR66", "NVIC_IPR67",
+  "NVIC_IPR68", "NVIC_IPR69", "NVIC_IPR70", "NVIC_IPR71",
+  "NVIC_IPR72", "NVIC_IPR73", "NVIC_IPR74", "NVIC_IPR75",
+  "NVIC_IPR76", "NVIC_IPR77", "NVIC_IPR78", "NVIC_IPR79",
+  "NVIC_IPR80", "NVIC_IPR81", "NVIC_IPR82", "NVIC_IPR83",
+  "NVIC_IPR84", "NVIC_IPR85", "NVIC_IPR86", "NVIC_IPR87",
+  "NVIC_IPR88", "NVIC_IPR89", "NVIC_IPR90", "NVIC_IPR91",
+  "NVIC_IPR92", "NVIC_IPR93", "NVIC_IPR94", "NVIC_IPR95",
+  "NVIC_IPR96", "NVIC_IPR97", "NVIC_IPR98", "NVIC_IPR99",
+  "NVIC_IPR100", "NVIC_IPR101", "NVIC_IPR102", "NVIC_IPR103",
+  "NVIC_IPR104", "NVIC_IPR105", "NVIC_IPR106", "NVIC_IPR107",
+  "NVIC_IPR108", "NVIC_IPR109", "NVIC_IPR110", "NVIC_IPR111",
+  "NVIC_IPR112", "NVIC_IPR113", "NVIC_IPR114", "NVIC_IPR115",
+  "NVIC_IPR116", "NVIC_IPR117", "NVIC_IPR118", "NVIC_IPR119",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 5-1 NVIC register summary: the Secure registers reset to 0x00000000, IPR0 to IPR119"
+
+[[resets]]
+peripheral = "FPU"
+registers = [
+  "FPCCR_S",
+]
+reset = 0xc0000004
+source = "M33 TRM r1p0 Issue 08 Table 6-1 FPU register summary: FPCCR resets to 0xC0000004 for the Secure view"
+
+[[resets]]
+peripheral = "FPU"
+registers = [
+  "FPCCR_NS",
+]
+reset = 0xc0000000
+source = "M33 TRM r1p0 Issue 08 Table 6-1 FPU register summary: FPCCR_NS resets to 0xC0000000"
+
+[[resets]]
+peripheral = "FPU"
+registers = [
+  "FPCAR_S", "FPCAR_NS", "FPDSCR_S", "FPDSCR_NS",
+]
+reset = 0x0
+source = "M33 TRM r1p0 Issue 08 Table 6-1 FPU register summary: FPCAR, FPDSCR and their Non-secure copies reset to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "AIRCR_S"
+reset = 0xFA050000
+reset_mask = 0xFFFF7FFF
+source = "M33 TRM r1p0 Issue 08 Table 3-1: AIRCR resets to 0xFA05X000, bit 15 depends on CFGBIGEND and bits 14:0 reset to zero"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["VTOR_S", "VTOR_NS"]
+reset = 0x0
+reset_mask = 0x7F
+source = "M33 TRM r1p0 Issue 08 Table 3-1: VTOR bits 6:0 are RES0, bits 31:7 follow INITSVTOR for VTOR_S and INITNSVTOR for VTOR_NS"
+
+[[fields]]
+instances = ["DCB"]
+registers = ["DEMCR", "DEMCR_NS"]
+fields = ["SDME"]
+acc = "read_only"
+source = "DDI0553B D1.2.37 DEMCR: SDME, bit [20], is read-only, the access edit of the register sets every field read/write"

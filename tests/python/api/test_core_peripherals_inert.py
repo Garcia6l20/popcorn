@@ -107,10 +107,11 @@ IRQ_LL = ROOT / "tests" / "firmware" / "periph" / "prebuilt" / "irq_ll.elf"
 VENDOR = ("GPIOA", "TIM6", "USART1", "RCC")
 
 
-def _shipped_u575(core_peripherals: list[dict[str, Any]]) -> popcorn.PartDescription:
+def _shipped_u575(*, core_list: bool) -> popcorn.PartDescription:
     raw = json.loads(description_path("STM32U575QGIx").read_text())
-    assert raw["core_peripherals"] == []
-    raw["core_peripherals"] = core_peripherals
+    assert raw["core_peripherals"]
+    if not core_list:
+        raw["core_peripherals"] = []
     return popcorn.parse_description(json.dumps(raw), "u575.json")
 
 
@@ -141,10 +142,16 @@ async def _shipped_outcome(
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["lenient", "strict"])
-def test_a_shipped_u575_runs_the_same_with_core_peripherals_listed(strict: bool) -> None:
-    empty = _shipped_u575([])
-    listed = _shipped_u575(SYNTHETIC)
-    assert popcorn.description_digest(empty) != popcorn.description_digest(listed)
-    reference = asyncio.run(_shipped_outcome(empty, strict))
+def test_a_shipped_u575_runs_the_same_with_its_core_peripherals_emptied(strict: bool) -> None:
+    emptied = _shipped_u575(core_list=False)
+    shipped = _shipped_u575(core_list=True)
+    assert popcorn.description_digest(emptied) != popcorn.description_digest(shipped)
+    reference = asyncio.run(_shipped_outcome(emptied, strict))
     assert reference[2] != 0
-    assert asyncio.run(_shipped_outcome(listed, strict)) == reference
+    assert asyncio.run(_shipped_outcome(shipped, strict)) == reference
+
+
+def test_the_peripheral_views_of_a_shipped_u575_hold_no_core_block() -> None:
+    m = popcorn.Machine(_shipped_u575(core_list=True))
+    assert hasattr(m.periph, "USART1")
+    assert not any(hasattr(m.periph, block) for block in ("NVIC", "SYST", "SCB", "DCB", "MPU"))

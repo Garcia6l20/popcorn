@@ -23,7 +23,7 @@ from popcorn.stm32.description._svd import SvdDevice, expand_svd
 CORE_SVD = {"CM33": "Cortex-M33", "CM4": "Cortex-M4", "CM3": "Cortex-M3"}
 """ST core SVD file stem of each core the pass knows, by the SVD `cpu/name` of the part."""
 
-ENABLED: frozenset[str] = frozenset()
+ENABLED: frozenset[str] = frozenset({"CM33"})
 """Cores whose parts get `core_peripherals`. A core outside it gets an empty list."""
 
 _CPU_RE = re.compile(rb"<cpu>\s*<name>\s*([^<]*?)\s*</name>")
@@ -40,13 +40,11 @@ class CoreSources:
     patches: Sequence[Path] = ()
 
 
-def part_cpu(svd: Path) -> str:
-    """The `cpu/name` of the part SVD @p svd, `CM33` for the U5 and H5 parts. DescriptionError
-    when the file names none."""
+def part_cpu(svd: Path) -> str | None:
+    """The `cpu/name` of the part SVD @p svd, `CM33` for the U5 and H5 parts, None when the
+    file names none."""
     found = _CPU_RE.search(svd.read_bytes())
-    if found is None:
-        raise DescriptionError(str(svd), 0, "cpu.name", "a cpu name")
-    return found.group(1).decode("utf-8")
+    return None if found is None else found.group(1).decode("utf-8")
 
 
 def find_core_svd(cpu: str, svd_dirs: Sequence[Path]) -> Path:
@@ -235,6 +233,8 @@ def build_core_peripherals(cpu: str, sources: CoreSources) -> list[PeripheralDes
     for peripheral in target.peripherals:
         if peripheral.name not in authored:
             bare_register_names(peripheral, ancestors(peripheral.name, derived_from))
+    for peripheral in target.peripherals:
+        peripheral.ip = peripheral.name
     result = sorted(target.peripherals, key=lambda p: (p.base, p.name))
     validate_core_peripherals(result, file=file)
     return result

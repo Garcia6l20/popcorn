@@ -225,7 +225,10 @@ def test_the_core_patch_directory_is_the_package_core_directory(
     )
 
 
-def test_no_core_is_enabled_and_a_part_gets_no_core_files(tmp_path: Path) -> None:
+def test_no_core_is_enabled_and_a_part_gets_no_core_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_sources, "ENABLED", frozenset[str]())
     part = tmp_path / "part.svd"
     part.write_text(_svd("CM33", ""), encoding="utf-8")
     assert core_sources(part, [tmp_path]) == (None, None, [])
@@ -259,8 +262,7 @@ def test_part_cpu_reads_the_cpu_name_of_a_part_svd(tmp_path: Path) -> None:
     path.write_text(_svd("CM4", ""), encoding="utf-8")
     assert part_cpu(path) == "CM4"
     path.write_text("<device></device>", encoding="utf-8")
-    with pytest.raises(DescriptionError):
-        part_cpu(path)
+    assert part_cpu(path) is None
 
 
 def test_the_core_svd_is_found_in_the_first_directory_that_holds_it(tmp_path: Path) -> None:
@@ -431,6 +433,7 @@ def test_the_builder_builds_the_core_list_only_for_an_enabled_core(
         core_patches=list(files.patches),
     )
     core_peripherals = _builder._core_peripherals  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(_builder, "ENABLED", frozenset[str]())
     assert core_peripherals("CM33", sources) == []
     monkeypatch.setattr(_builder, "ENABLED", frozenset({"CM33"}))
     assert [p.name for p in core_peripherals("CM33", sources)] == ["ITM", "ICB", "SYST", "NVIC"]
@@ -460,7 +463,10 @@ def test_the_builder_digest_and_the_cache_key_cover_the_core_files(
     assert builder_digest() == edited
 
 
-def test_an_explicit_svd_needs_no_svd_directory_while_no_core_is_enabled() -> None:
+def test_an_explicit_svd_needs_no_svd_directory_while_no_core_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_sources, "ENABLED", frozenset[str]())
     search = SearchPaths(svd_dirs=[], cubemx_db=DATA_DIR / "db", cmsis_device_dirs=None)
     sources = find_sources(
         "STM32T001ABCx",
@@ -472,11 +478,34 @@ def test_an_explicit_svd_needs_no_svd_directory_while_no_core_is_enabled() -> No
 
 
 def test_an_explicit_svd_of_a_shipped_build_needs_no_svd_directory_while_no_core_is_enabled(
-    st_svd_u575: Path,
+    st_svd_u575: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(_sources, "ENABLED", frozenset[str]())
     root = require_pin_data()
     search = SearchPaths(svd_dirs=[], cubemx_db=root, cmsis_device_dirs=None)
     sources = pin_data_sources("STM32U575QGIx", pin_data=root, svd=st_svd_u575, search=search)
+    assert sources.core_svd is None
+
+
+def test_an_explicit_svd_of_a_core_outside_the_enabled_set_needs_no_svd_directory(
+    tmp_path: Path,
+) -> None:
+    svd = tmp_path / "cm4.svd"
+    svd.write_text(_svd("CM4", ""), encoding="utf-8")
+    assert frozenset({"CM33"}) == _sources.ENABLED
+    search = SearchPaths(svd_dirs=[], cubemx_db=DATA_DIR / "db", cmsis_device_dirs=None)
+    sources = find_sources("STM32T001ABCx", cubemx_db=DATA_DIR / "db", svd=svd, search=search)
+    assert (sources.core_svd, sources.core_trace, sources.core_patches) == (None, None, [])
+
+
+def test_an_explicit_svd_of_a_shipped_build_of_a_core_outside_the_set_needs_no_svd_directory(
+    tmp_path: Path,
+) -> None:
+    root = require_pin_data()
+    svd = tmp_path / "cm4.svd"
+    svd.write_text(_svd("CM4", ""), encoding="utf-8")
+    search = SearchPaths(svd_dirs=[], cubemx_db=root, cmsis_device_dirs=None)
+    sources = pin_data_sources("STM32L476RETx", pin_data=root, svd=svd, search=search)
     assert sources.core_svd is None
 
 

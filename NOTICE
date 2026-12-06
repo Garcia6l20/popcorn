@@ -382,6 +382,9 @@ STM32U585xx.*.json.xz:
   STM32U575.svd and STM32U585.svd, version 2.2, Copyright (c) 2025
   STMicroelectronics, from STM32CubeCLT 1.20.0
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
+  Core/Cortex-M33.svd, version 1.4, Copyright (c) 2022 STMicroelectronics, from
+  STM32CubeCLT 1.20.0, the register data of the Arm Cortex-M33 core blocks
+    License: Apache-2.0, see LICENSES/Apache-2.0.txt.
   stm32u575xx.h and stm32u585xx.h, STM32Cube_FW_U5 V1.8.0, Copyright (c) 2021
   STMicroelectronics
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
@@ -396,6 +399,9 @@ python/popcorn/stm32/data/STM32H5xx.blocks.json.xz, STM32H562xx.*.json.xz,
 STM32H563xx.*.json.xz and STM32H573xx.*.json.xz:
   STM32H562.svd, STM32H563.svd and STM32H573.svd, version 1.7, Copyright (c)
   2025 STMicroelectronics, from STM32CubeCLT 1.20.0
+    License: Apache-2.0, see LICENSES/Apache-2.0.txt.
+  Core/Cortex-M33.svd, version 1.4, Copyright (c) 2022 STMicroelectronics, from
+  STM32CubeCLT 1.20.0, the register data of the Arm Cortex-M33 core blocks
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
   stm32h562xx.h, stm32h563xx.h and stm32h573xx.h, cmsis-device-h5 v1.7.0,
   Copyright (c) 2023 STMicroelectronics

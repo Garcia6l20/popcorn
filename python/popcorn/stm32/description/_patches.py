@@ -289,6 +289,16 @@ class RegisterAdd:
 
 
 @dataclass(slots=True, kw_only=True)
+class RegisterEdit:
+    peripheral: str
+    register: str
+    source: str = field(metadata={"min_length": 1})
+    acc: Access | None = None
+    width: int | None = field(default=None, metadata={"minimum": 8, "maximum": 32})
+    alternate_of: str | None = None
+
+
+@dataclass(slots=True, kw_only=True)
 class PeripheralSizeSet:
     peripheral: str
     size: int = field(metadata={"minimum": 1, "maximum": 4294967295})
@@ -298,9 +308,10 @@ class PeripheralSizeSet:
 @dataclass(slots=True, kw_only=True)
 class ResetSet:
     peripheral: str
-    register: str
     reset: int = field(metadata={"minimum": 0, "maximum": 4294967295})
     source: str
+    register: str | None = None
+    registers: list[str] | None = None
     reset_mask: int | None = field(default=None, metadata={"minimum": 0, "maximum": 4294967295})
 
 
@@ -330,6 +341,7 @@ class Patch:
     cross: list[CrossRuleSpec] | None = None
     peripheral_sizes: list[PeripheralSizeSet] | None = None
     registers: list[RegisterAdd] | None = None
+    register_edits: list[RegisterEdit] | None = None
     register_drops: list[RegisterDrop] | None = None
     register_renames: list[RegisterRename] | None = None
     register_aliases: list[RegisterAlias] | None = None
@@ -377,6 +389,7 @@ class PatchReport:
     alternates_added: int = 0
     sizes_set: int = 0
     registers_added: int = 0
+    registers_edited: int = 0
     resets_set: int = 0
     core_fields_set: int = 0
     regions_added: int = 0
@@ -950,6 +963,7 @@ def _apply_peripheral_size(
 
 def _apply_reset(
     rule: ResetSet,
+    name: str,
     peripherals: dict[str, PeripheralDesc],
     report: PatchReport,
     *,
@@ -957,7 +971,7 @@ def _apply_reset(
     key: str,
 ) -> None:
     peripheral = _peripheral(rule.peripheral, peripherals, file=file, key=key)
-    register = next((r for r in peripheral.registers if r.name == rule.register), None)
+    register = next((r for r in peripheral.registers if r.name == name), None)
     if register is None:
         raise DescriptionError(file, 0, f"{key}.register", f"a register of {peripheral.name}")
     if rule.reset >> register.width:
@@ -971,7 +985,7 @@ def _apply_reset(
     for target in peripherals.values():
         if target is peripheral or target.alias_of == peripheral.name:
             for candidate in target.registers:
-                if candidate.name == rule.register:
+                if candidate.name == name:
                     candidate.reset = rule.reset
                     candidate.reset_mask = mask
     report.resets_set += 1
@@ -1050,6 +1064,53 @@ def _apply_register_add(
                 [*target.registers, copy.deepcopy(register)], key=lambda r: r.offset
             )
     report.registers_added += 1
+
+
+def _apply_register_edit(
+    rule: RegisterEdit,
+    peripherals: dict[str, PeripheralDesc],
+    report: PatchReport,
+    *,
+    file: str,
+    key: str,
+) -> None:
+    peripheral = _peripheral(rule.peripheral, peripherals, file=file, key=key)
+    register = _find_register(peripheral, rule.register, file=file, key=f"{key}.register")
+    if rule.acc is None and rule.width is None and rule.alternate_of is None:
+        raise DescriptionError(file, 0, key, "an acc, a width or an alternate_of")
+    width = register.width if rule.width is None else rule.width
+    if rule.width is not None:
+        if width not in (8, 16, 32):
+            raise DescriptionError(file, 0, f"{key}.width", "8, 16 or 32")
+        if register.offset % (width // 8) != 0:
+            raise DescriptionError(
+                file, 0, f"{key}.width", f"a width the offset {register.offset:#x} is aligned to"
+            )
+        for field_ in register.fields:
+            if field_.lsb + field_.width > width:
+                raise DescriptionError(
+                    file, 0, f"{key}.width", f"a width holding the field {field_.name}"
+                )
+    if rule.alternate_of is not None and (
+        rule.alternate_of == register.name
+        or all(other.name != rule.alternate_of for other in peripheral.registers)
+    ):
+        raise DescriptionError(
+            file, 0, f"{key}.alternate_of", f"another register of {peripheral.name}"
+        )
+    for target in peripherals.values():
+        if target is peripheral or target.alias_of == peripheral.name:
+            for candidate in target.registers:
+                if candidate.name != rule.register:
+                    continue
+                candidate.width = width
+                if rule.alternate_of is not None:
+                    candidate.alternate_of = rule.alternate_of
+                if rule.acc is not None:
+                    candidate.acc = rule.acc
+                    for field_ in candidate.fields:
+                        field_.acc = rule.acc
+    report.registers_edited += 1
 
 
 def _apply_fields(
@@ -1981,7 +2042,9 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
     `into` only.
     A register alias keeps the register's name and adds the prefixed spelling to its aliases, so
     later rules name the register by its bare name.
-    A peripheral size, an added register and a register reset land in the named
+    A register edit sets the width, the access or the `alternate_of` link of a register, the
+    access also of its fields, and runs after the added registers.
+    A peripheral size, an added register, a register edit and a register reset land in the named
     peripheral and in each of its aliases, so fields and cross rules may name the register. A fields
     rule with `drop` removes its fields from the named peripheral and its aliases, and a later rule
     naming them fails. A fields rule with `rename` renames fields in the named peripheral and its
@@ -2060,6 +2123,12 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
             _apply_register_add(rule, by_name, report, file=str(loaded.path), key=f"registers[{j}]")
 
     for loaded in patches:
+        for j, rule in enumerate(loaded.patch.register_edits or []):
+            _apply_register_edit(
+                rule, by_name, report, file=str(loaded.path), key=f"register_edits[{j}]"
+            )
+
+    for loaded in patches:
         for j, rule in enumerate(loaded.patch.register_aliases or []):
             _apply_register_aliases(
                 rule, by_name, report, file=str(loaded.path), key=f"register_aliases[{j}]"
@@ -2069,12 +2138,22 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
     for loaded in patches:
         for j, rule in enumerate(loaded.patch.resets or []):
             key = f"resets[{j}]"
-            if (rule.peripheral, rule.register) in resets_touched:
+            if (rule.register is None) == (rule.registers is None):
                 raise DescriptionError(
-                    str(loaded.path), 0, f"{key}.register", "a register no earlier rule resets"
+                    str(loaded.path), 0, key, "exactly one of register and registers"
                 )
-            resets_touched.add((rule.peripheral, rule.register))
-            _apply_reset(rule, by_name, report, file=str(loaded.path), key=key)
+            names = [rule.register] if rule.register is not None else rule.registers or []
+            if not names:
+                raise DescriptionError(
+                    str(loaded.path), 0, f"{key}.registers", "at least one register"
+                )
+            for name in names:
+                if (rule.peripheral, name) in resets_touched:
+                    raise DescriptionError(
+                        str(loaded.path), 0, f"{key}.register", "a register no earlier rule resets"
+                    )
+                resets_touched.add((rule.peripheral, name))
+                _apply_reset(rule, name, by_name, report, file=str(loaded.path), key=key)
 
     fields_touched: set[tuple[str, str, str, str]] = set()
     for loaded in patches:

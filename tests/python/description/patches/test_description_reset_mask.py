@@ -1,5 +1,6 @@
 """`reset_mask` of a `[[resets]]` and a `[[registers]]` rule, and the vendor patches' full mask."""
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,61 @@ def test_an_added_register_is_refused_for_a_bit_outside_the_mask_or_a_mask_past_
 ) -> None:
     with pytest.raises(DescriptionError) as excinfo:
         _apply(tmp_path, _ADD.format(reset=reset, mask=mask))
+    assert excinfo.value.key == key
+
+
+_RESETS = """
+[[resets]]
+peripheral = "DEV"
+{which}
+reset = 0x12
+source = "test"
+"""
+
+
+def _second(target: PatchTarget) -> RegisterDesc:
+    register = copy.deepcopy(target.peripherals[0].registers[0])
+    register.name = "OTHER"
+    register.offset = 4
+    target.peripherals[0].registers.append(register)
+    return register
+
+
+def test_a_reset_rule_with_a_list_sets_every_register_of_it(tmp_path: Path) -> None:
+    path = tmp_path / "p.toml"
+    path.write_text(
+        'format = 1\n[match]\nparts = ["P*"]\n'
+        + _RESETS.format(which='registers = ["CTRL", "OTHER"]'),
+        encoding="utf-8",
+    )
+    target = _target()
+    _second(target)
+    apply_patches(load_patches([path], part="P1", svd_name="p.svd"), target)
+    assert [(r.reset, r.reset_mask) for r in target.peripherals[0].registers] == [(0x12, 0xFF)] * 2
+
+
+@pytest.mark.parametrize(
+    ("which", "key"),
+    [
+        ('register = "CTRL"\nregisters = ["OTHER"]', "resets[0]"),
+        ("", "resets[0]"),
+        ("registers = []", "resets[0].registers"),
+        ('registers = ["CTRL", "CTRL"]', "resets[0].register"),
+        ('registers = ["NOSUCH"]', "resets[0].register"),
+    ],
+    ids=["both", "neither", "empty", "twice", "unknown"],
+)
+def test_a_reset_rule_names_its_registers_by_exactly_one_form(
+    tmp_path: Path, which: str, key: str
+) -> None:
+    path = tmp_path / "p.toml"
+    path.write_text(
+        'format = 1\n[match]\nparts = ["P*"]\n' + _RESETS.format(which=which), encoding="utf-8"
+    )
+    target = _target()
+    _second(target)
+    with pytest.raises(DescriptionError) as excinfo:
+        apply_patches(load_patches([path], part="P1", svd_name="p.svd"), target)
     assert excinfo.value.key == key
 
 

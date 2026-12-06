@@ -88,6 +88,13 @@ or a part whose SVD names none of them, gets `[]`.
   core name, such as `parts = ["CM33"]`. A core patch holds no `[core]`, `[irqs]`, `[alternates]`,
   `[memory]`, `[signature]` or `[cmsis]` table, and every `[[registers]]` rule of it states its
   `reset_mask`. The vendor patches of `patches/` are not read.
+- `core/CM33_patches.toml` shapes the Cortex-M33 SVD: it drops the cache maintenance block `CM`,
+  names `FPE` `FPU`, rebases `NVIC` to 0xE000E100 and folds `SIG.STIR` into it, widens the
+  peripherals whose Non-secure bank ends past their window, links `BFSR` and `UFSR` to `CFSR` with
+  `UFSR` a halfword, makes `DEMCR` and `DSCSR` read/write, adds the Non-secure aliases the SVD lacks
+  in `DCB` and `ICB`, and sets the resets the Cortex-M33 TRM and the Arm architecture manual state.
+  A local build of a U5 or H5 part reads `Core/Cortex-M33.svd` next to the vendor SVDs and raises
+  `MissingSource` naming the path without it.
 - The registers of the ST SVD lose the prefix of their peripheral, as in a vendor part, keeping
   the SVD spelling in `aliases`. The authored registers keep the manual spelling.
 - The list is sorted by base, then name. The pass refuses two peripherals of one name, a register
@@ -171,10 +178,31 @@ the parts overlap or repeat a name or take the name of another peripheral, a reg
 edge of a part, or an `alternate_of` link ends in another part or a dropped register. The patch
 report counts the rules in `peripherals_split`.
 
-A `[[resets]]` and a `[[registers]]` rule take an optional `reset_mask`, the bits of `reset` that
+A `[[register_edits]]` rule sets the `width`, the `acc` or the `alternate_of` link of a register
+that is already in the peripheral and its aliases:
+
+```toml
+[[register_edits]]
+peripheral = "SCB"
+register = "UFSR_S"
+width = 16
+alternate_of = "CFSR_S"
+source = "DDI0553B D1.2.11 CFSR: UFSR is a halfword at 0xE000ED2A of the 32-bit CFSR"
+```
+
+`acc` sets the register and every field of it. `width` is 8, 16 or 32, must suit the offset and hold
+every field, and `alternate_of` names another register of the peripheral. Edits run after the added
+registers. The build raises `DescriptionError` keyed `register_edits[<n>]` for a rule that sets none
+of the three, and keyed `register_edits[<n>].register`, `.width` or `.alternate_of` for the value
+that fails. The patch report counts the rules in `registers_edited`.
+
+A `[[resets]]` rule names one `register` or a list of `registers` that take the same value. A
+`[[resets]]` and a `[[registers]]` rule take an optional `reset_mask`, the bits of `reset` that
 are defined. Without it the whole register is defined. A `reset` bit outside the mask raises
 `DescriptionError` keyed `resets[<n>].reset` and a mask wider than the register keyed
-`resets[<n>].reset_mask`, and the same under `registers[<n>]`.
+`resets[<n>].reset_mask`, and the same under `registers[<n>]`. A `[[resets]]` rule that names no
+register or both forms, or a register twice across the files, raises `DescriptionError` keyed
+`resets[<n>]`.
 
 An `[irqs]` rule drops an interrupt by SVD name, then adds one by number to a peripheral. An add
 with no `peripheral` gives a number and a name that no peripheral owns, for a peripheral the SVD

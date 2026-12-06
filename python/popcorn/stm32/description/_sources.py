@@ -231,7 +231,7 @@ def _core_sources(
     if not ENABLED:
         return None, None, []
     cpu = part_cpu(svd_path)
-    if cpu not in ENABLED:
+    if cpu is None or cpu not in ENABLED:
         return None, None, []
     core_svd = find_core_svd(cpu, _svd_dirs(svd_dirs))
     trace = _CORE_DIR / f"Cortex-M-trace-{cpu}.svd"
