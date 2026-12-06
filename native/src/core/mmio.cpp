@@ -454,28 +454,43 @@ auto machine::run_state::raz_at(address addr, std::uint8_t size) const noexcept 
 auto machine::run_state::on_raz_read(
     uc_struct*,
     std::uint64_t offset,
-    unsigned,
-    uc_mem_attrs,
-    void* user) noexcept -> std::uint64_t
+    unsigned      size,
+    uc_mem_attrs  attrs,
+    void*         user) noexcept -> std::uint64_t
 {
   auto& window = *static_cast<raz_window*>(user);
+  auto  value  = std::uint32_t{};
   window.run->guarded([&] {
+    auto const at = static_cast<address>(window.range->start + offset);
+    if(window.run->arch->debug_block_read(
+           at, static_cast<std::uint8_t>(size), cpu_attrs(attrs), value)
+       == arch::debug_access::served)
+    {
+      return false;
+    }
     window.run->note_raz(window, static_cast<std::uint32_t>(offset), false, initiator::cpu);
     return false;
   });
-  return 0;
+  return value;
 }
 
 void machine::run_state::on_raz_write(
     uc_struct*,
     std::uint64_t offset,
-    unsigned,
-    std::uint64_t,
-    uc_mem_attrs,
-    void* user) noexcept
+    unsigned      size,
+    std::uint64_t value,
+    uc_mem_attrs  attrs,
+    void*         user) noexcept
 {
   auto& window = *static_cast<raz_window*>(user);
   window.run->guarded([&] {
+    auto const at = static_cast<address>(window.range->start + offset);
+    if(window.run->arch->debug_block_write(
+           at, static_cast<std::uint8_t>(size), static_cast<std::uint32_t>(value), cpu_attrs(attrs))
+       == arch::debug_access::served)
+    {
+      return false;
+    }
     window.run->note_raz(window, static_cast<std::uint32_t>(offset), true, initiator::cpu);
     return false;
   });
@@ -1483,6 +1498,12 @@ void machine::run_state::refuse_unmodelled(address addr, std::size_t size) const
     }
     if(auto const* const raz = raz_at(here, 1))
     {
+      auto const width = static_cast<std::uint8_t>(std::min<std::uint64_t>(end - at, 4));
+      if(arch->debug_block_serves(here, width))
+      {
+        at += width;
+        continue;
+      }
       throw model_error(raz->range->name, "", here - raz->range->start);
     }
     return;

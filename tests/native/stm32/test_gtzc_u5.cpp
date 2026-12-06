@@ -1135,7 +1135,9 @@ auto debug_warnings(std::vector<core::log_record> const& logged, std::string_vie
        | std::ranges::to<std::vector>();
 }
 
-TEST_CASE("RM0456 75.5: the U5 debug blocks without a model are RAZ/WI with one warning, TZEN=0")
+TEST_CASE(
+    "RM0456 75.5: the U5 debug blocks without a model are RAZ/WI with one warning, "
+    "the TPIU outside its served registers, TZEN=0")
 {
   rig const r{false};
   popcorn::testing::enable_clocks(
@@ -1155,20 +1157,106 @@ TEST_CASE("RM0456 75.5: the U5 debug blocks without a model are RAZ/WI with one 
   {
     CAPTURE(block.name);
     CHECK(block.size == 0x1000);
-    auto const at = block.start + 4;
+    auto const tpiu  = block.name == "TPIU";
+    auto const first = tpiu ? 0x308u : 4u;
+    auto const last  = tpiu ? 0xfecu : block.size - 4;
+    auto const at    = block.start + first;
     run_cpu(r, {.insn = str_r1_r0}, at, 0x1234'5678);
     run_cpu(r, {.insn = ldr_r2_r0}, at, 0);
     CHECK(get(r, "r2") == 0);
-    run_cpu(r, {.insn = ldr_r2_r0}, block.start + block.size - 4, 0);
+    run_cpu(r, {.insn = ldr_r2_r0}, block.start + last, 0);
     CHECK(get(r, "r2") == 0);
     auto const warned = debug_warnings(logged, block.name);
     REQUIRE(warned.size() == 1);
     CHECK(warned.front().write);
-    CHECK(warned.front().offset == 4);
+    CHECK(warned.front().offset == first);
   }
   constexpr address dbgmcu_cr = 0xe004'4004;
   run_cpu(r, {.insn = str_r1_r0}, dbgmcu_cr, 0x6);
   CHECK(r.target->mem().read(dbgmcu_cr, 4) == 0x6u);
+}
+
+TEST_CASE_TEMPLATE(
+    "the TPIU registers the core serves read and write for a CPU, a debugger and a host view with "
+    "no warning, hit or error, an unserved TPIU offset keeps the RAZ handling per initiator, "
+    "strict or not, TZEN=0",
+    P,
+    on_u575,
+    on_h573)
+{
+  constexpr address sppr = 0xe004'00f0;
+  constexpr address pscr = 0xe004'0308;
+  for(auto const strict : {false, true})
+  {
+    CAPTURE(strict);
+    rig const r{P{}, false, {}, popcorn::arch::fault_policy::stop, true, strict};
+    popcorn::testing::enable_clocks(*r.target, {P::gtzc1_mpcbb1});
+    std::vector<core::log_record> logged;
+    auto const                    sink =
+        r.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+    r.target->enable_coverage({}, true);
+    auto const hits = [&] {
+      auto const all = r.target->coverage().unmodelled;
+      return std::ranges::count(
+          all, std::string_view{"TPIU"}, &core::unmodelled_access::peripheral);
+    };
+    auto const cpu = [&](std::uint16_t insn, address at, std::uint32_t value) {
+      REQUIRE(r.target->mem().write(code_at, 2, insn));
+      REQUIRE(r.target->mem().write(code_at + 2, 2, bkpt));
+      set(r, "r1", value);
+      set(r, "r2", 0xdead'beef);
+      set(r, "r0", at);
+      set(r, "pc", code_at | 1u);
+      std::ignore = r.target->run_slice({.max_instructions = icount{2}});
+      return get(r, "r2");
+    };
+    auto&      bus  = r.bus->services();
+    auto const view = r.target->mem();
+
+    cpu(ldr_r2_r0, sppr, 0);
+    CHECK(get(r, "r2") == 0x01);
+    cpu(str_r1_r0, sppr, 0x2);
+    cpu(ldr_r2_r0, sppr, 0);
+    CHECK(get(r, "r2") == 0x2);
+    CHECK(view.read(sppr, 4) == 0x2u);
+    REQUIRE(view.write(sppr, 4, 0x1).has_value());
+    CHECK(bus.read(sppr, 4, initiator::debugger) == 0x1u);
+    CHECK(bus.write(sppr, 4, 0x2, initiator::debugger).has_value());
+    CHECK(view.read(sppr, 4) == 0x2u);
+    CHECK(debug_warnings(logged, "TPIU").empty());
+    CHECK(hits() == 0);
+
+    CHECK_THROWS_AS(std::ignore = view.read(pscr, 4), popcorn::model_error);
+    CHECK_THROWS_AS(std::ignore = view.write(pscr, 4, 1), popcorn::model_error);
+    CHECK(bus.read(pscr, 4, initiator::debugger) == 0u);
+    CHECK(bus.write(pscr, 4, 1, initiator::debugger).has_value());
+    if(strict)
+    {
+      CHECK_THROWS_AS(
+          std::ignore = bus.read(sppr, 4, bus_attrs{.by = initiator::dma}), popcorn::model_error);
+      CHECK_THROWS_AS(
+          std::ignore = bus.write(sppr, 4, 3, bus_attrs{.by = initiator::dma}),
+          popcorn::model_error);
+      CHECK(view.read(sppr, 4) == 0x2u);
+      CHECK_THROWS_AS(
+          std::ignore = bus.read(pscr, 4, bus_attrs{.by = initiator::dma}), popcorn::model_error);
+      CHECK_THROWS_AS(
+          std::ignore = bus.write(pscr, 4, 1, bus_attrs{.by = initiator::dma}),
+          popcorn::model_error);
+      CHECK_THROWS_AS(std::ignore = cpu(ldr_r2_r0, pscr, 0), popcorn::model_error);
+      continue;
+    }
+    CHECK(bus.read(sppr, 4, bus_attrs{.by = initiator::dma}) == 0u);
+    CHECK(bus.write(sppr, 4, 3, bus_attrs{.by = initiator::dma}).has_value());
+    CHECK(view.read(sppr, 4) == 0x2u);
+    CHECK(bus.read(pscr, 4, bus_attrs{.by = initiator::dma}) == 0u);
+    CHECK(debug_warnings(logged, "TPIU").size() == 1);
+    CHECK(hits() == 0);
+    cpu(ldr_r2_r0, pscr, 0);
+    CHECK(get(r, "r2") == 0);
+    CHECK(hits() == 1);
+    CHECK(r.target->coverage().unmodelled.front().reason == core::unmodelled_reason::raz_wi);
+  }
 }
 
 TEST_CASE_TEMPLATE(

@@ -135,10 +135,15 @@ constexpr auto l4_dbgmcu = std::to_array<l4_storage>({
     {.name = "DBGMCU", .ip = "DBGMCU", .version = "", .base = 0xE004'2000},
 });
 
-auto cpu_load(core::machine& target, std::uint32_t at) -> std::optional<std::uint64_t>
+auto cpu_load(core::machine& target, std::uint32_t at, bool trace_enabled = false)
+    -> std::optional<std::uint64_t>
 {
   REQUIRE(target.mem().write(code_at, 2, 0x6802).has_value());
   target.reset();
+  if(trace_enabled)
+  {
+    REQUIRE(target.mem().write(0xE000'EDFC, 4, 1u << 24).has_value());
+  }
   target.regs().write(*target.regs().find("r0"), at);
   target.regs().write(*target.regs().find("r2"), 0xDEAD'BEEFu);
   target.regs().write(*target.regs().find("pc"), code_at | 1u);
@@ -271,7 +276,9 @@ TEST_CASE("an STM32L4 CRS is refused, the L4 descriptions carry none")
   CHECK_THROWS_AS((void)machine_of(toy_l4(crs)), config_error);
 }
 
-TEST_CASE("RM0351 48.6.4, 48.15.3 and 48.17.9: the L4 TPIU, ETM and ROM table are RAZ/WI")
+TEST_CASE(
+    "RM0351 48.6.4, 48.15.3 and 48.17.9: the L4 TPIU serves its core registers once TRCENA is set, "
+    "the rest of the TPIU, the ETM and the ROM table are RAZ/WI")
 {
   auto const desc   = toy_l4(l4_dbgmcu);
   auto const blocks = stm32::raz_wi_map(desc);
@@ -284,6 +291,9 @@ TEST_CASE("RM0351 48.6.4, 48.15.3 and 48.17.9: the L4 TPIU, ETM and ROM table ar
   stm32::register_builtin_models();
   core::machine target{desc, popcorn::arch::armv8m::factory(), std::move(options)};
   CHECK(cpu_load(target, 0xE004'0004u) == 0u);
+  CHECK(cpu_load(target, 0xE004'0004u, true) == 0x01u);
+  CHECK(cpu_load(target, 0xE004'0FE0u, true) == 0xA1u);
+  CHECK(cpu_load(target, 0xE004'0308u, true) == 0u);
   CHECK(cpu_load(target, 0xE004'1000u) == 0u);
   CHECK(cpu_load(target, 0xE00F'FFD0u) == 0u);
 }

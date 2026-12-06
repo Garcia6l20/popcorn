@@ -14,9 +14,29 @@ The [part pages](../generated/parts.md) list the instances with no model.
   model and held in RCC reset or not, reads 0, drops a write and logs one `model_warning` per
   offset. Under `strict` it raises `ModelError`. A native model's or plugin's debugger access
   through the services there under `strict` reads 0, drops a write and logs nothing.
-- The debug blocks TPIU, ETM, CTI and the ROM tables have no model. A firmware or DMA access
-  reads 0 and drops writes, with one `model_warning` per block. The ROM tables read 0, so a ROM
-  table walk ends at its first entry.
+- The debug blocks ETM, CTI and the ROM tables have no model, and neither has any TPIU offset the
+  core does not serve. A firmware or DMA access reads 0 and drops writes, with one
+  `model_warning` per block. The ROM tables read 0, so a ROM table walk ends at its first entry.
+- The core serves the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`, `LAR`, `LSR`,
+  `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3` and, on a Cortex-M33, `SSPSR`,
+  `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a privileged 32-bit aligned firmware access and
+  for a host access. The registers store the written values and nothing is sent on SWO. `LAR` and
+  `LSR` read 0 to a host access. The lock is state only: a write to `SPPR` lands while it is set.
+  The lock registers and their reset state are inferred. `CSPSR` stores any word, as the Cortex-M33
+  TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5 reference manuals mark it
+  read-only. The claim tag registers are not modelled.
+- On the STM32L1 and STM32L4 the served TPIU registers read 0 and drop writes while
+  `DEMCR.TRCENA` is clear, RM0038 30.17.9 and RM0351 48.17.9. The STM32U5 and STM32H5 TPIU is not
+  gated, inferred: RM0456 75.10, RM0481 66.10 and DDI0553B state no such rule.
+- The TPIU registers and lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR`, and the `DEMCR` bits a Cold reset
+  alone clears, `TRCENA` and the `VC_*` bits, survive every reset kind but power-on and brown-out,
+  the software, pin, watchdog, window watchdog, low-power exit and option-load resets included,
+  inferred from the Cold and Warm reset rule of DDI0553B B1.1 and DDI0403E C1.6.5. On a
+  Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` survive too, DDI0553B D1.2.58 and
+  D1.2.64, and `CYCCNT` restarts from 0. The `DEMCR` DebugMonitor bits, the other `DWT` fields
+  and the counters reset on every kind, and so does every `DWT` register of a Cortex-M4 and M3,
+  inferred. The STM32L4 and STM32L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
+  Table 8-4, marks only `DFSR` as reset by a power-on reset alone.
 
 ## Instances a package drops
 

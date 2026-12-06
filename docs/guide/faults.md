@@ -105,8 +105,37 @@ and a register's `read()`, `write()` and `value` setter. Unmodelled data is:
 - every register of a peripheral without a model
 - an offset no register covers inside a modelled peripheral
 - a register a model keeps as storage only, such as every SYSCFG register but `SECCFGR`
-- the STM32U5 and STM32H5 debug blocks without a model: TPIU 0xE0040000, ETM 0xE0041000, CTI
-  0xE0042000, the MCU ROM table 0xE00FE000 and the processor ROM table 0xE00FF000
+- the debug blocks without a model: the TPIU registers the core does not serve, ETM 0xE0041000,
+  CTI 0xE0042000 on the STM32U5 and STM32H5, the MCU ROM table 0xE00FE000 and the processor ROM
+  table 0xE00FF000
+
+The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`,
+`FFCR`, `LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a
+Cortex-M33 `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too. A host access to one of them
+succeeds, for a 32-bit aligned access. They are not unmodelled data and a privileged aligned word
+access never raises under `strict`. `LAR` and `LSR` read 0 to a host access. The registers store
+the written values and no SWO output exists.
+
+On the STM32L1 and STM32L4 the TPIU registers read 0 and drop writes while `DEMCR.TRCENA` is
+clear, RM0038 30.17.9 and RM0351 48.17.9. The reference manuals of the STM32U5 and STM32H5 name
+no such rule, so their TPIU is not gated, inferred.
+
+The debug domain keeps its state over every reset but a power-on or brown-out reset, so a system,
+software, pin, watchdog, window watchdog, low-power exit and option-load reset keep it. It holds
+the TPIU registers and the lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the `DEMCR` bits a Cold reset
+alone clears, DDI0553B B1.1, D1.2.37 and D1.2.160 to D1.2.162, DDI0403E C1.6.5 and C1.7. Those
+`DEMCR` bits are `TRCENA`, `VC_HARDERR`, `VC_INTERR`, `VC_BUSERR`, `VC_STATERR`, `VC_CHKERR`,
+`VC_NOCPERR`, `VC_MMERR` and `VC_CORERESET`, and `VC_SFERR` on a Cortex-M33. The DebugMonitor
+bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and `SDME` reset on every kind. On a
+Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` stay too, DDI0553B D1.2.58 and D1.2.64,
+so a cycle counter the firmware enabled counts again from 0 after the reset. The `DWT_COMPn`
+values, the other `DWT_FUNCTIONn` fields and `CYCCNT` and the other counters reset to an UNKNOWN
+value on a Cold reset, and take 0 on every kind. A Cortex-M4 and M3 clears every `DWT` register
+on every kind, inferred: DDI0403E C1.8.6 gives them a reset value and no power-on-only rule. The
+FPB holds no state. A snapshot restore keeps the retained words. Which STM32 reset sources reach
+the debug domain is inferred, no local manual names them, and so is the low-power exit, where the
+core power domain is off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
+Table 8-4, marks only `DFSR` as reset by a power-on reset alone.
 
 The `value` getter, the field getters and `poke()` go to the register storage, without the
 model. Firmware and DMA accesses follow other rules:
@@ -117,6 +146,9 @@ model. Firmware and DMA accesses follow other rules:
   warning once per offset. Under `strict` it raises `ModelError`.
 - A firmware write to a SYSCFG storage register lands and logs one model warning per register.
   Under `strict` it raises `ModelError` before the store.
+- A privileged firmware access to a TPIU register the core serves reads and writes it, with no
+  warning. A DMA access to it, a byte or halfword access and every other TPIU offset, `PSCR`,
+  `CLAIMSET` and `CLAIMCLR` included, follow the next rule.
 - A firmware or DMA access to a debug block without a model reads 0 and drops writes, with one
   model warning per block. Under `strict` it raises `ModelError` naming the block. The ROM tables
   read 0, not their entries, so a ROM table walk ends at its first entry.

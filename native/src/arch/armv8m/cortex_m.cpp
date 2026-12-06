@@ -3,6 +3,7 @@
 #include "exceptions.hpp"
 #include "registers.hpp"
 #include "systick.hpp"
+#include "tpiu.hpp"
 
 #include <popcorn/arch/armv8m/thumb.hpp>
 #include <popcorn/core/clock.hpp>
@@ -231,6 +232,7 @@ void cortex_m::attach(arch_context const& ctx)
     }
   }
   context_.emplace(ctx);
+  tpiu_reset(state_.scs);
   trustzone_     = ctx.trustzone;
   auto const map = [&](window which, address base) {
     auto& user = windows_[static_cast<std::size_t>(which)];
@@ -260,6 +262,36 @@ void cortex_m::attach(arch_context const& ctx)
   require(uc_context_save(ctx.engine, saved), "saving the pristine context");
 }
 
+auto cortex_m::debug_block_serves(address addr, std::uint8_t size) const noexcept -> bool
+{
+  return tpiu_serves(profile_, addr, size);
+}
+
+auto cortex_m::debug_block_read(
+    address        addr,
+    std::uint8_t   size,
+    bus_attrs      attrs,
+    std::uint32_t& value) noexcept -> debug_access
+{
+  auto const read = tpiu_read(profile_, state_.scs, addr, size, attrs);
+  if(not read)
+  {
+    return debug_access::unserved;
+  }
+  value = *read;
+  return debug_access::served;
+}
+
+auto cortex_m::debug_block_write(
+    address       addr,
+    std::uint8_t  size,
+    std::uint32_t value,
+    bus_attrs     attrs) noexcept -> debug_access
+{
+  return tpiu_write(profile_, state_.scs, addr, size, value, attrs) ? debug_access::served
+                                                                    : debug_access::unserved;
+}
+
 auto cortex_m::reset_state(address vector_table) const -> state
 {
   auto const count = exception_count();
@@ -276,6 +308,11 @@ auto cortex_m::reset_state(address vector_table) const -> state
   fresh.scs.fpccr    = core_.fpu ? fpccr_reset : 0;
   fresh.scs.mpu_rbar = std::vector<std::uint32_t>(mpu_regions_of(security::secure), 0);
   fresh.scs.mpu_rlar = std::vector<std::uint32_t>(mpu_regions_of(security::secure), 0);
+  tpiu_reset(fresh.scs);
+  if(debug_domain_retained(reset_cause_))
+  {
+    debug_domain_keep(profile_, fresh.scs, state_.scs);
+  }
   if(trustzone())
   {
     auto& ns                           = fresh.scs.nonsecure;
@@ -293,6 +330,11 @@ auto cortex_m::reset_state(address vector_table) const -> state
   fresh.systick.anchor           = origin;
   fresh.systick_nonsecure.anchor = origin;
   return fresh;
+}
+
+void cortex_m::reset_cause(reset_kind kind)
+{
+  reset_cause_ = kind;
 }
 
 void cortex_m::reset(address reset_vector)

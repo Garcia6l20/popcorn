@@ -491,7 +491,9 @@ TEST_CASE("RM0038 30.16: DBGMCU IDCODE reads 0x10000437, CR and the freeze regis
   CHECK(read(f, dbgmcu + 0x0C) == 0);
 }
 
-TEST_CASE("RM0038 30.6 to 30.17: the L1 TPIU, ETM and ROM table are RAZ/WI, DBGMCU keeps its model")
+TEST_CASE(
+    "RM0038 30.6 to 30.17: the L1 TPIU serves its core registers, the rest of the TPIU, "
+    "the ETM and the ROM table are RAZ/WI, DBGMCU keeps its model")
 {
   auto const blocks = stm32::raz_wi_map(l152re());
   REQUIRE(blocks.size() == 3);
@@ -501,8 +503,13 @@ TEST_CASE("RM0038 30.6 to 30.17: the L1 TPIU, ETM and ROM table are RAZ/WI, DBGM
   auto options   = popcorn::testing::stm32_options();
   options.raz_wi = blocks;
   auto const f   = parked(l152re(), firmware, std::move(options));
-  cpu_store(f, 0xE004'0004u, 1);
-  CHECK(cpu_load(f, 0xE004'0004u) == 0);
+  CHECK(cpu_load(f, 0xE004'0FE0u) == 0);
+  write(f, 0xE000'EDFCu, 1u << 24);
+  cpu_store(f, 0xE004'0308u, 1);
+  CHECK(cpu_load(f, 0xE004'0308u) == 0);
+  cpu_store(f, 0xE004'0004u, 8);
+  CHECK(cpu_load(f, 0xE004'0004u) == 8);
+  CHECK(cpu_load(f, 0xE004'0FE0u) == 0xA1);
   CHECK(cpu_load(f, 0xE00F'FFD0u) == 0);
   CHECK(read(f, dbgmcu) == 0x1000'0437u);
 }

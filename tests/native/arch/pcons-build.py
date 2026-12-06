@@ -49,6 +49,7 @@ arch_tests = [
     add_doctest(name, [here / source], [test_support_static, core_static], env=arch_env)
     for name, source in (
         ("arch-scs", "test_scs.cpp"),
+        ("arch-tpiu", "test_tpiu.cpp"),
         ("arch-exceptions", "test_exceptions.cpp"),
         ("arch-units", "test_units.cpp"),
         ("arch-svc", "test_svc.cpp"),

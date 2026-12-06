@@ -295,8 +295,9 @@ System space:
 
 Debug blocks:
 
-- The TPIU, ETM, CTI and both ROM tables have no model. They read 0 and drop writes with one
-  model_warning per block, and raise ModelError under `strict` and from the host.
+- The ETM, CTI and both ROM tables have no model, and neither has a TPIU offset the core does not
+  serve. They read 0 and drop writes with one model_warning per block, and raise ModelError under
+  `strict` and from the host. The core serves the TPIU registers listed in `docs/guide/faults.md`.
   `stm32/test_gtzc_u5.cpp` "RM0456 75.5: the U5 debug blocks without a model" and
   `test_debug_blocks.py`.
 - The ROM tables read 0, not the RM0456 Tables 797 and 798 entries, so a ROM table walk ends at

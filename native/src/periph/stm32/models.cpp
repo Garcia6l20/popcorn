@@ -132,7 +132,8 @@ struct debug_block
   std::uint32_t    size{};
 };
 
-// External PPB CoreSight blocks without a model, RM0456 75.5 Tables 797 and 798, 4 KB each.
+// External PPB CoreSight blocks without a peripheral model, RM0456 75.5 Tables 797 and 798, 4 KB
+// each. The arch module serves the TPIU registers it lists.
 // DBGMCU at 0xE0044000 has its own model. 0xE0043000 is reserved and stays unmapped.
 constexpr auto u5_debug_blocks = std::to_array<debug_block>({
     {.name = "TPIU",          .start = 0xe004'0000, .size = 0x1000},

@@ -249,6 +249,15 @@ struct arch_context
   std::optional<address_range> scratch{};
 };
 
+/** @brief Outcome of an access to a debug block the machine maps as a read-as-zero range. */
+enum class debug_access
+{
+  /** @brief The module does not serve the access: the machine applies its read-as-zero rule. */
+  unserved,
+  /** @brief The module served the access. */
+  served,
+};
+
 /**
  * @brief Architecture module: interrupt controller, system timer, exception entry and return,
  *        calling convention and CPU state of one core. The run loop calls it at fixed points:
@@ -300,6 +309,15 @@ public:
    *        give the stack pointer and entry point, or the RISC-V first instruction.
    */
   virtual void reset(address reset_vector) = 0;
+
+  /**
+   * @brief Tells the module the kind of the reset that follows. The machine calls it just before
+   *        every reset(), so a module can keep state its architecture retains over a warm reset.
+   *        The default ignores it.
+   * @param kind Kind of the next reset.
+   */
+  virtual void reset_cause([[maybe_unused]] reset_kind kind)
+  {}
 
   /**
    * @brief Takes the highest-priority deliverable interrupt or exception, called before every
@@ -615,6 +633,58 @@ public:
       -> std::optional<bus_attrs>
   {
     return bus_attrs{.by = initiator::debugger, .secure = secure, .filtered = true};
+  }
+
+  /**
+   * @brief Whether the module serves an access of this address and size to a debug block the
+   *        machine maps as a read-as-zero range. Has no side effect and answers as
+   *        debug_block_read() and debug_block_write() do for a debugger or host access, so a
+   *        host access check and the access agree. The default serves nothing.
+   * @param addr Address of the access.
+   * @param size Access size in bytes.
+   * @return True when the module serves the access.
+   */
+  [[nodiscard]] virtual auto debug_block_serves(
+      [[maybe_unused]] address      addr,
+      [[maybe_unused]] std::uint8_t size) const noexcept -> bool
+  {
+    return false;
+  }
+
+  /**
+   * @brief Reads a register of a debug block the machine maps as a read-as-zero range. Called on
+   *        the machine thread for a CPU, debugger or host access, never for DMA. Does not throw.
+   * @param addr Address of the access.
+   * @param size Access size in bytes.
+   * @param attrs Attributes of the access.
+   * @param value Receives the value read when the result is debug_access::served.
+   * @return debug_access::unserved when the machine applies its read-as-zero rule.
+   */
+  virtual auto debug_block_read(
+      [[maybe_unused]] address        addr,
+      [[maybe_unused]] std::uint8_t   size,
+      [[maybe_unused]] bus_attrs      attrs,
+      [[maybe_unused]] std::uint32_t& value) noexcept -> debug_access
+  {
+    return debug_access::unserved;
+  }
+
+  /**
+   * @brief Writes a register of a debug block the machine maps as a read-as-zero range. Called
+   *        and bounded as debug_block_read().
+   * @param addr Address of the access.
+   * @param size Access size in bytes.
+   * @param value Value written.
+   * @param attrs Attributes of the access.
+   * @return debug_access::unserved when the machine applies its write-ignored rule.
+   */
+  virtual auto debug_block_write(
+      [[maybe_unused]] address       addr,
+      [[maybe_unused]] std::uint8_t  size,
+      [[maybe_unused]] std::uint32_t value,
+      [[maybe_unused]] bus_attrs     attrs) noexcept -> debug_access
+  {
+    return debug_access::unserved;
   }
 
   /**

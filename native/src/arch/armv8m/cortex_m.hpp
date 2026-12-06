@@ -43,6 +43,7 @@ public:
   [[nodiscard]] auto engine() const -> engine_spec override;
   void               attach(arch_context const& ctx) override;
   void               reset(address reset_vector) override;
+  void               reset_cause(reset_kind kind) override;
   auto               deliver_pending() -> trap_result override;
   [[nodiscard]] auto deliverable_now() const -> bool override;
   [[nodiscard]] auto would_preempt(std::uint32_t number) const -> bool override;
@@ -73,6 +74,18 @@ public:
   [[nodiscard]] auto security_state() const -> std::optional<bool> override;
   [[nodiscard]] auto debug_attrs(address at, bool secure) const
       -> std::optional<bus_attrs> override;
+  [[nodiscard]] auto debug_block_serves(address addr, std::uint8_t size) const noexcept
+      -> bool override;
+  auto debug_block_read(
+      address        addr,
+      std::uint8_t   size,
+      bus_attrs      attrs,
+      std::uint32_t& value) noexcept -> debug_access override;
+  auto debug_block_write(
+      address       addr,
+      std::uint8_t  size,
+      std::uint32_t value,
+      bus_attrs     attrs) noexcept -> debug_access override;
   [[nodiscard]] auto registers() const -> std::span<cpu_register const> override;
   void               prepare_call(call_frame const& frame) override;
   void               check_call(call_frame const& frame) const override;
@@ -298,6 +311,7 @@ private:
   mutable std::vector<std::uint64_t>        exits_{};
   mutable std::vector<std::uint16_t>        halfwords_{};
   bool                                      in_call_{};
+  reset_kind                                reset_cause_{reset_kind::power_on};
   bool                                      trustzone_{};
   system_space                              space_{*this};
 };
