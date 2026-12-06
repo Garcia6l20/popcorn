@@ -688,6 +688,21 @@ public:
   }
 
   /**
+   * @brief Whether an unprivileged CPU access to @p addr takes a bus fault although no window of
+   *        the module serves the address: the external private peripheral bus. The machine asks
+   *        before it serves such an access, a read-as-zero block or a peripheral window, and
+   *        refuses the engine access, which takes the external abort the module's fault path
+   *        handles. Called on the machine thread. Does not throw.
+   * @param addr Address of the access.
+   * @return True when an unprivileged CPU access to @p addr faults. The default is false.
+   */
+  [[nodiscard]] virtual auto
+      unprivileged_access_faults([[maybe_unused]] address addr) const noexcept -> bool
+  {
+    return false;
+  }
+
+  /**
    * @brief Reads the return value of a call that reached its sentinel.
    * @param frame Frame given to prepare_call().
    * @return Value bits of type `frame.returns`, a float as its IEEE 754 bit pattern.

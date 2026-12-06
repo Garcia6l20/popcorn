@@ -58,18 +58,36 @@ struct itm_row
 
 /**
  * @brief Registers of the ITM window an unprivileged access reaches, ARMv8-M ARM D1.2.143 to
- *        D1.2.162 and ARMv7-M ARM C1.7: the stimulus ports ITM_STIMn, the trace enables ITM_TERn,
- *        which take an unprivileged write bit by bit under ITM_TPR.PRIVMASK, ITM_TPR, ITM_TCR and
- *        ITM_LAR, whose unprivileged writes are ignored, and the management and ID registers.
- *        Every other offset of the window faults.
+ *        D1.2.162 and ARMv7-M ARM C1.7, as the cores implement them, M33 TRM Table 10-1 and
+ *        M4 TRM Table 10-1: the 32 stimulus ports ITM_STIM0 to ITM_STIM31, the one trace enable
+ *        ITM_TER, which takes an unprivileged write bit by bit under ITM_TPR.PRIVMASK, ITM_TPR,
+ *        ITM_TCR and ITM_LAR, whose unprivileged writes are ignored, ITM_LSR and the ID registers
+ *        at 0xFD0 to 0xFFC. ITM_LAR and ITM_LSR of a v7-M core are inferred, no ARMv7-M manual
+ *        lists them in the ITM. Every other offset is not implemented and faults, DDI0553B B8.2.
  */
 constexpr std::array itm_rows{
-    itm_row{0x000, 0x3fc, access_rule::allow       },
-    itm_row{0xe00, 0xe1c, access_rule::allow       },
+    itm_row{0x000, 0x07c, access_rule::allow       },
+    itm_row{0xe00, 0xe00, access_rule::allow       },
     itm_row{0xe40, 0xe40, access_rule::ignore_write},
     itm_row{0xe80, 0xe80, access_rule::ignore_write},
     itm_row{0xfb0, 0xfb0, access_rule::ignore_write},
-    itm_row{0xfb4, 0xffc, access_rule::allow       },
+    itm_row{0xfb4, 0xfb4, access_rule::allow       },
+    itm_row{0xfd0, 0xffc, access_rule::allow       },
+};
+
+/**
+ * @brief The ITM registers only a v8-M core implements, M33 TRM Table 10-1: DEVARCH and DEVTYPE,
+ *        and the integration registers INT_ATREADY, INT_ATVALID and ITM_ITCTRL. The TRM says "In
+ *        user mode, all registers can be read", so an unprivileged read is permitted. The write
+ *        of the three integration registers faults: the TRM says an invalid user mode write is
+ *        discarded and DDI0553B B8.2 faults an unprivileged write to a privileged-only register.
+ */
+constexpr std::array itm_v8_rows{
+    itm_row{0xef0, 0xef0, access_rule::fault},
+    itm_row{0xef8, 0xef8, access_rule::fault},
+    itm_row{0xf00, 0xf00, access_rule::fault},
+    itm_row{0xfbc, 0xfbc, access_rule::allow},
+    itm_row{0xfcc, 0xfcc, access_rule::allow},
 };
 
 constexpr std::uint32_t stir_offset = 0xf00;
@@ -151,8 +169,16 @@ auto system_space::rule_of(window which, std::uint32_t offset, bool write) const
   auto const word = offset & ~3u;
   if(which == window::itm)
   {
-    auto const row = std::ranges::find_if(
-        itm_rows, [&](itm_row const& one) { return in(word, one.first, one.last); });
+    auto const covers = [&](itm_row const& one) { return in(word, one.first, one.last); };
+    if(not core_.v7())
+    {
+      auto const row = std::ranges::find_if(itm_v8_rows, covers);
+      if(row != itm_v8_rows.end())
+      {
+        return write ? row->unprivileged : access_rule::allow;
+      }
+    }
+    auto const row = std::ranges::find_if(itm_rows, covers);
     if(row == itm_rows.end())
     {
       return access_rule::fault;

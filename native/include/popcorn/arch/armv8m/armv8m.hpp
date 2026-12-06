@@ -75,8 +75,9 @@ namespace popcorn::arch::armv8m
  *   PRIMASK. YIELD runs as a NOP.
  * - A fault the engine raises as an exception, such as a fetch from the system region or a
  *   stack-limit violation, stops the engine run when it is pended, and the handler is entered at
- *   once in the same slice. An unprivileged access to the system space is served, never a
- *   BusFault.
+ *   once in the same slice. An unprivileged access to any block of the private peripheral bus
+ *   takes a precise BusFault, DDI0403E B3.1 and DDI0553B B8.2 RNDML, except STIR with
+ *   CCR.USERSETMPEND set and the ITM stimulus ports and registers the ITM permits.
  * - A bus error from a peripheral model, on a read or a write, is reported as IMPRECISERR with no
  *   BFAR, where hardware reports a failed read as a precise error.
  * - Under fault_policy::stop, an IMPRECISERR that cannot preempt is pended, and its BusFault or

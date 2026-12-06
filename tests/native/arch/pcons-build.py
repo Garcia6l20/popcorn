@@ -50,6 +50,7 @@ arch_tests = [
     for name, source in (
         ("arch-scs", "test_scs.cpp"),
         ("arch-tpiu", "test_tpiu.cpp"),
+        ("arch-ppb-privilege", "test_ppb_privilege.cpp"),
         ("arch-exceptions", "test_exceptions.cpp"),
         ("arch-units", "test_units.cpp"),
         ("arch-svc", "test_svc.cpp"),

@@ -130,8 +130,10 @@ bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and `SDME` reset 
 Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` stay too, DDI0553B D1.2.58 and D1.2.64,
 so a cycle counter the firmware enabled counts again from 0 after the reset. The `DWT_COMPn`
 values, the other `DWT_FUNCTIONn` fields and `CYCCNT` and the other counters reset to an UNKNOWN
-value on a Cold reset, and take 0 on every kind. A Cortex-M4 and M3 clears every `DWT` register
-on every kind, inferred: DDI0403E C1.8.6 gives them a reset value and no power-on-only rule. The
+value on a Cold reset. DDI0553B B1.1 RLQYD retains a defined Cold reset value over a Warm reset
+and says nothing of an UNKNOWN one, so they take 0 on every kind, inferred. A Cortex-M4 and M3
+clears every `DWT` register on every kind, inferred: DDI0403E C1.8.6 and DDI0439B Table 9-1 give
+them a reset value and no power-on-only rule. The
 FPB holds no state. A snapshot restore keeps the retained words. Which STM32 reset sources reach
 the debug domain is inferred, no local manual names them, and so is the low-power exit, where the
 core power domain is off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
@@ -146,12 +148,30 @@ model. Firmware and DMA accesses follow other rules:
   warning once per offset. Under `strict` it raises `ModelError`.
 - A firmware write to a SYSCFG storage register lands and logs one model warning per register.
   Under `strict` it raises `ModelError` before the store.
+- An unprivileged firmware access to any block of the private peripheral bus, 0xE0000000 to
+  0xE00FFFFF, takes a precise BusFault with `CFSR` 0x8200 and `BFAR` set to the address, and
+  changes nothing. It raises `HardFault` when `SHCSR.BUSFAULTENA` is clear and is skipped under
+  `CCR.BFHFNMIGN` at a negative execution priority. The rule covers ITM, DWT, FPB, SCS, the TPIU,
+  the ETM, the CTI, the ROM tables and the DBGMCU where it sits in the bus, at any size and at any
+  offset, served or not, and it raises no `model_warning` and no `ModelError` under `strict`. The
+  exceptions are `STIR` when `CCR.USERSETMPEND` is set, and the ITM registers the core implements,
+  the stimulus ports `ITM_STIM0` to `ITM_STIM31`, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the ID
+  registers, whose unprivileged use `ITM_TPR` shapes. `ITM_LAR` and `ITM_LSR` take unprivileged
+  access on a Cortex-M4 and M3 too, inferred, no ARMv7-M manual lists them. On a Cortex-M33 an
+  unprivileged read of any ITM register completes, the TRM says "In user mode, all registers can
+  be read", `INT_ATVALID` inferred, and an unprivileged write to `INT_ATREADY`, `INT_ATVALID` or
+  `ITM_ITCTRL` takes the BusFault, inferred, where the TRM says an invalid user mode write is
+  discarded. Every other ITM offset is not implemented and takes the BusFault. The DBGMCU is at 0xE0044000 on the
+  STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, and the privilege rule for it is inferred
+  from the bus rule, the reference manuals name none. The STM32H5 DBGMCU is at 0x44024000 for the
+  CPU, outside the bus, and takes unprivileged access. A DMA, debugger or host access is not
+  subject to the rule.
 - A privileged firmware access to a TPIU register the core serves reads and writes it, with no
   warning. A DMA access to it, a byte or halfword access and every other TPIU offset, `PSCR`,
   `CLAIMSET` and `CLAIMCLR` included, follow the next rule.
-- A firmware or DMA access to a debug block without a model reads 0 and drops writes, with one
-  model warning per block. Under `strict` it raises `ModelError` naming the block. The ROM tables
-  read 0, not their entries, so a ROM table walk ends at its first entry.
+- A privileged firmware or any DMA access to a debug block without a model reads 0 and drops
+  writes, with one model warning per block. Under `strict` it raises `ModelError` naming the
+  block. The ROM tables read 0, not their entries, so a ROM table walk ends at its first entry.
 
 ## Clock gating
 

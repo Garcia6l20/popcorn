@@ -608,6 +608,21 @@ family_rows = add_doctest(
 )
 family_rows.private.include_dirs.append(private_dir)
 
+ppb_privilege = add_doctest(
+    "stm32-ppb-privilege",
+    [here / "test_ppb_privilege.cpp"],
+    static,
+    env={
+        "POPCORN_U575_DESC": str(u575),
+        "POPCORN_H573_DESC": str(h573),
+        "POPCORN_H5_1M_DESC": str(h5_1m),
+        "POPCORN_L476RC_DESC": str(l476rc),
+        "POPCORN_L152RE_DESC": str(l152re),
+    },
+    register=all(desc is not None for desc in (u575, h573, h5_1m, l476rc, l152re)),
+)
+ppb_privilege.private.include_dirs.append(private_dir)
+
 class_a_h573 = add_doctest(
     "stm32-class-a-h573",
     [here / "test_class_a_h573.cpp"],

@@ -188,6 +188,10 @@ auto read_outside_memory(Run& run, Engine* engine, address addr, std::uint8_t si
   }
   if(auto* const raz = run.raz_at(addr, size))
   {
+    if(run.refuses_unprivileged(by, attrs, addr))
+    {
+      return std::unexpected(bus_error::denied);
+    }
     std::uint32_t value = 0;
     if(by == initiator::debugger
        and run.arch->debug_block_read(addr, size, attrs, value) == arch::debug_access::served)
@@ -227,6 +231,10 @@ auto write_outside_memory(
   }
   if(auto* const raz = run.raz_at(addr, size))
   {
+    if(run.refuses_unprivileged(by, attrs, addr))
+    {
+      return std::unexpected(bus_error::denied);
+    }
     if(by == initiator::debugger
        and run.arch->debug_block_write(addr, size, value, attrs) == arch::debug_access::served)
     {

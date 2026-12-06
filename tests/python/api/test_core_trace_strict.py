@@ -196,23 +196,44 @@ def test_without_strict_only_the_unserved_access_warns(
     assert _tpiu_warnings(caplog) == [("model_warning", 0x308)]
 
 
+def _unprivileged(m: Machine, insn: int, address: int, value: int = 0) -> popcorn.Stop:
+    m.mem.write(CODE, struct.pack("<2H", insn, BKPT))
+    m.reg.r0 = address
+    m.reg.r1 = value
+    m.reg.r2 = 0xDEAD_BEEF
+    m.reg.control = 1
+    m.reg.pc = CODE
+    try:
+        return asyncio.run(m.run(budget=10))
+    finally:
+        m.reg.control = 0
+
+
+@pytest.mark.parametrize("write", [False, True], ids=["read", "write"])
 @pytest.mark.parametrize("strict", [False, True], ids=["lenient", "strict"])
 @pytest.mark.parametrize("name", CORE_IDS)
-def test_an_unprivileged_sppr_read_takes_the_read_as_zero_path(
-    name: str, strict: bool, caplog: pytest.LogCaptureFixture
+def test_an_unprivileged_sppr_access_takes_a_precise_bus_fault(
+    name: str, strict: bool, write: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Until the privilege rule an unprivileged TPIU access is not served: it reads zero with one
-    model warning, ModelError under strict."""
+    """An unprivileged TPIU access takes a precise BusFault with CFSR 0x8200 and BFAR set to the
+    register, which keeps its value, with no model warning and no ModelError under strict."""
     m = _machine(CORES[name], strict=strict)
+    m.mem.u32[0xE000_ED24] |= 1 << 17
     with caplog.at_level(logging.WARNING, logger="popcorn"):
-        if strict:
-            with pytest.raises(popcorn.ModelError):
-                _load(m, TPIU_SPPR, privileged=False)
-        else:
-            assert _load(m, TPIU_SPPR, privileged=False) == 0
-    assert _tpiu_warnings(caplog) == [("model_warning", 0xF0)]
-    if not strict:
-        assert _load(m, TPIU_SPPR) == 0x01
+        stop = (
+            _unprivileged(m, STR_R1_R0, TPIU_SPPR, 2)
+            if write
+            else _unprivileged(m, LDR_R2_R0, TPIU_SPPR)
+        )
+    assert stop.reason == StopReason.FAULT
+    assert stop.fault is not None
+    assert stop.fault.kind is popcorn.FaultKind.BUS
+    assert stop.fault.address == TPIU_SPPR
+    assert m.mem.u32[0xE000_ED28] & 0xFFFF == 0x8200
+    assert m.mem.u32[0xE000_ED38] == TPIU_SPPR
+    assert m.reg.r2 == 0xDEAD_BEEF
+    assert _tpiu_warnings(caplog) == []
+    assert _load(m, TPIU_SPPR) == 0x01
 
 
 UNSERVED = {

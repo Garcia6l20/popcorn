@@ -292,6 +292,11 @@ auto cortex_m::debug_block_write(
                                                                     : debug_access::unserved;
 }
 
+auto cortex_m::unprivileged_access_faults(address addr) const noexcept -> bool
+{
+  return addr >= external_ppb_first and addr <= external_ppb_last;
+}
+
 auto cortex_m::reset_state(address vector_table) const -> state
 {
   auto const count = exception_count();

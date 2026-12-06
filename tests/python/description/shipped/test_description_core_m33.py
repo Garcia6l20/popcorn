@@ -587,11 +587,18 @@ def test_the_trace_svd_states_every_reset_mask() -> None:
 def test_the_registers_the_native_itm_window_serves_unprivileged_are_described(source: str) -> None:
     itm = {r["offset"]: r["name"] for r in _core(source)["ITM"]["registers"]}
     reachable = [
-        *range(0x000, 0x400, 4),
-        *range(0xE00, 0xE20, 4),
+        *range(0x000, 0x80, 4),
+        0xE00,
         0xE40,
         0xE80,
-        *range(0xFB0, 0x1000, 4),
+        0xEF0,
+        0xEF8,
+        0xF00,
+        0xFB0,
+        0xFB4,
+        0xFBC,
+        0xFCC,
+        *range(0xFD0, 0x1000, 4),
     ]
     described = [offset for offset in itm if offset in reachable]
     assert {itm[offset] for offset in described if offset < 0x400} == {
@@ -600,7 +607,8 @@ def test_the_registers_the_native_itm_window_serves_unprivileged_are_described(s
     assert max(offset for offset in itm if itm[offset].startswith("STIM")) == 0x7C
     assert {itm[o] for o in described if 0xE00 <= o < 0xE20} == {"TER"}
     assert itm[0xE40] == "TPR" and itm[0xE80] == "TCR"
-    assert {o for o in itm if o not in reachable} == {0xEF0, 0xEF8, 0xF00}
+    assert {o for o in itm if o not in reachable} == set()
+    assert {itm[0xEF0], itm[0xEF8], itm[0xF00]} == {"INT_ATREADY", "INT_ATVALID", "ITCTRL"}
 
 
 def test_the_native_dwt_comparator_slots_match_the_described_registers(source: str) -> None:

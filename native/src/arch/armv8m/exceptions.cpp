@@ -50,13 +50,27 @@
  *   STM32U575ZITxQ.
  *
  * @group all rule "Unprivileged system space access"
- * - An unprivileged access to the system space, 0xE0000000 to 0xE000EFFF, takes a precise
- *   BusFault, with BFAR set to the address, and changes nothing. A debugger or host access is
- *   privileged.
+ * - An unprivileged access to the private peripheral bus, 0xE0000000 to 0xE00FFFFF, takes a
+ *   precise BusFault, with BFAR set to the address, and changes nothing, DDI0403E B3.1 and
+ *   DDI0553B B8.2. The ITM, DWT, FPB and SCS blocks apply it in the system space. The TPIU, the
+ *   ETM, the CTI, the ROM tables and the DBGMCU where it sits in the bus, 0xE0044000 on the
+ *   STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, apply it at any offset, size and register
+ *   the model serves or not, with no model warning. The privilege rule for the DBGMCU is
+ *   inferred, the reference manuals name none. The STM32H5 DBGMCU at 0x44024000 is outside the
+ *   bus. A DMA, debugger or host access is not subject to the rule.
  * - STIR takes an unprivileged write when `CCR.USERSETMPEND` of the access's security state is
- *   set. The ITM stimulus ports, trace enables and ID registers take unprivileged access, an
- *   unprivileged write to ITM_TPR, ITM_TCR or ITM_LAR is ignored, and an unprivileged write to
- *   ITM_TER leaves the bits of the stimulus ports `ITM_TPR.PRIVMASK` masks unchanged.
+ *   set. The 32 ITM stimulus ports, the ITM trace enable and the ITM ID registers take
+ *   unprivileged access, an unprivileged write to ITM_TPR, ITM_TCR or ITM_LAR is ignored, and an
+ *   unprivileged write to ITM_TER leaves the bits of the stimulus ports `ITM_TPR.PRIVMASK`
+ *   masks unchanged. ITM_LAR and ITM_LSR take unprivileged access on a Cortex-M4 and M3 too,
+ *   inferred: no ARMv7-M manual lists them in the ITM. On a Cortex-M33 the TRM Table 10-1 note
+ *   says "In user mode, all registers can be read", so an unprivileged read of the ITM_DEVARCH,
+ *   ITM_DEVTYPE, INT_ATREADY, INT_ATVALID and ITM_ITCTRL registers completes. The read of
+ *   INT_ATVALID is inferred, the register is only present in integration mode. An unprivileged
+ *   write to INT_ATREADY, INT_ATVALID or ITM_ITCTRL takes the BusFault, DDI0553B B8.2, inferred:
+ *   the TRM says "Invalid user mode writes to the ITM registers are discarded". An unprivileged
+ *   access to any other ITM offset, an unimplemented stimulus port, trace enable or ID offset,
+ *   takes the BusFault, DDI0553B B8.2.
  * - A Non-secure unprivileged access to the SCS_NS alias takes the same BusFault, except at STIR,
  *   which is RAZ/WI to it. The ARM ARM does not rank the RAZ/WI of the alias against the
  *   unprivileged fault, inferred.

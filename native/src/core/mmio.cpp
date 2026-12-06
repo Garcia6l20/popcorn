@@ -462,6 +462,12 @@ auto machine::run_state::on_raz_read(
   auto  value  = std::uint32_t{};
   window.run->guarded([&] {
     auto const at = static_cast<address>(window.range->start + offset);
+    if(window.run->refuses_unprivileged(initiator::cpu, cpu_attrs(attrs), at))
+    {
+      window.run->firewall_refused = true;
+      window.run->cpu_bus_error(at, arch::memory_op::read);
+      return false;
+    }
     if(window.run->arch->debug_block_read(
            at, static_cast<std::uint8_t>(size), cpu_attrs(attrs), value)
        == arch::debug_access::served)
@@ -485,6 +491,12 @@ void machine::run_state::on_raz_write(
   auto& window = *static_cast<raz_window*>(user);
   window.run->guarded([&] {
     auto const at = static_cast<address>(window.range->start + offset);
+    if(window.run->refuses_unprivileged(initiator::cpu, cpu_attrs(attrs), at))
+    {
+      window.run->firewall_refused = true;
+      window.run->cpu_bus_error(at, arch::memory_op::write);
+      return false;
+    }
     if(window.run->arch->debug_block_write(
            at, static_cast<std::uint8_t>(size), static_cast<std::uint32_t>(value), cpu_attrs(attrs))
        == arch::debug_access::served)
@@ -507,6 +519,12 @@ auto machine::run_state::window_at(address addr, std::uint8_t size) const noexce
   auto* const window = std::prev(after)->get();
   return std::uint64_t{addr} + size <= std::uint64_t{window->base} + window->size ? window
                                                                                   : nullptr;
+}
+
+auto machine::run_state::refuses_unprivileged(initiator by, bus_attrs attrs, address addr)
+    const noexcept -> bool
+{
+  return by == initiator::cpu and not attrs.privileged and arch->unprivileged_access_faults(addr);
 }
 
 auto machine::run_state::seen(bus_attrs attrs) const noexcept -> bus_attrs
@@ -993,6 +1011,11 @@ auto machine::run_state::dispatch_read(
   auto const by   = attrs.by;
   auto&      slot = *window.slot;
   auto const word = offset / 4;
+  if(not attrs.privileged and refuses_unprivileged(by, attrs, window.base + offset)) [[unlikely]]
+  {
+    firewall_refused = true;
+    return std::unexpected(bus_error::denied);
+  }
   if(peripheral_firewall != nullptr) [[unlikely]]
   {
     auto verdict = periph::bus_verdict::allow;
@@ -1082,6 +1105,11 @@ auto machine::run_state::dispatch_write(
   auto const by   = attrs.by;
   auto&      slot = *window.slot;
   auto const word = offset / 4;
+  if(not attrs.privileged and refuses_unprivileged(by, attrs, window.base + offset)) [[unlikely]]
+  {
+    firewall_refused = true;
+    return std::unexpected(bus_error::denied);
+  }
   if(peripheral_firewall != nullptr) [[unlikely]]
   {
     auto verdict = periph::bus_verdict::allow;

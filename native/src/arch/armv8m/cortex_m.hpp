@@ -86,6 +86,7 @@ public:
       std::uint8_t  size,
       std::uint32_t value,
       bus_attrs     attrs) noexcept -> debug_access override;
+  [[nodiscard]] auto unprivileged_access_faults(address addr) const noexcept -> bool override;
   [[nodiscard]] auto registers() const -> std::span<cpu_register const> override;
   void               prepare_call(call_frame const& frame) override;
   void               check_call(call_frame const& frame) const override;

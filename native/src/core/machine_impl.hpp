@@ -1667,6 +1667,17 @@ struct machine::run_state
   [[nodiscard]] auto seen(bus_attrs attrs) const noexcept -> bus_attrs;
 
   /**
+   * @brief Whether the arch makes an unprivileged CPU access to @p addr take a bus fault, the
+   *        external private peripheral bus. Only an initiator::cpu access with `privileged`
+   *        clear is refused, DMA, the debugger and the host never are.
+   * @param by Initiator of the access.
+   * @param attrs Attributes of the access.
+   * @param addr Address of the access.
+   */
+  [[nodiscard]] auto
+      refuses_unprivileged(initiator by, bus_attrs attrs, address addr) const noexcept -> bool;
+
+  /**
    * @brief Context a model sees for an access.
    * @param attrs Attributes of the access, as seen() returns them.
    * @param via_secure_alias Whether the access came through a secure alias.

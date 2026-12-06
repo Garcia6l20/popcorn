@@ -73,9 +73,11 @@ auto tpiu_write(
  *        MON_STEP, MON_PEND and MON_EN and the SDME flag reset on a Warm reset. On a Cortex-M33
  *        DWT_CTRL.CYCCNTENA and DWT_FUNCTIONn.MATCH stay too, the fields DDI0553B D1.2.58 and
  *        D1.2.64 reset to zero on a Cold reset. The DWT_COMPn values, the other DWT_FUNCTIONn
- *        fields, DWT_CYCCNT and the other counters reset to an UNKNOWN value on a Cold reset and
- *        take the reset value 0 on every kind. DDI0403E gives the DWT registers of a Cortex-M4 and
- *        M3 no power-on-only reset, so they clear on every kind, inferred. The FPB has no state.
+ *        fields, DWT_CYCCNT and the other counters reset to an UNKNOWN value on a Cold reset.
+ *        DDI0553B B1.1 RLQYD retains a defined Cold reset value over a Warm reset and says
+ *        nothing of an UNKNOWN one, so they take the reset value 0 on every kind, inferred.
+ *        DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT registers of a Cortex-M4 and M3 no
+ *        power-on-only reset, so they clear on every kind, inferred. The FPB has no state.
  */
 void debug_domain_keep(profile const& core, scs_state& to, scs_state const& from) noexcept;
 

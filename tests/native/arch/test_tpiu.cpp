@@ -317,18 +317,32 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("an unprivileged CPU access to a TPIU register is not served until the privilege rule")
+TEST_CASE("an unprivileged CPU access to a TPIU register takes a BusFault and changes nothing")
 {
+  for(auto const strict : {false, true})
+  {
+    for(auto const write : {false, true})
+    {
+      CAPTURE(strict);
+      CAPTURE(write);
+      rig               r{cm33, strict};
+      constexpr address code = 0x2008'0000;
+      REQUIRE(r.f.target->mem().write(code, 2, write ? 0x6019 : 0x6818));
+      REQUIRE(r.f.target->mem().write(code + 2, 2, 0xbe01));
+      r.f.set("r1", 0x2);
+      r.f.set("r3", sppr);
+      r.f.set("control", 1);
+      r.f.set("pc", code | 1);
+      auto const stopped = r.f.run_to_stop({.max_instructions = popcorn::icount{2}});
+      REQUIRE(stopped.reason == stop_reason::fault);
+      CHECK(stopped.fault->kind == popcorn::fault_kind::bus);
+      CHECK(stopped.fault->fault_address == sppr);
+      CHECK(r.warnings() == 0);
+      CHECK(r.host(sppr) == 0x01);
+    }
+  }
   rig r{cm33};
-  CHECK(r.load(sppr, false) == 0);
-  CHECK(r.warnings() == 1);
-  r.store(sppr, 0x2, false);
-  CHECK(r.host(sppr) == 0x01);
   CHECK(r.load(sppr, true) == 0x01);
-  rig strict{cm33, true};
-  CHECK_THROWS_AS(std::ignore = strict.load(sppr, false), popcorn::model_error);
-  CHECK_THROWS_AS(strict.store(sppr, 2, false), popcorn::model_error);
-  CHECK(strict.load(sppr, true) == 0x01);
 }
 
 TEST_CASE(
@@ -427,6 +441,8 @@ constexpr address       dwt_cyccnt   = 0xE000'1004;
 constexpr address       dwt_comp0    = 0xE000'1020;
 constexpr address       dwt_func0    = 0xE000'1028;
 constexpr address       dwt_func1    = 0xE000'1038;
+constexpr address       dwt_func2    = 0xE000'1048;
+constexpr address       dwt_func3    = 0xE000'1058;
 constexpr address       itm_ter      = 0xE000'0E00;
 constexpr address       itm_tpr      = 0xE000'0E40;
 constexpr address       itm_tcr      = 0xE000'0E80;
@@ -454,6 +470,8 @@ void dirty_debug_domain(rig& r)
   r.host_write(dwt_comp0, 0x2000'0000);
   r.host_write(dwt_func0, 0x0000'0015);
   r.host_write(dwt_func1, 0x0000'0ffa);
+  r.host_write(dwt_func2, 0x0000'0033);
+  r.host_write(dwt_func3, 0x0000'00fc);
 }
 
 TEST_CASE(
@@ -570,7 +588,19 @@ TEST_CASE(
       CHECK(r.host(dwt_comp0) == 0);
       CHECK(r.host(dwt_func0) == (v->v8m ? 0x5u : 0u));
       CHECK(r.host(dwt_func1) == (v->v8m ? 0xAu : 0u));
+      CHECK(r.host(dwt_func2) == (v->v8m ? 0x3u : 0u));
+      CHECK(r.host(dwt_func3) == (v->v8m ? 0xCu : 0u));
       CHECK(r.host(dwt_cyccnt) == 0);
+      r.load(sppr);
+      r.load(sppr);
+      if(v->v8m)
+      {
+        CHECK(r.host(dwt_cyccnt) != 0);
+      }
+      else
+      {
+        CHECK(r.host(dwt_cyccnt) == 0);
+      }
     }
     for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
     {
@@ -583,6 +613,8 @@ TEST_CASE(
       CHECK(r.host(dwt_ctrl) == ctrl_reset);
       CHECK(r.host(dwt_func0) == 0);
       CHECK(r.host(dwt_func1) == 0);
+      CHECK(r.host(dwt_func2) == 0);
+      CHECK(r.host(dwt_func3) == 0);
     }
   }
 }

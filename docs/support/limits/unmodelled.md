@@ -15,8 +15,9 @@ The [part pages](../generated/parts.md) list the instances with no model.
   offset. Under `strict` it raises `ModelError`. A native model's or plugin's debugger access
   through the services there under `strict` reads 0, drops a write and logs nothing.
 - The debug blocks ETM, CTI and the ROM tables have no model, and neither has any TPIU offset the
-  core does not serve. A firmware or DMA access reads 0 and drops writes, with one
-  `model_warning` per block. The ROM tables read 0, so a ROM table walk ends at its first entry.
+  core does not serve. A privileged firmware access or a DMA access reads 0 and drops writes, with
+  one `model_warning` per block. An unprivileged firmware access to them takes a BusFault, see the
+  faults guide. The ROM tables read 0, so a ROM table walk ends at its first entry.
 - The core serves the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`, `LAR`, `LSR`,
   `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3` and, on a Cortex-M33, `SSPSR`,
   `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a privileged 32-bit aligned firmware access and
@@ -34,9 +35,11 @@ The [part pages](../generated/parts.md) list the instances with no model.
   inferred from the Cold and Warm reset rule of DDI0553B B1.1 and DDI0403E C1.6.5. On a
   Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` survive too, DDI0553B D1.2.58 and
   D1.2.64, and `CYCCNT` restarts from 0. The `DEMCR` DebugMonitor bits, the other `DWT` fields
-  and the counters reset on every kind, and so does every `DWT` register of a Cortex-M4 and M3,
-  inferred. The STM32L4 and STM32L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
-  Table 8-4, marks only `DFSR` as reset by a power-on reset alone.
+  and the counters reset on every kind, inferred: DDI0553B B1.1 RLQYD retains a defined Cold reset
+  value and says nothing of an UNKNOWN one. Every `DWT` register of a Cortex-M4 and M3 resets on
+  every kind too, inferred, DDI0403E C1.8.6 and DDI0439B Table 9-1. The STM32L4 and STM32L1
+  retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B Table 8-4, marks only `DFSR` as reset
+  by a power-on reset alone.
 
 ## Instances a package drops
 

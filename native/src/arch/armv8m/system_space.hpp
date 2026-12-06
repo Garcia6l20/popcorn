@@ -28,6 +28,11 @@ inline constexpr std::array<address, 4> window_bases{
 /** @brief Base address of SCS_NS, the Non-secure alias of the SCS, mapped with TrustZone only. */
 inline constexpr address scs_nonsecure_base = 0xE002'E000;
 
+/** @brief First and last address of the external private peripheral bus, which the machine
+ *         serves, DDI0403E B3.1 and DDI0553B B8.2. */
+inline constexpr address external_ppb_first = 0xE004'0000;
+inline constexpr address external_ppb_last  = 0xE00F'FFFF;
+
 /** @brief Size of each window. */
 inline constexpr std::uint32_t window_size = 0x1000;
 
