@@ -1434,13 +1434,12 @@ TEST_CASE("RM0456 5.6.4 and the layout: one SEC bit secures each block it covers
     std::string_view flag;
   };
   for(auto const& one : std::initializer_list<tie>{
-          {"SECCFGR3", "DCMISEC",         "PSSI",       "CR",   0x4000'0020, "SR3", "DCMIF"    },
-          {"SECCFGR3", "ADC1SEC",         "ADC12",      "CCR",  0x0040'0000, "SR3", "ADC1F"    },
-          {"SECCFGR1", "FDCAN1SEC",       "FDCAN1_RAM", "DBTP", 0x0000'0a34, "SR1", "FDCAN1F"  },
-          {"SECCFGR3", "SDMMC1SEC",       "DLYBSD1",    "CR",   0x1,         "SR3", "SDMMC1F"  },
-          {"SECCFGR3", "SDMMC2SEC",       "DLYBSD2",    "CR",   0x1,         "SR3", "SDMMC2F"  },
-          {"SECCFGR3", "OCTOSPI1_REGSEC", "DLYBOS1",    "CR",   0x1,         "SR3", "OCTOSPI1F"},
-          {"SECCFGR3", "OCTOSPI2_REGSEC", "DLYBOS2",    "CR",   0x1,         "SR3", "OCTOSPI2F"},
+          {"SECCFGR3", "DCMISEC",         "PSSI",    "CR",  0x4000'0020, "SR3", "DCMIF"    },
+          {"SECCFGR3", "ADC1SEC",         "ADC12",   "CCR", 0x0040'0000, "SR3", "ADC1F"    },
+          {"SECCFGR3", "SDMMC1SEC",       "DLYBSD1", "CR",  0x1,         "SR3", "SDMMC1F"  },
+          {"SECCFGR3", "SDMMC2SEC",       "DLYBSD2", "CR",  0x1,         "SR3", "SDMMC2F"  },
+          {"SECCFGR3", "OCTOSPI1_REGSEC", "DLYBOS1", "CR",  0x1,         "SR3", "OCTOSPI1F"},
+          {"SECCFGR3", "OCTOSPI2_REGSEC", "DLYBOS2", "CR",  0x1,         "SR3", "OCTOSPI2F"},
   })
   {
     std::string const name{one.peripheral};
@@ -1454,8 +1453,7 @@ TEST_CASE("RM0456 5.6.4 and the layout: one SEC bit secures each block it covers
                        {"AHB2ENR1", "SDMMC1EN"   },
                        {"AHB2ENR1", "SDMMC2EN"   },
                        {"AHB2ENR2", "OCTOSPI1EN" },
-                       {"AHB2ENR2", "OCTOSPI2EN" },
-                       {"APB1ENR2", "FDCAN1EN"   }
+                       {"AHB2ENR2", "OCTOSPI2EN" }
     });
     auto const before = r.peek(one.peripheral, one.reg);
     r.write("GTZC1_TZSC", one.sec_reg, bit("GTZC1_TZSC", one.sec_reg, one.sec), secure_priv);
@@ -1466,6 +1464,34 @@ TEST_CASE("RM0456 5.6.4 and the layout: one SEC bit secures each block it covers
     r.write(one.peripheral, one.reg, one.value, secure_priv);
     CHECK(r.peek(one.peripheral, one.reg) != before);
   }
+}
+
+TEST_CASE("RM0456 5.6.4: FDCAN1SEC secures the FDCAN1 RAM window, which has no register")
+{
+  rig const r{true};
+  popcorn::testing::enable_clocks(
+      *r.target, {
+                     {"AHB1ENR",  "GTZC1EN" },
+                     {"APB1ENR2", "FDCAN1EN"}
+  });
+  auto const window = unit("FDCAN1_RAM").base;
+  auto const flag   = bit("GTZC1_TZIC", "SR1", "FDCAN1F");
+  REQUIRE(unit("FDCAN1_RAM").registers.empty());
+  r.write("GTZC1_TZSC", "SECCFGR1", bit("GTZC1_TZSC", "SECCFGR1", "FDCAN1SEC"), secure_priv);
+
+  REQUIRE(r.bus->services().write(window, 4, 0xa5a5'a5a5, secure_priv).has_value());
+  REQUIRE(r.bus->services().read(window, 4, secure_priv).has_value());
+  CHECK(r.peek("GTZC1_TZIC", "SR1") == 0);
+
+  auto const denied = r.bus->services().read(window, 4, nonsecure_priv);
+  REQUIRE(denied.has_value());
+  CHECK(*denied == 0);
+  CHECK(r.peek("GTZC1_TZIC", "SR1") == flag);
+
+  r.write("GTZC1_TZIC", "FCR1", flag, secure_priv);
+  CHECK(r.peek("GTZC1_TZIC", "SR1") == 0);
+  REQUIRE(r.bus->services().write(window, 4, 0xa5a5'a5a5, nonsecure_priv).has_value());
+  CHECK(r.peek("GTZC1_TZIC", "SR1") == flag);
 }
 
 TEST_CASE_TEMPLATE(

@@ -1,0 +1,18 @@
+format = 1
+source = "RM0456 Rev 7, 2.3.2 Table 6 memory map: 0x4000 AC00 to 0x4000 AFFF is FDCAN1 RAM, 1 Kbyte, no register map, Secure alias 0x5000 AC00, and the FDCAN register map 70.4.38 Table 731 is at 0x4000 A400 in the FDCAN1 row of Table 6. 70.1 and 70.3.6 Figure 888: the message RAM is 0x350 bytes. The STM32U5 SVDs make FDCAN1_RAM the base of the FDCAN registers and derive FDCAN1 from it, so the window repeats the 37 registers of FDCAN1. The 1 KB window stays as a peripheral with no registers"
+
+[match]
+parts = ["STM32U5*"]
+svd = ["STM32U5*.svd"]
+
+[[register_drops]]
+peripheral = "FDCAN1_RAM"
+names = [
+  "FDCAN_CREL", "FDCAN_ENDN", "FDCAN_DBTP", "FDCAN_TEST", "FDCAN_RWD", "FDCAN_CCCR",
+  "FDCAN_NBTP", "FDCAN_TSCC", "FDCAN_TSCV", "FDCAN_TOCC", "FDCAN_TOCV", "FDCAN_ECR",
+  "FDCAN_PSR", "FDCAN_TDCR", "FDCAN_IR", "FDCAN_IE", "FDCAN_ILS", "FDCAN_ILE", "FDCAN_RXGFC",
+  "FDCAN_XIDAM", "FDCAN_HPMS", "FDCAN_RXF0S", "FDCAN_RXF0A", "FDCAN_RXF1S", "FDCAN_RXF1A",
+  "FDCAN_TXBC", "FDCAN_TXFQS", "FDCAN_TXBRP", "FDCAN_TXBAR", "FDCAN_TXBCR", "FDCAN_TXBTO",
+  "FDCAN_TXBCF", "FDCAN_TXBTIE", "FDCAN_TXBCIE", "FDCAN_TXEFS", "FDCAN_TXEFA", "FDCAN_CKDIV"
+]
+source = "the 37 registers of RM0456 Rev 7, 70.4.1 to 70.4.37, FDCAN_CREL to FDCAN_CKDIV, as the FDCAN1 window has them"

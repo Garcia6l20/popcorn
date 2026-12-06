@@ -3,22 +3,22 @@
     "aliases": 98,
     "alternates": 641,
     "cross_rules": 596,
-    "fields": 47900,
+    "fields": 47580,
     "irqs": 121,
     "patched_fields": 506,
     "peripherals": 197,
     "regions": 14,
-    "registers": 4738
+    "registers": 4664
   },
   "part": "STM32U575VGTx",
   "svd_sha256": "4ce0b4cb8b856dd49870042b21fde552576ec48c9d2a10a3edb0662231175976",
   "tables": {
     "alternates": "cf5e8ddce3ba1e4b979c1427aff97fc7ecefcd6575e2dadea6d5b9da052541f7",
     "core": "452574cc5eb4c03734648f2a71227735ca06bcbea982ba302664ee5b3a42a2c5",
-    "fields": "57bc93baf16ec177bf7a0a2eb905db4c44c1b7a5b8c17c0993f854fc98703a54",
+    "fields": "d07f61a80a6cbaee2368d7e58e2329bd6097f133373b9cf64e203fd1b25513ca",
     "irqs": "1f2b069e14b9a63774a9253409af92c496534882683dac44bdc3e4d099409e27",
     "peripherals": "4a850a9808c71e44e08d2e77c972ecd9a0afa7c3f0ec3f2b8c3ef283b978efac",
     "regions": "4504df2f96fb211f51ada5a1e08246e210f8c9c218a9ead3c60072c41e7f3dd3",
-    "registers": "a8eeefc935b7365e0a2ce6f4e168478a9c94a28f00e86dda16bd06e7c48c707a"
+    "registers": "efddbcab41ce544ab01d223c909d393f16d4e444e3781db75194dd50a1be603a"
   }
 }

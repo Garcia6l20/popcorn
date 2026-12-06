@@ -13,14 +13,14 @@ pytestmark = pytest.mark.timeout(120)
 type _Counts = tuple[int, int, int, int, int, int, int]
 
 COUNTS: dict[str, _Counts] = {
-    "STM32U535CBTx": (8, 20, 5, 521, 2, 452, 116),
-    "STM32U545CETx": (9, 20, 5, 521, 2, 452, 120),
-    "STM32U575QGIx": (13, 26, 0, 596, 4, 506, 121),
-    "STM32U585QIIx": (12, 26, 0, 596, 4, 506, 128),
-    "STM32U595AIHx": (5, 24, 1, 646, 3, 452, 129),
-    "STM32U5A5AJHx": (6, 24, 1, 646, 3, 452, 134),
-    "STM32U5F7VJTx": (7, 24, 1, 646, 4, 452, 135),
-    "STM32U5G7VJTx": (8, 24, 1, 646, 5, 452, 140),
+    "STM32U535CBTx": (9, 20, 5, 521, 2, 452, 116),
+    "STM32U545CETx": (10, 20, 5, 521, 2, 452, 120),
+    "STM32U575QGIx": (14, 26, 0, 596, 4, 506, 121),
+    "STM32U585QIIx": (13, 26, 0, 596, 4, 506, 128),
+    "STM32U595AIHx": (6, 24, 1, 646, 3, 452, 129),
+    "STM32U5A5AJHx": (7, 24, 1, 646, 3, 452, 134),
+    "STM32U5F7VJTx": (8, 24, 1, 646, 4, 452, 135),
+    "STM32U5G7VJTx": (9, 24, 1, 646, 5, 452, 140),
 }
 NEW_LINES = tuple(p for p in COUNTS if not p.startswith(("STM32U575", "STM32U585")))
 IRQS = {"HSPI1": 131, "OCTOSPI2": 120, "OTFDEC2": 109}

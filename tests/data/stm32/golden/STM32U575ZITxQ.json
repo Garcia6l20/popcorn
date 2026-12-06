@@ -3,22 +3,22 @@
     "aliases": 98,
     "alternates": 764,
     "cross_rules": 596,
-    "fields": 47900,
+    "fields": 47580,
     "irqs": 121,
     "patched_fields": 506,
     "peripherals": 197,
     "regions": 14,
-    "registers": 4738
+    "registers": 4664
   },
   "part": "STM32U575ZITxQ",
   "svd_sha256": "4ce0b4cb8b856dd49870042b21fde552576ec48c9d2a10a3edb0662231175976",
   "tables": {
     "alternates": "01159045299adeaf3967d91d2f66ff1f27f1e057a36bb0681e0a5cabf8e4c941",
     "core": "452574cc5eb4c03734648f2a71227735ca06bcbea982ba302664ee5b3a42a2c5",
-    "fields": "57bc93baf16ec177bf7a0a2eb905db4c44c1b7a5b8c17c0993f854fc98703a54",
+    "fields": "d07f61a80a6cbaee2368d7e58e2329bd6097f133373b9cf64e203fd1b25513ca",
     "irqs": "1f2b069e14b9a63774a9253409af92c496534882683dac44bdc3e4d099409e27",
     "peripherals": "bd786ee905d2ab72f4017dd56a4a2f82745d7652f36380f07bcac8e2df1eb147",
     "regions": "2b99c1ea16cbc31f4c7575062d720c98b19c685d48710fe137f591f9f85f0601",
-    "registers": "a8eeefc935b7365e0a2ce6f4e168478a9c94a28f00e86dda16bd06e7c48c707a"
+    "registers": "efddbcab41ce544ab01d223c909d393f16d4e444e3781db75194dd50a1be603a"
   }
 }

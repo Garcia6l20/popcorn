@@ -265,7 +265,6 @@ BARE_NAMES = {
     "DBGMCU": (3, "DBGMCU_"),
     "VREFBUF": (2, "VREFBUF_"),
     "UCPD1": (15, "UCPD_"),
-    "FDCAN1_RAM": (37, "FDCAN_"),
     "FDCAN1": (37, "FDCAN_"),
     "TAMP": (49, "TAMP_"),
     "MDF1": (96, "MDF_"),
