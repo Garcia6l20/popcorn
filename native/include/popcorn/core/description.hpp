@@ -23,7 +23,7 @@
 namespace popcorn
 {
 /** @brief Schema version of the part description format, bumped on any breaking change. */
-inline constexpr std::uint32_t description_schema_version = 3;
+inline constexpr std::uint32_t description_schema_version = 4;
 
 /** @brief Access permitted to a register or field, as SVD `access` spells it. */
 enum class[[= reflex::derive{reflex::Format, reflex::Parse}]] access
@@ -402,6 +402,10 @@ struct part_description
   [[= provenance{}]] std::map<std::string, std::string> sources;
   /** @brief Processor core. */
   core_desc core;
+  /** @brief Memory-mapped blocks of the processor core, such as NVIC, SysTick and SCB. Identical
+   * for every part of one core, each with an empty `irqs`. Data for the consumers of the
+   * description. The machine takes its peripherals from `peripherals`. */
+  std::vector<peripheral_desc> core_peripherals;
   /** @brief Memory regions. */
   std::vector<region_desc> regions;
   /** @brief Peripheral instances. */

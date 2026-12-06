@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "part": "POPCORN-M33-TEST",
   "generator": "hand-written",
   "sources": {},
@@ -19,6 +19,7 @@
     "vendor_systick_config": false,
     "reset_clock_hz": 4000000
   },
+  "core_peripherals": [],
   "regions": [
     {
       "name": "FLASH",

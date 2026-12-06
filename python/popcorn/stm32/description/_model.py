@@ -180,11 +180,12 @@ class RegionDesc:
 
 @dataclass(slots=True, kw_only=True)
 class PartDescription:
-    schema_version: int = field(default=3, metadata={"const": 3})
+    schema_version: int = field(default=4, metadata={"const": 4})
     part: str
     generator: str
     sources: dict[str, str]
     core: CoreDesc
+    core_peripherals: list[PeripheralDesc]
     regions: list[RegionDesc]
     peripherals: list[PeripheralDesc]
     irqs: list[IrqDesc]

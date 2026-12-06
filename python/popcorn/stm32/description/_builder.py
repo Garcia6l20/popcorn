@@ -367,6 +367,7 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
         generator=generator_string(),
         sources=compute_source_digests(sources),
         core=target.core,
+        core_peripherals=[],
         regions=target.regions,
         peripherals=target.peripherals,
         irqs=irq_table.irqs,

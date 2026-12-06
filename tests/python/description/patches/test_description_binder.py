@@ -20,6 +20,7 @@ from popcorn.stm32.description._model import (
 )
 
 TOY_PATH = Path(__file__).parents[4] / "tests" / "data" / "desc" / "toy.json"
+M33_PATH = Path(__file__).parents[4] / "tests" / "data" / "core" / "m33.json"
 
 
 def _toy() -> dict[str, object]:
@@ -256,3 +257,18 @@ def test_region_content_round_trips_and_stays_optional() -> None:
     assert content is not None
     assert [(piece.offset, piece.data) for piece in content] == [(0x10, [0, 4])]
     assert json.loads(dump_json(description)) == data
+
+
+def test_a_description_without_core_peripherals_is_refused_as_required() -> None:
+    data = json.loads(M33_PATH.read_text(encoding="utf-8"))
+    del data["core_peripherals"]
+    with pytest.raises(DescriptionError) as excinfo:
+        load_json(json.dumps(data), file="m33.json")
+    assert (excinfo.value.key, excinfo.value.expected) == ("core_peripherals", "required")
+
+
+def test_an_empty_core_peripherals_list_is_written_between_core_and_regions() -> None:
+    description = load_json(M33_PATH.read_text(encoding="utf-8"), file="m33.json")
+    assert description.core_peripherals == []
+    text = dump_json(description)
+    assert text.index('"core":{') < text.index('"core_peripherals":[]') < text.index('"regions":')

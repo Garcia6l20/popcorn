@@ -49,7 +49,7 @@ auto toy_text() -> std::string
 
 auto with_version(std::string text, std::string_view version) -> std::string
 {
-  std::string_view const current = "\"schema_version\": 3";
+  std::string_view const current = "\"schema_version\": 4";
   auto const             at      = text.find(current);
   REQUIRE(at != std::string::npos);
   text.replace(at, current.size(), std::format("\"schema_version\": {}", version));
@@ -277,6 +277,61 @@ TEST_CASE("irq_sources lists a peripheral's IRQs, then under TrustZone its alias
       popcorn::irq_sources(part, part.peripherals[1], true) == std::vector<std::uint16_t>{6, 7, 9});
 }
 
+namespace
+{
+auto core_block() -> popcorn::peripheral_desc
+{
+  popcorn::peripheral_desc nvic;
+  nvic.name = "NVIC";
+  nvic.ip   = "NVIC";
+  nvic.base = 0xE000'E100;
+  nvic.size = 0x400;
+  popcorn::register_desc iser;
+  iser.name  = "ISER0";
+  iser.width = 32;
+  iser.acc   = popcorn::access::read_write;
+  iser.fields.push_back(
+      {"SETENA", 0, 32, popcorn::access::read_write, popcorn::write_effect::modify,
+       popcorn::read_effect::none});
+  nvic.registers.push_back(iser);
+  return nvic;
+}
+}
+
+TEST_CASE("core_peripherals round-trip and follow core in the dump")
+{
+  popcorn::part_description description;
+  description.schema_version = popcorn::description_schema_version;
+  description.part           = "CORE";
+  description.core_peripherals.push_back(core_block());
+
+  auto const text = popcorn::dump_description(description);
+  auto const core = text.find("\"core\":");
+  auto const list = text.find("\"core_peripherals\":[{\"name\":\"NVIC\"");
+  REQUIRE(core != std::string::npos);
+  CHECK(list > core);
+  CHECK(text.find("\"regions\":") > list);
+  CHECK(popcorn::parse_description(text, "dump") == description);
+  CHECK(popcorn::parse_description(text, "dump").core_peripherals[0].irqs.empty());
+}
+
+TEST_CASE("an empty core_peripherals list is written as an empty array")
+{
+  popcorn::part_description description;
+  CHECK(popcorn::dump_description(description).contains("\"core_peripherals\":[]"));
+}
+
+TEST_CASE("descriptions differing in core_peripherals have different digests")
+{
+  auto       changed = popcorn::load_description(env_path("POPCORN_TOY_DESC"));
+  auto const toy     = changed;
+  changed.core_peripherals.push_back(core_block());
+  auto const with_block = popcorn::description_digest(changed);
+  CHECK(popcorn::description_digest(toy) != with_block);
+  changed.core_peripherals[0].registers[0].reset += 1;
+  CHECK(popcorn::description_digest(changed) != with_block);
+}
+
 TEST_CASE("absent optional members are omitted from the output")
 {
   auto const text =
@@ -302,9 +357,9 @@ TEST_CASE("dump stamps the current schema_version")
 TEST_CASE("a missing schema_version is a config_error")
 {
   auto       text = toy_text();
-  auto const at   = text.find("\"schema_version\": 3,");
+  auto const at   = text.find("\"schema_version\": 4,");
   REQUIRE(at != std::string::npos);
-  text.erase(at, std::string_view{"\"schema_version\": 3,"}.size());
+  text.erase(at, std::string_view{"\"schema_version\": 4,"}.size());
   for(auto const& variant : {text, std::string{text}.insert(1, "\"future_member\": 7,")})
   {
     try
@@ -322,7 +377,7 @@ TEST_CASE("a missing schema_version is a config_error")
 
 TEST_CASE("another schema_version is a config_error naming both versions")
 {
-  for(std::string_view const version : {"2", "1", "0"})
+  for(std::string_view const version : {"3", "2", "1", "0"})
   {
     CAPTURE(version);
     try
@@ -336,14 +391,14 @@ TEST_CASE("another schema_version is a config_error naming both versions")
       CHECK(e.key() == "schema_version");
       CHECK(
           std::string_view{e.what()}.contains(
-              std::format("schema version 3, file has {}", version)));
+              std::format("schema version 4, file has {}", version)));
     }
   }
 }
 
 TEST_CASE("a future schema_version with unknown members still names both versions")
 {
-  auto text = with_version(toy_text(), "4");
+  auto text = with_version(toy_text(), "5");
   text.insert(1, "\"future_member\": 7,");
   try
   {
@@ -353,7 +408,7 @@ TEST_CASE("a future schema_version with unknown members still names both version
   catch(popcorn::config_error const& e)
   {
     CHECK(e.key() == "schema_version");
-    CHECK(std::string_view{e.what()}.contains("schema version 3, file has 4"));
+    CHECK(std::string_view{e.what()}.contains("schema version 4, file has 5"));
   }
 }
 
@@ -435,7 +490,7 @@ TEST_CASE("toy description digest matches the value computed from its content du
   auto const toy = popcorn::load_description(env_path("POPCORN_TOY_DESC"));
   CHECK(
       popcorn::description_digest(toy)
-      == "8859dbe239f412c604afb8aafe320653cd0d1728fe71bd226219649c3c9f2869");
+      == "9be5ebdac5dcca1c7440875452fd8c11401463c2f83b818968fb2e29b3596142");
 }
 
 TEST_CASE("digest is 64 lower-case hex characters")

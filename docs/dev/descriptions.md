@@ -8,12 +8,22 @@ machine is built from it and never from ad-hoc arguments.
 
 The native type is `part_description` in `native/include/popcorn/core/description.hpp`. It
 comes with `parse_description`, `load_description`, `dump_description`, `description_digest`
-and a JSON Schema from `description_json_schema`. `description_schema_version`, 3, is part of
+and a JSON Schema from `description_json_schema`. `description_schema_version`, 4, is part of
 the data, and the digest covers it, so a bump changes every digest. The JSON Schema is committed
 as `data/schema/part_description.schema.json` and `python/popcorn/stm32/description/_codegen.py`
 generates the Python dataclasses of `_model.py` from it. Do not edit `_model.py` by hand.
 `popcorn_build/schema.py` builds the `popcorn-describe-schema` program and rewrites the schema
 from the native type.
+
+A description holds two lists of `peripheral_desc`. `peripherals` are the vendor instances. The
+machine maps, models, snapshots and reports the peripherals of this list. `core_peripherals` are
+the memory-mapped blocks of the processor core, such as NVIC, SysTick and SCB, data for the
+consumers of the description. The list is a function of `core.cpu` and each entry has an empty
+`irqs`. The JSON Schema and the Python binder require the member, `dump_description` and
+`dump_json` write `[]` for a description with no core blocks, and the C++ loader reads a missing
+list as empty. A core block placed in `peripherals` that overlaps the system space windows at
+0xE0000000, 0xE0001000, 0xE0002000 or 0xE000E000 makes the machine refuse to build, because the
+Cortex-M module serves them.
 
 ## The pipeline
 
@@ -580,8 +590,8 @@ layer, each `{"format": 2, ...}`:
 
 | file | holds |
 |---|---|
-| `<family>.blocks.json.xz` | `blocks`: every `registers` plus `cross_rules` pair of the family's shipped parts, keyed by the SHA-256 of its canonical JSON |
-| `<line>.line.json.xz` | the `reference` part's `schema_version`, `core`, `irqs` and peripheral headers in order |
+| `<family>.blocks.json.xz` | `blocks`: every `registers` plus `cross_rules` pair of the family's shipped parts, in `peripherals` and in `core_peripherals`, keyed by the SHA-256 of its canonical JSON |
+| `<line>.line.json.xz` | the `reference` part's `schema_version`, `core`, `irqs`, the `core_peripherals` headers and the peripheral headers in order |
 | `<line>.parts.json.xz` | `line_sha256` of the decompressed line file and `parts`: one delta per shipped part, `<RefName>[-<core>]` |
 
 The family is the RefName's first 7 characters plus `xx`, `STM32U5xx`, the line its first 9
@@ -589,21 +599,23 @@ plus `xx`, `STM32U575xx`. A header is a peripheral without `registers` and `cros
 `"block": <key>` in their place. Two instances share a block only when their bytes are equal. A
 delta holds the part's `part`, `generator`, `sources` and `regions`, `dropped`, the reference
 instances the part lacks in the reference's order, the full header of every kept instance that
-differs from the line's, and `schema_version`, `core` or `irqs` where they differ. A part has
-the line's instances in the line's order minus its `dropped` ones and no instance the reference
-lacks. The reference of a line is the part with the most instances, then the most bonded pins,
-then the largest flash, then the first name.
+differs from the line's, and `schema_version`, `core` or `irqs` where they differ. A delta never
+holds `core_peripherals`: every part of a line has its reference's core list, and `factor`
+refuses a part whose list differs. A part has the line's instances in the line's order minus its
+`dropped` ones and no instance the reference lacks. The reference of a line is the part with the
+most instances, then the most bonded pins, then the largest flash, then the first name.
 
 `_layers.py` holds `factor`, which writes the layers of a set of descriptions, and `compose`, its
 inverse, both pure functions. `compose_shipped` in `_shipped.py` composes a part into the same
 JSON text `dump_json` writes, so the digest, snapshots and the native loader see the same
 description. It refuses with `DescriptionError` naming the file: a layer of another `format`, a
-`line_sha256` mismatch, a missing block or one whose bytes do not hash to its key, an unknown
-instance, a `dropped` entry that is no line instance or is repeated or out of the line's order,
-an override of a dropped instance, and a decompressed layer or composed description above
-`MAX_SHIPPED_BYTES`. The composed size is counted before anything is built. On first use the
-composed text is cached as `<cache>/shipped/<name>-<sha16>.json`, sha16 over the SHA-256 of each
-of the parts, line and family files, in order.
+`line_sha256` mismatch, a missing block or one whose bytes do not hash to its key, a delta
+holding `core_peripherals`, an unknown instance, a `dropped` entry that is no line instance or
+is repeated or out of the line's order, an override of a dropped instance, and a decompressed
+layer or composed description above `MAX_SHIPPED_BYTES`. The composed size is counted before
+anything is built. On first use the composed text is cached as
+`<cache>/shipped/<name>-<sha16>.json`, sha16 over the SHA-256 of each of the parts, line and
+family files, in order.
 
 A part ships exactly when its golden file `tests/data/stm32/golden/<RefName>[-<core>].json`
 exists. To add a part, write its golden, then ship. Both read the CMSIS device header of the part,

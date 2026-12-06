@@ -44,6 +44,7 @@ def _description(part: str, instances: list[str]) -> dict[str, Any]:
         "generator": "hand-written",
         "sources": {},
         "core": {"name": "m3"},
+        "core_peripherals": [],
         "regions": [],
         "peripherals": [_peripheral(name) for name in instances],
         "irqs": [],

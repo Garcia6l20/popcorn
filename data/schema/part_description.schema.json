@@ -528,6 +528,12 @@
     "core": {
       "$ref": "#/$defs/core_desc"
     },
+    "core_peripherals": {
+      "items": {
+        "$ref": "#/$defs/peripheral_desc"
+      },
+      "type": "array"
+    },
     "generator": {
       "type": "string"
     },
@@ -553,7 +559,7 @@
       "type": "array"
     },
     "schema_version": {
-      "const": 3
+      "const": 4
     },
     "sources": {
       "additionalProperties": {
@@ -568,6 +574,7 @@
     "generator",
     "sources",
     "core",
+    "core_peripherals",
     "regions",
     "peripherals",
     "irqs"
