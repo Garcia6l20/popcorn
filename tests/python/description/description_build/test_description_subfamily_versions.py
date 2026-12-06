@@ -55,6 +55,7 @@ def test_the_h5_sha2_patch_selects_the_sha2_lines(part: str) -> None:
     )
 
 
+@pytest.mark.timeout(120)
 def test_every_shipped_part_carries_the_version_of_its_sub_family() -> None:
     parts = shipped_parts()
     assert len(parts) == 268

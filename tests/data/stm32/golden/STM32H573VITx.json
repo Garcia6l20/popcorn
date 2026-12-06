@@ -17,6 +17,7 @@
     "core": "7b8cda5cfefa02a757623e72ed833ec9b446c46491ebc1ce0ec57dfb8ffc2c34",
     "fields": "a7a3dcf12f2658f793efceb2d6757979b32fb34798ebb5a617526a195e2181d0",
     "irqs": "ccd22f69b74a688059d1ca98d417404a1cbaead9ec19549611bab07a6f46ff86",
+    "peripheral_irqs": "6c48dbe96b0583e85907f6dd76f6804e86de8a8c7fb1d0af6283a71ea9d050c9",
     "peripherals": "cf8ff6f83fda16d4c46ee7903d423883d7e4229fadd1216159e57357825d8a68",
     "regions": "dcbaf08deafeb0917e89db193634b0071914a2b7e0ba0666ace79bb9d0b89de9",
     "registers": "a0cea132ecf89133be23a3eac308acae5025b6616c9bbe32b908c99dc08021a1"
