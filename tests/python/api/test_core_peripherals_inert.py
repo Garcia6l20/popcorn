@@ -8,9 +8,10 @@ from typing import Any
 
 import popcorn
 import pytest
+from popcorn.stm32.description import description_path
 from popcorn.units import ms
 
-from .conftest import CORE_FIRMWARE, M33_JSON, StorageModel
+from .conftest import CORE_FIRMWARE, M33_JSON, ROOT, StorageModel
 
 SRAM = 0x2000_0000
 TESTDEV = 0x4001_0000
@@ -100,3 +101,50 @@ def test_the_same_blocks_among_the_peripherals_make_the_machine_refuse_to_build(
         )
     assert caught.value.key == "peripherals.NVIC"
     assert "0xe000e000-0xe000efff" in str(caught.value)
+
+
+IRQ_LL = ROOT / "tests" / "firmware" / "periph" / "prebuilt" / "irq_ll.elf"
+VENDOR = ("GPIOA", "TIM6", "USART1", "RCC")
+
+
+def _shipped_u575(core_peripherals: list[dict[str, Any]]) -> popcorn.PartDescription:
+    raw = json.loads(description_path("STM32U575QGIx").read_text())
+    assert raw["core_peripherals"] == []
+    raw["core_peripherals"] = core_peripherals
+    return popcorn.parse_description(json.dumps(raw), "u575.json")
+
+
+async def _shipped_outcome(
+    description: popcorn.PartDescription, strict: bool
+) -> tuple[object, ...]:
+    m = popcorn.Machine(description, image=popcorn.Image.elf(IRQ_LL), strict_peripherals=strict)
+    m.reset()
+    m.var("irq_period_cycles").value = 1600
+    m.var("irq_stores").value = 0
+    m.reg.pc = m.sym("irq_wfi")
+    stop = await m.run(for_=ms(5), budget=10**8)
+    registers = [
+        m.mem.u32[peripheral.base + register.offset]
+        for peripheral in description.peripherals
+        if peripheral.name in VENDOR
+        for register in peripheral.registers
+        if register.width == 32
+    ]
+    return (
+        stop.reason,
+        stop.pc,
+        stop.instructions,
+        stop.time.ps,
+        m.mem.read(SRAM, 0x10000),
+        registers,
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["lenient", "strict"])
+def test_a_shipped_u575_runs_the_same_with_core_peripherals_listed(strict: bool) -> None:
+    empty = _shipped_u575([])
+    listed = _shipped_u575(SYNTHETIC)
+    assert popcorn.description_digest(empty) != popcorn.description_digest(listed)
+    reference = asyncio.run(_shipped_outcome(empty, strict))
+    assert reference[2] != 0
+    assert asyncio.run(_shipped_outcome(listed, strict)) == reference

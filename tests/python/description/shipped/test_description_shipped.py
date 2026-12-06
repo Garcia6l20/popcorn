@@ -337,7 +337,7 @@ def test_a_layer_of_another_format_is_refused(shipped_dir: Path, tmp_path: Path,
     _rewrite(shipped_dir, file, layer | {"format": 1})
     error = _refused(tmp_path)
     assert error.file == str(shipped_dir / file)
-    assert (error.key, error.expected) == ("format", "layer format 2")
+    assert (error.key, error.expected) == ("format", "layer format 3")
 
 
 @pytest.mark.parametrize("file", [LINE, FAMILY])

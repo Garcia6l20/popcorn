@@ -91,10 +91,10 @@ def test_parts_dropping_instances_compose_back_byte_equal_in_reference_order() -
 
 def test_the_layers_carry_the_format_the_loader_reads() -> None:
     files = factor(_toy(), {LINE: "STM32T001AAAx"})
-    assert LAYER_FORMAT == 2
+    assert LAYER_FORMAT == 3
     assert [
         _decode(files, s)["format"] for s in (".parts.json.xz", ".line.json.xz", ".blocks.json.xz")
-    ] == [2, 2, 2]
+    ] == [3, 3, 3]
 
 
 def test_a_part_with_an_instance_its_reference_lacks_is_refused() -> None:

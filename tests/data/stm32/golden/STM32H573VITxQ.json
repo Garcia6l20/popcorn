@@ -2,6 +2,7 @@
   "counts": {
     "aliases": 102,
     "alternates": 631,
+    "core_registers": 0,
     "cross_rules": 861,
     "fields": 38219,
     "irqs": 131,
@@ -15,6 +16,7 @@
   "tables": {
     "alternates": "c1a4a8cca514dc7923d6d216011896da45a643a34311ec2ca19e379aad434756",
     "core": "7b8cda5cfefa02a757623e72ed833ec9b446c46491ebc1ce0ec57dfb8ffc2c34",
+    "core_peripherals": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "fields": "efb0d230098303e5d0689c8b5b77c715ead79754194f76598f729fca63d909fd",
     "irqs": "ccd22f69b74a688059d1ca98d417404a1cbaead9ec19549611bab07a6f46ff86",
     "peripheral_irqs": "5374710af592c31c32fe7527451c0184f63e367e500448f658eb29a571cdcba8",

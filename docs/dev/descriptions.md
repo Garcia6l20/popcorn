@@ -651,7 +651,7 @@ with it a part whose size has no entry raises `DescriptionError` keyed
 ## Shipped descriptions
 
 Shipped descriptions live in `python/popcorn/stm32/data` as three kinds of xz-compressed JSON
-layer, each `{"format": 2, ...}`:
+layer, each `{"format": 3, ...}`:
 
 | file | holds |
 |---|---|
@@ -724,6 +724,8 @@ The [Install](../guide/install.md) page shows the same order from the user side.
 digest file make a change of a shipped description visible in review. The `peripheral_irqs` table
 has one `Q <peripheral> <number> <name>` line per line of every peripheral, so a change of which
 peripheral raises a line, or of its local name, moves its digest.
+The `core_peripherals` table holds the core blocks as `CP`, `CR` and `CF` lines, the formats of the
+`P`, `R` and `F` lines under a `C` prefix, and each golden file counts `core_registers`.
 
 ## Digests
 

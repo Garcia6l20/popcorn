@@ -6,6 +6,8 @@ Table format, one line per item, in description order (already deterministic, sp
   F periph reg field lsb width access on_write on_read
   I number name
   Q periph number name
+  CP, CR, CF  the core_peripherals, one table of its own: the P, R and F formats with the prefix
+    C in front of the letter
   A periph pin af signal
   G name start size kind read write execute secure physical content
   C cpu revision fpu fpu_double mpu mpu_regions mpu_regions_secure sau_regions trustzone dsp
@@ -19,11 +21,12 @@ pieces joined by commas.
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
-from popcorn.stm32.description._model import AdcPadDesc, PadRole, PartDescription
+from popcorn.stm32.description._model import AdcPadDesc, PadRole, PartDescription, PeripheralDesc
 from popcorn.stm32.description._patches import PatchReport
 
 _TABLES = (
@@ -34,6 +37,7 @@ _TABLES = (
     "irqs",
     "peripheral_irqs",
     "core",
+    "core_peripherals",
     "alternates",
 )
 
@@ -48,6 +52,7 @@ class GoldenCountsDict(TypedDict):
     cross_rules: int
     patched_fields: int
     alternates: int
+    core_registers: int
 
 
 class GoldenTablesDict(TypedDict):
@@ -58,6 +63,7 @@ class GoldenTablesDict(TypedDict):
     irqs: str
     peripheral_irqs: str
     core: str
+    core_peripherals: str
     alternates: str
 
 
@@ -79,40 +85,61 @@ def _pads(pads: list[AdcPadDesc] | None) -> str:
     )
 
 
-def _dump_peripherals(description: PartDescription) -> str:
-    lines = [
-        f"P {p.name} {p.base:#010x} {p.size:#010x} {p.ip} "
+def _peripheral_lines(peripherals: Sequence[PeripheralDesc], prefix: str) -> list[str]:
+    return [
+        f"{prefix}P {p.name} {p.base:#010x} {p.size:#010x} {p.ip} "
         f"{f'{p.bonded:#06x}' if p.bonded is not None else '-'} "
         f"{f'{p.bonded_channels:#010x}' if p.bonded_channels is not None else '-'}"
         f"{f' bonded_b {p.bonded_channels_b:#010x}' if p.bonded_channels_b is not None else ''}"
         f"{_pads(p.channel_pins)}"
-        for p in description.peripherals
+        for p in peripherals
     ]
-    return "\n".join(lines) + "\n"
 
 
-def _dump_registers(description: PartDescription) -> str:
+def _register_lines(peripherals: Sequence[PeripheralDesc], prefix: str) -> list[str]:
     lines: list[str] = []
-    for p in description.peripherals:
+    for p in peripherals:
         for r in p.registers:
             alt = r.alternate_of if r.alternate_of is not None else "-"
             aliases = ",".join(r.aliases) if r.aliases else "-"
             lines.append(
-                f"R {p.name} {r.name} {r.offset:#06x} {r.width} {r.acc.value} "
+                f"{prefix}R {p.name} {r.name} {r.offset:#06x} {r.width} {r.acc.value} "
                 f"{r.reset:#010x} {r.reset_mask:#010x} {len(r.fields)} {alt} {aliases}"
             )
-    return "\n".join(lines) + "\n"
+    return lines
 
 
-def _dump_fields(description: PartDescription) -> str:
+def _field_lines(peripherals: Sequence[PeripheralDesc], prefix: str) -> list[str]:
     lines: list[str] = []
-    for p in description.peripherals:
+    for p in peripherals:
         for r in p.registers:
             for f in r.fields:
                 lines.append(
-                    f"F {p.name} {r.name} {f.name} {f.lsb} {f.width} {f.acc.value} "
+                    f"{prefix}F {p.name} {r.name} {f.name} {f.lsb} {f.width} {f.acc.value} "
                     f"{f.on_write.value} {f.on_read.value}"
                 )
+    return lines
+
+
+def _dump_peripherals(description: PartDescription) -> str:
+    return "\n".join(_peripheral_lines(description.peripherals, "")) + "\n"
+
+
+def _dump_registers(description: PartDescription) -> str:
+    return "\n".join(_register_lines(description.peripherals, "")) + "\n"
+
+
+def _dump_fields(description: PartDescription) -> str:
+    return "\n".join(_field_lines(description.peripherals, "")) + "\n"
+
+
+def _dump_core_peripherals(description: PartDescription) -> str:
+    core = description.core_peripherals
+    lines = [
+        *_peripheral_lines(core, "C"),
+        *_register_lines(core, "C"),
+        *_field_lines(core, "C"),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -172,13 +199,14 @@ _DUMPERS = {
     "irqs": _dump_irqs,
     "peripheral_irqs": _dump_peripheral_irqs,
     "core": _dump_core,
+    "core_peripherals": _dump_core_peripherals,
     "alternates": _dump_alternates,
 }
 
 
 def canonical_dumps(description: PartDescription) -> dict[str, str]:
-    """The eight canonical text tables of @p description, keyed peripherals/registers/fields/
-    regions/irqs/peripheral_irqs/core/alternates."""
+    """The nine canonical text tables of @p description, keyed peripherals/registers/fields/
+    regions/irqs/peripheral_irqs/core/core_peripherals/alternates."""
     return {name: _DUMPERS[name](description) for name in _TABLES}
 
 
@@ -197,6 +225,7 @@ class GoldenCounts:
     cross_rules: int
     patched_fields: int
     alternates: int
+    core_registers: int
 
 
 def compute_counts(description: PartDescription, report: PatchReport) -> GoldenCounts:
@@ -205,6 +234,7 @@ def compute_counts(description: PartDescription, report: PatchReport) -> GoldenC
     fields = sum(len(r.fields) for p in description.peripherals for r in p.registers)
     aliases = sum(1 for p in description.peripherals if p.alias_of is not None)
     alternates = sum(len(p.alternates or []) for p in description.peripherals)
+    core_registers = sum(len(p.registers) for p in description.core_peripherals)
     return GoldenCounts(
         peripherals=len(description.peripherals),
         registers=registers,
@@ -215,6 +245,7 @@ def compute_counts(description: PartDescription, report: PatchReport) -> GoldenC
         cross_rules=report.cross_rules_added,
         patched_fields=report.fields_touched,
         alternates=alternates,
+        core_registers=core_registers,
     )
 
 
@@ -239,6 +270,7 @@ def compute_golden(
             cross_rules=counts.cross_rules,
             patched_fields=counts.patched_fields,
             alternates=counts.alternates,
+            core_registers=counts.core_registers,
         ),
         tables=tables,
     )

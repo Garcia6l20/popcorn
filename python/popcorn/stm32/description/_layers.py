@@ -29,7 +29,7 @@ from typing import Any, cast
 
 from popcorn.stm32.description._errors import DescriptionError
 
-LAYER_FORMAT = 2
+LAYER_FORMAT = 3
 """Format number of every layer file, independent of the description's schema_version."""
 
 TOP_KEYS = (
