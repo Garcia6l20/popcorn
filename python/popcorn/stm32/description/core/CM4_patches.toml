@@ -1,0 +1,472 @@
+format = 1
+
+[match]
+parts = ["CM4"]
+svd = ["Cortex-M4.svd"]
+
+[peripherals]
+renames = { SysTick = "SYST", FPE = "FPU" }
+source = "DDI0403E B3.3 names the SysTick registers SYST_CSR, SYST_RVR, SYST_CVR and SYST_CALIB, so the block is SYST as on the Cortex-M33. The floating-point block is named FPU as DDI0553B D1.1 does and as the Cortex-M33 core list does, DDI0403E B3.2.2 Table B3-5 lists its registers"
+
+[[peripheral_splits]]
+peripheral = "Control"
+drop_rest = true
+source = "DDI0403E B3.2.2 Tables B3-4 and B3-6, M4 TRM 100166 r0p1 Table 4-1 and Table 8-4: the ST block Control starts at 0xE000E008 and holds ACTLR, the SCB registers, DEMCR and STIR, the SCB starts at 0xE000ED00, the Debug system registers at 0xE000EDF0 and ACTLR belongs to the Implementation Control Block at 0xE000E000. STIR is 0xE000EF00, the NVIC block takes it from NVIC_STIR"
+
+[[peripheral_splits.parts]]
+name = "ICB"
+base = 0xE000E000
+size = 0x10
+
+[[peripheral_splits.parts]]
+name = "SCB"
+base = 0xE000ED00
+size = 0x8C
+
+[[peripheral_splits.parts]]
+name = "DCB"
+base = 0xE000EDF0
+size = 0x10
+
+[[peripheral_merges]]
+into = "SCB"
+peripherals = ["ID"]
+size = 0x8C
+source = "DDI0403E B3.2.2 Table B3-4: CPUID and the ID_PFR0 to ID_ISAR4 registers at 0xE000ED00 and 0xE000ED40 to 0xE000ED70 belong to the System Control Block"
+
+[[peripheral_merges]]
+into = "NVIC"
+peripherals = ["NVIC_STIR"]
+size = 0xE04
+source = "DDI0403E B3.2.26 and Table B3-6: STIR is at 0xE000EF00, 0xE00 above the NVIC base 0xE000E100. The ST block Control holds a second STIR at the same address, the split drops it"
+
+[[register_drops]]
+peripheral = "SCB"
+names = ["ID_ISAR2"]
+source = "DDI0403E B4.6.4 ID_ISAR2: bits 11:8 are MultiAccessInt_instrs and bits 7:4 are MemHint_instrs, the ST SVD names both fields MultiAccessInt_instrs, the register is added again below"
+
+[[register_drops]]
+peripheral = "DCB"
+names = ["DEMCR"]
+source = "DDI0403E C1.6.5: the ST SVD holds MON_EN and MON_PEND only, read-only, the full register is added again below"
+
+[[register_drops]]
+peripheral = "FPU"
+names = ["MVFR1"]
+source = "DDI0403E B3.2.2 Table B3-5 and M4 TRM 100166 r0p1 Table 7-4 put MVFR1 at 0xE000EF44, 0x10 above the FPU base, the ST SVD has it at offset 0 over FPCCR, the register is added again below"
+
+[[registers]]
+peripheral = "SCB"
+name = "ID_ISAR2"
+offset = 0x68
+width = 32
+reset = 0x21232231
+reset_mask = 0xffffffff
+acc = "read_only"
+fields = [{ name = "LoadStore_instrs", lsb = 0, width = 4 }, { name = "MemHint_instrs", lsb = 4, width = 4 }, { name = "MultiAccessInt_instrs", lsb = 8, width = 4 }, { name = "Mult_instrs", lsb = 12, width = 4 }, { name = "MultS_instrs", lsb = 16, width = 4 }, { name = "MultU_instrs", lsb = 20, width = 4 }, { name = "Reversal_instrs", lsb = 28, width = 4 }]
+source = "DDI0403E B4.6.4 ID_ISAR2 at 0xE000ED68, M4 TRM 100166 r0p1 Table 4-1 resets it to 0x21232231"
+
+[[registers]]
+peripheral = "ICB"
+name = "ICTR"
+offset = 0x4
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_only"
+fields = [{ name = "INTLINESNUM", lsb = 0, width = 4 }]
+source = "DDI0403E B3.2.24 ICTR at 0xE000E004, M4 TRM 100166 r0p1 Table 6-1 and Table 6-2, reset not stated, the line count is implementation defined"
+
+[[registers]]
+peripheral = "DCB"
+name = "DHCSR"
+offset = 0x0
+width = 32
+reset = 0x0
+reset_mask = 0xffffffff
+acc = "read_write"
+fields = [{ name = "C_DEBUGEN", lsb = 0, width = 1 }, { name = "C_HALT", lsb = 1, width = 1 }, { name = "C_STEP", lsb = 2, width = 1 }, { name = "C_MASKINTS", lsb = 3, width = 1 }, { name = "C_SNAPSTALL", lsb = 5, width = 1 }, { name = "S_REGRDY", lsb = 16, width = 1 }, { name = "S_HALT", lsb = 17, width = 1 }, { name = "S_SLEEP", lsb = 18, width = 1 }, { name = "S_LOCKUP", lsb = 19, width = 1 }, { name = "S_RETIRE_ST", lsb = 24, width = 1 }, { name = "S_RESET_ST", lsb = 25, width = 1 }]
+source = "DDI0403E C1.6.2 DHCSR at 0xE000EDF0, M4 TRM 100166 r0p1 Table 8-4 resets it to 0. The read view of bits 31:16 is described, the write key DBGKEY of the same bits is not"
+
+[[registers]]
+peripheral = "DCB"
+name = "DCRSR"
+offset = 0x4
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "write_only"
+fields = [{ name = "REGSEL", lsb = 0, width = 7 }, { name = "REGWnR", lsb = 16, width = 1 }]
+source = "DDI0403E C1.6.3 DCRSR at 0xE000EDF4, M4 TRM 100166 r0p1 Table 8-4 gives no reset"
+
+[[registers]]
+peripheral = "DCB"
+name = "DCRDR"
+offset = 0x8
+width = 32
+reset = 0x0
+reset_mask = 0x0
+acc = "read_write"
+fields = [{ name = "DBGTMP", lsb = 0, width = 32 }]
+source = "DDI0403E C1.6.4 DCRDR at 0xE000EDF8, M4 TRM 100166 r0p1 Table 8-4 gives no reset, the value is unknown on reset"
+
+[[registers]]
+peripheral = "DCB"
+name = "DEMCR"
+offset = 0xc
+width = 32
+reset = 0x0
+reset_mask = 0xffffffff
+acc = "read_write"
+fields = [{ name = "VC_CORERESET", lsb = 0, width = 1 }, { name = "VC_MMERR", lsb = 4, width = 1 }, { name = "VC_NOCPERR", lsb = 5, width = 1 }, { name = "VC_CHKERR", lsb = 6, width = 1 }, { name = "VC_STATERR", lsb = 7, width = 1 }, { name = "VC_BUSERR", lsb = 8, width = 1 }, { name = "VC_INTERR", lsb = 9, width = 1 }, { name = "VC_HARDERR", lsb = 10, width = 1 }, { name = "MON_EN", lsb = 16, width = 1 }, { name = "MON_PEND", lsb = 17, width = 1 }, { name = "MON_STEP", lsb = 18, width = 1 }, { name = "MON_REQ", lsb = 19, width = 1 }, { name = "TRCENA", lsb = 24, width = 1 }]
+source = "DDI0403E C1.6.5 DEMCR at 0xE000EDFC, read-write, M4 TRM 100166 r0p1 Table 8-4 resets it to 0, the ST SVD marks it read-only"
+
+[[registers]]
+peripheral = "FPU"
+name = "MVFR1"
+offset = 0x10
+width = 32
+reset = 0x11000011
+reset_mask = 0xffffffff
+acc = "read_only"
+fields = [{ name = "FtZ", lsb = 0, width = 4 }, { name = "D_NaN", lsb = 4, width = 4 }, { name = "FP_HPFP", lsb = 24, width = 4 }, { name = "FP_fused_MAC", lsb = 28, width = 4 }]
+source = "DDI0403E B3.2.2 Table B3-5 MVFR1 at 0xE000EF44, M4 TRM 100166 r0p1 Table 7-4 resets it to 0x11000011"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR0"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR1"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR2"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR3"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR4"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR5"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR6"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[register_edits]]
+peripheral = "NVIC"
+register = "NVIC_IABR7"
+acc = "read_only"
+source = "DDI0403E B3.4.8 and M4 TRM 100166 r0p1 Table 6-1: the Interrupt Active Bit registers are read-only, the ST SVD marks them read-write"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["VTOR"]
+fields = ["TBLBASE"]
+drop = true
+source = "DDI0403E B3.2.5 VTOR: TBLOFF is bits 31:7 and no TBLBASE bit exists, the ST field at bit 29 lies inside TBLOFF"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["AIRCR"]
+fields = ["VECTKEYSTAT"]
+drop = true
+source = "DDI0403E B3.2.6 AIRCR: bits 31:16 are VECTKEY on writes and VECTKEYSTAT on reads, the write view stays. The write-only bit VECTRESET (bit 0) of the same register is not described"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["ICSR"]
+fields = ["VECTACTIVE", "VECTPENDING", "ISRPENDING", "ISRPREEMPT", "RETTOBASE"]
+acc = "read_only"
+source = "DDI0403E B3.2.4 ICSR: VECTACTIVE, VECTPENDING, ISRPENDING, ISRPREEMPT and RETTOBASE are read-only"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["ICSR"]
+fields = ["PENDSVCLR", "PENDSTCLR"]
+acc = "write_only"
+source = "DDI0403E B3.2.4 ICSR: PENDSVCLR and PENDSTCLR are write only"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["AIRCR"]
+fields = ["ENDIANNESS"]
+acc = "read_only"
+source = "DDI0403E B3.2.6 AIRCR: ENDIANNESS is read-only"
+
+[[fields]]
+instances = ["SCB"]
+registers = ["AIRCR"]
+fields = ["VECTCLRACTIVE"]
+acc = "write_only"
+source = "DDI0403E B3.2.6 AIRCR: VECTCLRACTIVE is write only"
+
+[[fields]]
+instances = ["DCB"]
+registers = ["DHCSR"]
+fields = ["S_REGRDY", "S_HALT", "S_SLEEP", "S_LOCKUP", "S_RETIRE_ST", "S_RESET_ST"]
+acc = "read_only"
+source = "DDI0403E C1.6.2 DHCSR: the S_ status bits are read-only"
+
+[[fields]]
+instances = ["DCB"]
+registers = ["DHCSR"]
+fields = ["S_RETIRE_ST", "S_RESET_ST"]
+on_read = "clear"
+source = "DDI0403E C1.6.2 DHCSR: S_RETIRE_ST and S_RESET_ST are sticky bits that clear to 0 on a read of DHCSR"
+
+[[fields]]
+instances = ["MPU"]
+registers = ["MPU_RBAR", "MPU_RBAR_A1", "MPU_RBAR_A2", "MPU_RBAR_A3"]
+fields = ["VALID"]
+acc = "write_only"
+source = "DDI0403E B3.5.8 MPU_RBAR: VALID is written to select the region in REGION and reads as zero"
+
+[[fields]]
+instances = ["SYST"]
+registers = ["STCSR"]
+fields = ["COUNTFLAG"]
+acc = "read_only"
+on_read = "clear"
+source = "DDI0403E B3.3.3 SYST_CSR: COUNTFLAG is read-only and a read of the register clears it"
+
+[[resets]]
+peripheral = "SCB"
+register = "CPUID"
+reset = 0x410fc241
+source = "M4 TRM 100166 r0p1 Table 4-1 and section 4.3, CPUID resets to 0x410FC241, the revision of every shipped L4 part"
+
+[[resets]]
+peripheral = "ICB"
+register = "ACTLR"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1 and section 4.2, ACTLR at 0xE000E008 resets to 0x00000000, bit 9 is DISOOFP and bit 8 is DISFPCA as in the ST SVD and CMSIS"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_PFR0"
+reset = 0x30
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_PFR0 resets to 0x00000030"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_PFR1"
+reset = 0x200
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_PFR1 resets to 0x00000200"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_DFR0"
+reset = 0x100000
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_DFR0 resets to 0x00100000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_AFR0"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_AFR0 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_MMFR0"
+reset = 0x100030
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_MMFR0 resets to 0x00100030"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_MMFR1"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_MMFR1 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_MMFR2"
+reset = 0x1000000
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_MMFR2 resets to 0x01000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_MMFR3"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_MMFR3 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_ISAR0"
+reset = 0x1141110
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_ISAR0 resets to 0x01141110"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_ISAR1"
+reset = 0x2112000
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_ISAR1 resets to 0x02112000"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_ISAR3"
+reset = 0x1111131
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_ISAR3 resets to 0x01111131"
+
+[[resets]]
+peripheral = "SCB"
+register = "ID_ISAR4"
+reset = 0x1310132
+source = "M4 TRM 100166 r0p1 Table 4-1, ID_ISAR4 resets to 0x01310132"
+
+[[resets]]
+peripheral = "MPU"
+registers = ["MPU_RNR", "MPU_RBAR", "MPU_RASR", "MPU_RBAR_A1", "MPU_RASR_A1", "MPU_RBAR_A2", "MPU_RASR_A2", "MPU_RBAR_A3", "MPU_RASR_A3"]
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 5-1, MPU_RNR, MPU_RBAR, MPU_RASR and the alias registers reset to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+registers = [
+  "ICSR", "VTOR", "SCR", "SHPR1", "SHPR2", "SHPR3", "SHCSR", "CFSR",
+  "HFSR", "AFSR",
+]
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, reset 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+register = "DFSR"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1 and Table 8-4, reset 0x00000000 on a power-on reset only"
+
+[[resets]]
+peripheral = "SCB"
+register = "CCR"
+reset = 0x200
+source = "M4 TRM 100166 r0p1 Table 4-1, reset 0x00000200 (STKALIGN), DDI0403E B3.2.8 leaves the value implementation defined"
+
+[[resets]]
+peripheral = "SCB"
+register = "AIRCR"
+reset = 0x0
+reset_mask = 0x706
+source = "M4 TRM 100166 r0p1 Table 4-1 note a and DDI0403E B3.2.6: PRIGROUP resets to 0b000 and SYSRESETREQ clears on reset, ENDIANNESS follows the implementation and the key reads as VECTKEYSTAT"
+
+[[resets]]
+peripheral = "SYST"
+register = "STCSR"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, reset 0x00000000"
+
+[[resets]]
+peripheral = "MPU"
+register = "MPU_TYPE"
+reset = 0x800
+source = "M4 TRM 100166 r0p1 Table 5-1, MPU_TYPE resets to 0x00000800, eight data regions"
+
+[[resets]]
+peripheral = "MPU"
+register = "MPU_CTRL"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 5-1, reset 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+registers = [
+  "NVIC_ISER0", "NVIC_ISER1", "NVIC_ISER2", "NVIC_ISER3", "NVIC_ISER4", "NVIC_ISER5", "NVIC_ISER6", "NVIC_ISER7",
+  "NVIC_ICER0", "NVIC_ICER1", "NVIC_ICER2", "NVIC_ICER3", "NVIC_ICER4", "NVIC_ICER5", "NVIC_ICER6", "NVIC_ICER7",
+  "NVIC_ISPR0", "NVIC_ISPR1", "NVIC_ISPR2", "NVIC_ISPR3", "NVIC_ISPR4", "NVIC_ISPR5", "NVIC_ISPR6", "NVIC_ISPR7",
+  "NVIC_ICPR0", "NVIC_ICPR1", "NVIC_ICPR2", "NVIC_ICPR3", "NVIC_ICPR4", "NVIC_ICPR5", "NVIC_ICPR6", "NVIC_ICPR7",
+  "NVIC_IABR0", "NVIC_IABR1", "NVIC_IABR2", "NVIC_IABR3", "NVIC_IABR4", "NVIC_IABR5", "NVIC_IABR6", "NVIC_IABR7",
+  "NVIC_IPR0", "NVIC_IPR1", "NVIC_IPR2", "NVIC_IPR3", "NVIC_IPR4", "NVIC_IPR5", "NVIC_IPR6", "NVIC_IPR7",
+  "NVIC_IPR8", "NVIC_IPR9", "NVIC_IPR10", "NVIC_IPR11", "NVIC_IPR12", "NVIC_IPR13", "NVIC_IPR14", "NVIC_IPR15",
+  "NVIC_IPR16", "NVIC_IPR17", "NVIC_IPR18", "NVIC_IPR19", "NVIC_IPR20", "NVIC_IPR21", "NVIC_IPR22", "NVIC_IPR23",
+  "NVIC_IPR24", "NVIC_IPR25", "NVIC_IPR26", "NVIC_IPR27", "NVIC_IPR28", "NVIC_IPR29", "NVIC_IPR30", "NVIC_IPR31",
+  "NVIC_IPR32", "NVIC_IPR33", "NVIC_IPR34", "NVIC_IPR35", "NVIC_IPR36", "NVIC_IPR37", "NVIC_IPR38", "NVIC_IPR39",
+  "NVIC_IPR40", "NVIC_IPR41", "NVIC_IPR42", "NVIC_IPR43", "NVIC_IPR44", "NVIC_IPR45", "NVIC_IPR46", "NVIC_IPR47",
+  "NVIC_IPR48", "NVIC_IPR49", "NVIC_IPR50", "NVIC_IPR51", "NVIC_IPR52", "NVIC_IPR53", "NVIC_IPR54", "NVIC_IPR55",
+  "NVIC_IPR56", "NVIC_IPR57", "NVIC_IPR58", "NVIC_IPR59",
+]
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 6-1, ISER, ICER, ISPR, ICPR, IABR and IPR reset to 0x00000000"
+
+[[resets]]
+peripheral = "NVIC"
+register = "STIR"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 4-1, STIR resets to 0x00000000"
+
+[[resets]]
+peripheral = "FPU"
+register = "FPCCR"
+reset = 0xc0000000
+source = "M4 TRM 100166 r0p1 Table 7-4, FPCCR resets to 0xC0000000"
+
+[[resets]]
+peripheral = "FPU"
+register = "FPDSCR"
+reset = 0x0
+source = "M4 TRM 100166 r0p1 Table 7-4, FPDSCR resets to 0x00000000"
+
+[[resets]]
+peripheral = "FPU"
+register = "MVFR0"
+reset = 0x10110021
+source = "M4 TRM 100166 r0p1 Table 7-4, MVFR0 resets to 0x10110021"
+
+[[register_aliases]]
+peripherals = ["SYST"]
+aliases = { STCSR = "SYST_CSR", STRVR = "SYST_RVR", STCVR = "SYST_CVR", STCR = "SYST_CALIB" }
+source = "DDI0403E B3.3.3 to B3.3.6: the architecture spelling of the SysTick registers, the M4 TRM spells them STCSR, STRVR, STCVR and STCR"
+
+[[register_aliases]]
+peripherals = ["ITM"]
+aliases = { STIM0 = "ITM_STIM0", STIM1 = "ITM_STIM1", STIM2 = "ITM_STIM2", STIM3 = "ITM_STIM3", STIM4 = "ITM_STIM4", STIM5 = "ITM_STIM5", STIM6 = "ITM_STIM6", STIM7 = "ITM_STIM7", STIM8 = "ITM_STIM8", STIM9 = "ITM_STIM9", STIM10 = "ITM_STIM10", STIM11 = "ITM_STIM11", STIM12 = "ITM_STIM12", STIM13 = "ITM_STIM13", STIM14 = "ITM_STIM14", STIM15 = "ITM_STIM15", STIM16 = "ITM_STIM16", STIM17 = "ITM_STIM17", STIM18 = "ITM_STIM18", STIM19 = "ITM_STIM19", STIM20 = "ITM_STIM20", STIM21 = "ITM_STIM21", STIM22 = "ITM_STIM22", STIM23 = "ITM_STIM23", STIM24 = "ITM_STIM24", STIM25 = "ITM_STIM25", STIM26 = "ITM_STIM26", STIM27 = "ITM_STIM27", STIM28 = "ITM_STIM28", STIM29 = "ITM_STIM29", STIM30 = "ITM_STIM30", STIM31 = "ITM_STIM31", TER = "ITM_TER", TPR = "ITM_TPR", TCR = "ITM_TCR", LAR = "ITM_LAR", LSR = "ITM_LSR" }
+source = "DDI0403E C1.7 and M4 TRM 100166 r0p1 Table 10-1: the manual spelling of the ITM registers, ITM_LAR and ITM_LSR are the spelling of DDI0553B D1.2.149 and D1.2.150, inferred"
+
+[[register_aliases]]
+peripherals = ["ITM"]
+aliases = { PIDR0 = "PID0", PIDR1 = "PID1", PIDR2 = "PID2", PIDR3 = "PID3", PIDR4 = "PID4", PIDR5 = "PID5", PIDR6 = "PID6", PIDR7 = "PID7", CIDR0 = "CID0", CIDR1 = "CID1", CIDR2 = "CID2", CIDR3 = "CID3" }
+source = "M4 TRM 100166 r0p1 Table 10-1: the TRM spells the ID registers PID4 to PID0 and CID0 to CID3"
+
+[[register_aliases]]
+peripherals = ["DWT"]
+aliases = { CTRL = "DWT_CTRL", CYCCNT = "DWT_CYCCNT", CPICNT = "DWT_CPICNT", EXCCNT = "DWT_EXCCNT", SLEEPCNT = "DWT_SLEEPCNT", LSUCNT = "DWT_LSUCNT", FOLDCNT = "DWT_FOLDCNT", PCSR = "DWT_PCSR", COMP0 = "DWT_COMP0", COMP1 = "DWT_COMP1", COMP2 = "DWT_COMP2", COMP3 = "DWT_COMP3", MASK0 = "DWT_MASK0", MASK1 = "DWT_MASK1", MASK2 = "DWT_MASK2", MASK3 = "DWT_MASK3", FUNCTION0 = "DWT_FUNCTION0", FUNCTION1 = "DWT_FUNCTION1", FUNCTION2 = "DWT_FUNCTION2", FUNCTION3 = "DWT_FUNCTION3" }
+source = "DDI0403E C1.8.6 and M4 TRM 100166 r0p1 Table 9-1: the manual spelling of the DWT registers"
+
+[[register_aliases]]
+peripherals = ["DWT"]
+aliases = { PIDR0 = "PID0", PIDR1 = "PID1", PIDR2 = "PID2", PIDR3 = "PID3", PIDR4 = "PID4", PIDR5 = "PID5", PIDR6 = "PID6", PIDR7 = "PID7", CIDR0 = "CID0", CIDR1 = "CID1", CIDR2 = "CID2", CIDR3 = "CID3" }
+source = "M4 TRM 100166 r0p1 Table 9-1: the TRM spells the ID registers PID4 to PID0 and CID0 to CID3"
+
+[[register_aliases]]
+peripherals = ["TPIU"]
+aliases = { SSPSR = "TPIU_SSPSR", CSPSR = "TPIU_CSPSR", ACPR = "TPIU_ACPR", SPPR = "TPIU_SPPR", FFSR = "TPIU_FFSR", FFCR = "TPIU_FFCR", FSCR = "TPIU_FSCR", ITCTRL = "TPIU_ITCTRL", LAR = "TPIU_LAR", LSR = "TPIU_LSR", DEVID = "TPIU_DEVID", DEVTYPE = "TPIU_DEVTYPE" }
+source = "DDI0403E C1.10.1 and M4 TRM 100166 r0p1 Table 11-1: the manual spelling of the TPIU registers, TPIU_LAR and TPIU_LSR are the spelling of DDI0553B D1.2.256 and D1.2.257, inferred"
+
+[[register_aliases]]
+peripherals = ["TPIU"]
+aliases = { DEVID = "TPIU_TYPE" }
+source = "DDI0403E C1.10.6: the architecture names the register at 0xE0040FC8 TPIU_TYPE"
+
+[[register_aliases]]
+peripherals = ["TPIU"]
+aliases = { PIDR0 = "PID0", PIDR1 = "PID1", PIDR2 = "PID2", PIDR3 = "PID3", PIDR4 = "PID4", PIDR5 = "PID5", PIDR6 = "PID6", PIDR7 = "PID7", CIDR0 = "CID0", CIDR1 = "CID1", CIDR2 = "CID2", CIDR3 = "CID3" }
+source = "M4 TRM 100166 r0p1 Table 11-1: the TRM spells the ID registers PID4 to PID0 and CID0 to CID3"

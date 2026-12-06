@@ -19,10 +19,11 @@ The [part pages](../generated/parts.md) list the instances with no model.
   one `model_warning` per block. An unprivileged firmware access to them takes a BusFault, see the
   faults guide. The ROM tables read 0, so a ROM table walk ends at its first entry.
 - The core serves the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`, `LAR`, `LSR`,
-  `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3` and, on a Cortex-M33, `SSPSR`,
-  `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a privileged 32-bit aligned firmware access and
-  for a host access. The registers store the written values and nothing is sent on SWO. `LAR` and
-  `LSR` read 0 to a host access. The lock is state only: a write to `SPPR` lands while it is set.
+  `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3`, on a Cortex-M4 `DEVID` and `DEVTYPE`
+  and, on a Cortex-M33, `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a privileged
+  32-bit aligned firmware access and for a host access. The registers store the written values
+  and nothing is sent on SWO. `LAR` and `LSR` read 0 to a host access. The lock is state only: a
+  write to `SPPR` lands while it is set.
   The lock registers and their reset state are inferred. `CSPSR` stores any word, as the Cortex-M33
   TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5 reference manuals mark it
   read-only. The claim tag registers are not modelled.

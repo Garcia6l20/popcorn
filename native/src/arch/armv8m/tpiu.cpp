@@ -46,6 +46,7 @@ enum class tpiu_table
   none,
   v8m,
   v7m,
+  v7m_cm4,
 };
 
 constexpr auto table_of(profile const& core) noexcept -> tpiu_table
@@ -54,7 +55,11 @@ constexpr auto table_of(profile const& core) noexcept -> tpiu_table
   {
     return tpiu_table::v8m;
   }
-  if(core.arch == architecture::v7m and (core.cpu == "CM4" or core.cpu == "CM3"))
+  if(core.arch == architecture::v7m and core.cpu == "CM4")
+  {
+    return tpiu_table::v7m_cm4;
+  }
+  if(core.arch == architecture::v7m and core.cpu == "CM3")
   {
     return tpiu_table::v7m;
   }
@@ -78,9 +83,10 @@ constexpr auto lists(tpiu_table table, std::uint32_t offset) noexcept -> bool
     case pidr0_offset:
     case pidr1_offset:
       return true;
-    case sspsr_offset:
     case devid_offset:
     case devtype_offset:
+      return table == tpiu_table::v8m or table == tpiu_table::v7m_cm4;
+    case sspsr_offset:
     case pidr2_offset:
     case pidr3_offset:
       return table == tpiu_table::v8m;
@@ -92,7 +98,8 @@ constexpr auto lists(tpiu_table table, std::uint32_t offset) noexcept -> bool
 
 constexpr auto clock_gated(tpiu_table table, scs_state const& scs) noexcept -> bool
 {
-  return table == tpiu_table::v7m and (scs.demcr & demcr_trcena) == 0;
+  return (table == tpiu_table::v7m or table == tpiu_table::v7m_cm4)
+     and (scs.demcr & demcr_trcena) == 0;
 }
 
 constexpr auto debugger(bus_attrs attrs) noexcept -> bool

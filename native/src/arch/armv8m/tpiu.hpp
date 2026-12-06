@@ -23,7 +23,9 @@ inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
  * @brief Whether the TPIU model serves an access to @p addr of @p size bytes on @p core. A
  *        register is served for an aligned word access only, and only on a core whose manual
  *        lists it: the Cortex-M33, M4 and M3. The Cortex-M33 serves TPIU_SSPSR, TPIU_DEVID,
- *        TPIU_DEVTYPE, TPIU_PIDR2 and TPIU_PIDR3 too, whose values RM0456 and RM0481 state.
+ *        TPIU_DEVTYPE, TPIU_PIDR2 and TPIU_PIDR3 too, whose values RM0456 and RM0481 state. The
+ *        Cortex-M4 serves TPIU_DEVID and TPIU_DEVTYPE too, whose values the Cortex-M4 r0p1 TRM
+ *        Table 11-1 and RM0351 48.15 state.
  */
 [[nodiscard]] auto tpiu_serves(profile const& core, address addr, std::uint8_t size) noexcept
     -> bool;

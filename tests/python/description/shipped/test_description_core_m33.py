@@ -2,6 +2,7 @@
 
 import functools
 import json
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, cast
@@ -103,8 +104,8 @@ def test_every_cm33_part_carries_the_same_core_peripherals(name: str) -> None:
     assert listed == _reference_list()
 
 
-@pytest.mark.parametrize("name", ["STM32L476RETx", "STM32L151RBTx"])
-def test_the_cores_other_than_the_m33_have_no_core_peripherals(name: str) -> None:
+@pytest.mark.parametrize("name", ["STM32L151RBTx"])
+def test_the_cores_other_than_the_m33_and_m4_have_no_core_peripherals(name: str) -> None:
     assert _description(name)["core"]["cpu"] != "CM33"
     assert _description(name)["core_peripherals"] == []
 
@@ -244,8 +245,8 @@ def test_the_debug_block_has_the_non_secure_aliases_the_manuals_agree_on(source:
     [
         ("SYST", "CSR_S", 0, 0x10003),
         ("SAU", "CTRL", 0, 0x3),
-        ("SCB", "CPUID_S", 0, 0),
-        ("SCB", "CPUID_NS", 0, 0),
+        ("SCB", "CPUID_S", 0x411FD210, 0xFFFFFFFF),
+        ("SCB", "CPUID_NS", 0x411FD210, 0xFFFFFFFF),
         ("SCB", "CCR_S", 0x201, 0xFFFFFFFF),
         ("SCB", "BFSR_S", 0, 0xFF),
         ("SCB", "UFSR_S", 0, 0xFFFF),
@@ -278,6 +279,101 @@ def test_the_resets_follow_the_manuals_and_unknown_ones_have_mask_zero(
 ) -> None:
     found = _register(source, peripheral, register)
     assert (found["reset"], found["reset_mask"]) == (reset, mask)
+
+
+ID_RESETS = {
+    "ID_PFR0": (0x30, 0x0FFFFFFF),
+    "ID_PFR1": (0x200, 0xFFFFFF0F),
+    "ID_DFR0": (0x0, 0xFF0FFFFF),
+    "ID_AFR0": (0x0, 0x0),
+    "ID_MMFR0": (0x00101F40, 0xFFFFFFFF),
+    "ID_MMFR1": (0x0, 0xFFFFFFFF),
+    "ID_MMFR2": (0x01000000, 0xFFFFFFFF),
+    "ID_MMFR3": (0x0, 0xFFFFFFFF),
+    "ID_ISAR0": (0x01101110, 0xFFF0FFFF),
+    "ID_ISAR1": (0x02210000, 0xFFFF0FFF),
+    "ID_ISAR2": (0x20232232, 0xFFFFFFFF),
+    "ID_ISAR3": (0x01111131, 0xFFFFFFFF),
+    "ID_ISAR4": (0x01310132, 0xFFFFFFFF),
+    "ID_ISAR5": (0x0, 0xFFFFFFFF),
+}
+
+
+@pytest.mark.parametrize("bank", ["S", "NS"])
+@pytest.mark.parametrize("name", sorted(ID_RESETS))
+def test_the_identification_registers_reset_to_the_trm_values_in_both_banks(
+    source: str, name: str, bank: str
+) -> None:
+    found = _register(source, "SCB", f"{name}_{bank}")
+    assert (found["reset"], found["reset_mask"]) == ID_RESETS[name]
+    assert found["acc"] == "read_only"
+
+
+def test_every_revision_dependent_reset_is_marked_inferred_with_the_trm_revision() -> None:
+    rules = tomllib.loads((CORE_DIR / "CM33_patches.toml").read_text())["resets"]
+    named = [
+        rule
+        for rule in rules
+        if rule["peripheral"] == "SCB"
+        and any(r.startswith(("CPUID", "ID_")) for r in rule.get("registers") or [rule["register"]])
+    ]
+    assert len(named) == 14
+    for rule in named:
+        assert rule["source"].startswith("inferred, M33 TRM r1p0"), rule["source"]
+
+
+READ_CLEAR = {
+    *{("SYST", f"CSR_{bank}", "COUNTFLAG") for bank in ("S", "NS")},
+    *{
+        ("DCB", register, flag)
+        for register in ("DHCSR", "DHCSR_NS")
+        for flag in ("S_RESTART_ST", "S_RESET_ST", "S_RETIRE_ST")
+    },
+    *{("DWT", f"FUNCTION{n}", "MATCHED") for n in range(4)},
+}
+DHCSR_STATUS = {
+    "S_RESTART_ST",
+    "S_RESET_ST",
+    "S_RETIRE_ST",
+    "S_FPD",
+    "S_SUIDE",
+    "S_NSUIDE",
+    "S_SDE",
+    "S_LOCKUP",
+    "S_SLEEP",
+    "S_HALT",
+    "S_REGRDY",
+}
+
+
+def test_only_the_sticky_flags_a_read_clears_carry_a_read_action(source: str) -> None:
+    for peripheral, block in _core(source).items():
+        for register in block["registers"]:
+            for field in register["fields"]:
+                key = (peripheral, register["name"], field["name"])
+                assert (field["on_read"] == "clear") == (key in READ_CLEAR), key
+
+
+@pytest.mark.parametrize("register", ["DHCSR", "DHCSR_NS"])
+def test_the_debug_status_bits_are_read_only_and_the_control_bits_are_not(
+    source: str, register: str
+) -> None:
+    for field in _register(source, "DCB", register)["fields"]:
+        expected = "read_only" if field["name"] in DHCSR_STATUS else "read_write"
+        assert field["acc"] == expected, field["name"]
+
+
+@pytest.mark.parametrize("register", ["CSR_S", "CSR_NS"])
+def test_the_systick_count_flag_is_read_only(source: str, register: str) -> None:
+    assert _field(_register(source, "SYST", register), "COUNTFLAG")["acc"] == "read_only"
+    assert _field(_register(source, "SYST", register), "ENABLE")["acc"] == "read_write"
+
+
+def test_a_field_name_is_used_once_in_a_register(source: str) -> None:
+    for peripheral, block in _core(source).items():
+        for register in block["registers"]:
+            names = [f["name"] for f in register["fields"]]
+            assert len(names) == len(set(names)), (peripheral, register["name"])
 
 
 TRACE_STIMULUS = [("ITM", f"STIM{n}", 4 * n, "read_write", 0x0, 0x0) for n in range(32)]

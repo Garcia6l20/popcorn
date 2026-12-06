@@ -111,10 +111,10 @@ and a register's `read()`, `write()` and `value` setter. Unmodelled data is:
 
 The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`,
 `FFCR`, `LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a
-Cortex-M33 `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too. A host access to one of them
-succeeds, for a 32-bit aligned access. They are not unmodelled data and a privileged aligned word
-access never raises under `strict`. `LAR` and `LSR` read 0 to a host access. The registers store
-the written values and no SWO output exists.
+Cortex-M33 `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID` and
+`DEVTYPE` too. A host access to one of them succeeds, for a 32-bit aligned access. They are not
+unmodelled data and a privileged aligned word access never raises under `strict`. `LAR` and
+`LSR` read 0 to a host access. The registers store the written values and no SWO output exists.
 
 On the STM32L1 and STM32L4 the TPIU registers read 0 and drop writes while `DEMCR.TRCENA` is
 clear, RM0038 30.17.9 and RM0351 48.17.9. The reference manuals of the STM32U5 and STM32H5 name

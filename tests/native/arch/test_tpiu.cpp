@@ -191,7 +191,18 @@ TEST_CASE(
     }
     else
     {
-      for(auto const at : {tpiu, devid, devtype, pidr2, pidr3})
+      auto const m4 = v->cpu == "CM4";
+      if(m4)
+      {
+        CHECK(r.host(devid) == 0xCA1);
+        CHECK(r.host(devtype) == 0x11);
+      }
+      auto unserved = std::vector<address>{tpiu, pidr2, pidr3};
+      if(not m4)
+      {
+        unserved.insert(unserved.end(), {devid, devtype});
+      }
+      for(auto const at : unserved)
       {
         CAPTURE(at);
         CHECK_THROWS_AS(std::ignore = r.f.target->mem().read(at, 4), popcorn::model_error);

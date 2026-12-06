@@ -144,9 +144,14 @@ def test_a_swo_setup_runs_under_strict_and_reads_back(name: str) -> None:
         assert _load(m, TPIU_DEVID) == 0xCA1
         assert _load(m, TPIU_PIDR2) == 0x0B
     else:
-        for unserved in (TPIU_DEVTYPE, TPIU_DEVID, TPIU_PIDR2):
+        m4 = name == "L476"
+        if m4:
+            assert _load(m, TPIU_DEVTYPE) == 0x11
+            assert _load(m, TPIU_DEVID) == 0xCA1
+        unserved = (TPIU_PIDR2,) if m4 else (TPIU_DEVTYPE, TPIU_DEVID, TPIU_PIDR2)
+        for register in unserved:
             with pytest.raises(popcorn.ModelError):
-                _ = m.mem.u32[unserved]
+                _ = m.mem.u32[register]
 
 
 @pytest.mark.parametrize("name", CORE_IDS)

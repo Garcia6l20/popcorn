@@ -488,19 +488,20 @@ def test_an_explicit_svd_of_a_shipped_build_needs_no_svd_directory_while_no_core
 
 
 def test_an_explicit_svd_of_a_core_outside_the_enabled_set_needs_no_svd_directory(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     svd = tmp_path / "cm4.svd"
     svd.write_text(_svd("CM4", ""), encoding="utf-8")
-    assert frozenset({"CM33"}) == _sources.ENABLED
+    monkeypatch.setattr(_sources, "ENABLED", frozenset({"CM33"}))
     search = SearchPaths(svd_dirs=[], cubemx_db=DATA_DIR / "db", cmsis_device_dirs=None)
     sources = find_sources("STM32T001ABCx", cubemx_db=DATA_DIR / "db", svd=svd, search=search)
     assert (sources.core_svd, sources.core_trace, sources.core_patches) == (None, None, [])
 
 
 def test_an_explicit_svd_of_a_shipped_build_of_a_core_outside_the_set_needs_no_svd_directory(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(_sources, "ENABLED", frozenset({"CM33"}))
     root = require_pin_data()
     svd = tmp_path / "cm4.svd"
     svd.write_text(_svd("CM4", ""), encoding="utf-8")

@@ -480,6 +480,117 @@ fields = ["SDME"]
 acc = "read_only"
 source = "DDI0553B D1.2.37 DEMCR: SDME, bit [20], is read-only, the access edit of the register sets every field read/write"
 
+[[fields]]
+instances = ["DCB"]
+registers = ["DHCSR", "DHCSR_NS"]
+fields = ["S_RESTART_ST", "S_RESET_ST", "S_RETIRE_ST", "S_FPD", "S_SUIDE", "S_NSUIDE", "S_SDE", "S_LOCKUP", "S_SLEEP", "S_HALT", "S_REGRDY"]
+acc = "read_only"
+source = "DDI0553B D1.2.39 DHCSR: the S_ bits are the read view of the register, the write view of the same bits is DBGKEY"
+
+[[fields]]
+instances = ["DCB"]
+registers = ["DHCSR", "DHCSR_NS"]
+fields = ["S_RESTART_ST", "S_RESET_ST", "S_RETIRE_ST"]
+on_read = "clear"
+source = "DDI0553B D1.2.39 DHCSR: S_RESTART_ST, S_RESET_ST and S_RETIRE_ST are sticky and clear to zero when read"
+
+[[fields]]
+instances = ["SYST"]
+registers = ["SYST_CSR_S", "SYST_CSR_NS"]
+fields = ["COUNTFLAG"]
+acc = "read_only"
+on_read = "clear"
+source = "DDI0553B D1.2 SYST_CSR: COUNTFLAG is read-only and is cleared to 0 when software reads SYST_CSR"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["CPUID_S", "CPUID_NS"]
+reset = 0x411fd210
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-2, CPUID resets to 0x411FD210 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them)"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_PFR0_S", "ID_PFR0_NS"]
+reset = 0x00000030
+reset_mask = 0x0fffffff
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_PFR0 resets to 0x00000030 and the note under it says bits 31:28 are 0b0010 for RAS version 1, so they are left out of the mask"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_MMFR0_S", "ID_MMFR0_NS"]
+reset = 0x00101f40
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_MMFR0 resets to 0x00101f40"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_MMFR1_S", "ID_MMFR1_NS"]
+reset = 0x00000000
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_MMFR1 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_MMFR2_S", "ID_MMFR2_NS"]
+reset = 0x01000000
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_MMFR2 resets to 0x01000000"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_MMFR3_S", "ID_MMFR3_NS"]
+reset = 0x00000000
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_MMFR3 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR2_S", "ID_ISAR2_NS"]
+reset = 0x20232232
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_ISAR2 resets to 0x20232232"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR3_S", "ID_ISAR3_NS"]
+reset = 0x01111131
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_ISAR3 resets to 0x01111131"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR4_S", "ID_ISAR4_NS"]
+reset = 0x01310132
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_ISAR4 resets to 0x01310132"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR5_S", "ID_ISAR5_NS"]
+reset = 0x00000000
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them), ID_ISAR5 resets to 0x00000000"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_PFR1_S", "ID_PFR1_NS"]
+reset = 0x00000200
+reset_mask = 0xffffff0f
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them): ID_PFR1 resets to 0x000002X0, bits 7:4 are 0b0011 with the Security Extension and 0b0000 without it"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_DFR0_S", "ID_DFR0_NS"]
+reset = 0x0
+reset_mask = 0xff0fffff
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them): ID_DFR0 resets to 0x00X00000, bits 23:20 depend on the debug configuration"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR0_S", "ID_ISAR0_NS"]
+reset = 0x01101110
+reset_mask = 0xfff0ffff
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them): ID_ISAR0 resets to 0x011X1110, bits 19:16 depend on the external coprocessor interface"
+
+[[resets]]
+peripheral = "SCB"
+registers = ["ID_ISAR1_S", "ID_ISAR1_NS"]
+reset = 0x02210000
+reset_mask = 0xffff0fff
+source = "inferred, M33 TRM r1p0 Issue 08 Table 3-1 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them): ID_ISAR1 resets to 0x0221X000, bits 15:12 depend on the DSP extension"
+
 [[register_aliases]]
 peripherals = ["ITM"]
 aliases = { STIM0 = "ITM_STIM0", STIM1 = "ITM_STIM1", STIM2 = "ITM_STIM2", STIM3 = "ITM_STIM3", STIM4 = "ITM_STIM4", STIM5 = "ITM_STIM5", STIM6 = "ITM_STIM6", STIM7 = "ITM_STIM7", STIM8 = "ITM_STIM8", STIM9 = "ITM_STIM9", STIM10 = "ITM_STIM10", STIM11 = "ITM_STIM11", STIM12 = "ITM_STIM12", STIM13 = "ITM_STIM13", STIM14 = "ITM_STIM14", STIM15 = "ITM_STIM15", STIM16 = "ITM_STIM16", STIM17 = "ITM_STIM17", STIM18 = "ITM_STIM18", STIM19 = "ITM_STIM19", STIM20 = "ITM_STIM20", STIM21 = "ITM_STIM21", STIM22 = "ITM_STIM22", STIM23 = "ITM_STIM23", STIM24 = "ITM_STIM24", STIM25 = "ITM_STIM25", STIM26 = "ITM_STIM26", STIM27 = "ITM_STIM27", STIM28 = "ITM_STIM28", STIM29 = "ITM_STIM29", STIM30 = "ITM_STIM30", STIM31 = "ITM_STIM31", TER = "ITM_TER", TPR = "ITM_TPR", TCR = "ITM_TCR", LAR = "ITM_LAR", LSR = "ITM_LSR", ITCTRL = "ITM_ITCTRL", DEVARCH = "ITM_DEVARCH", DEVTYPE = "ITM_DEVTYPE", PIDR0 = "ITM_PIDR0", PIDR1 = "ITM_PIDR1", PIDR2 = "ITM_PIDR2", PIDR3 = "ITM_PIDR3", PIDR4 = "ITM_PIDR4", PIDR5 = "ITM_PIDR5", PIDR6 = "ITM_PIDR6", PIDR7 = "ITM_PIDR7", CIDR0 = "ITM_CIDR0", CIDR1 = "ITM_CIDR1", CIDR2 = "ITM_CIDR2", CIDR3 = "ITM_CIDR3" }

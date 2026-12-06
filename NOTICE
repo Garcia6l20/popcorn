@@ -440,6 +440,9 @@ STM32L486xx.*.json.xz:
   STM32L476.svd, version 1.8, Copyright (c) 2024 STMicroelectronics, from
   STM32CubeCLT 1.20.0
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
+  Core/Cortex-M4.svd, version 1.2, Copyright (c) 2021 STMicroelectronics, from
+  STM32CubeCLT 1.20.0, the register data of the Arm Cortex-M4 core blocks
+    License: Apache-2.0, see LICENSES/Apache-2.0.txt.
   stm32l471xx.h, stm32l475xx.h, stm32l476xx.h, stm32l485xx.h and
   stm32l486xx.h, cmsis-device-l4 v1.7.5, Copyright (c) 2017
   STMicroelectronics
