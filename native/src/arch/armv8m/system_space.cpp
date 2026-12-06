@@ -78,16 +78,16 @@ constexpr std::array itm_rows{
 /**
  * @brief The ITM registers only a v8-M core implements, M33 TRM Table 10-1: DEVARCH and DEVTYPE,
  *        and the integration registers INT_ATREADY, INT_ATVALID and ITM_ITCTRL. The TRM says "In
- *        user mode, all registers can be read", so an unprivileged read is permitted. The write
- *        of the three integration registers faults: the TRM says an invalid user mode write is
- *        discarded and DDI0553B B8.2 faults an unprivileged write to a privileged-only register.
+ *        user mode, all registers can be read", so an unprivileged read is permitted, and "Invalid
+ *        user mode writes to the ITM registers are discarded", so an unprivileged write to the
+ *        three integration registers is ignored.
  */
 constexpr std::array itm_v8_rows{
-    itm_row{0xef0, 0xef0, access_rule::fault},
-    itm_row{0xef8, 0xef8, access_rule::fault},
-    itm_row{0xf00, 0xf00, access_rule::fault},
-    itm_row{0xfbc, 0xfbc, access_rule::allow},
-    itm_row{0xfcc, 0xfcc, access_rule::allow},
+    itm_row{0xef0, 0xef0, access_rule::ignore_write},
+    itm_row{0xef8, 0xef8, access_rule::ignore_write},
+    itm_row{0xf00, 0xf00, access_rule::ignore_write},
+    itm_row{0xfbc, 0xfbc, access_rule::allow       },
+    itm_row{0xfcc, 0xfcc, access_rule::allow       },
 };
 
 constexpr std::uint32_t stir_offset = 0xf00;

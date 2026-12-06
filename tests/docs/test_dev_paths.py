@@ -2,9 +2,12 @@ import re
 from pathlib import Path
 
 import pytest
+from docs_listing import listed
 
 ROOT = Path(__file__).parents[2]
-PAGES = sorted((ROOT / "docs/dev").glob("*.md"))
+
+
+PAGES = listed(ROOT / "docs/dev", "*.md")
 PATH = re.compile(
     r"`([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:cpp|hpp|py|toml|json|md|map|sed|supp))`"
 )

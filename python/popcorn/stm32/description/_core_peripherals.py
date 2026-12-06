@@ -23,7 +23,7 @@ from popcorn.stm32.description._svd import SvdDevice, expand_svd
 CORE_SVD = {"CM33": "Cortex-M33", "CM4": "Cortex-M4", "CM3": "Cortex-M3"}
 """ST core SVD file stem of each core the pass knows, by the SVD `cpu/name` of the part."""
 
-ENABLED: frozenset[str] = frozenset({"CM33", "CM4"})
+ENABLED: frozenset[str] = frozenset({"CM33", "CM4", "CM3"})
 """Cores whose parts get `core_peripherals`. A core outside it gets an empty list."""
 
 _CPU_RE = re.compile(rb"<cpu>\s*<name>\s*([^<]*?)\s*</name>")

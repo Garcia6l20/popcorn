@@ -609,6 +609,40 @@ def test_core_mpu_sets_the_flag_once(tmp_path: Path) -> None:
     assert excinfo.value.key == "core.mpu"
 
 
+def test_core_revision_sets_the_revision_once(tmp_path: Path) -> None:
+    target = _target()
+    target.core.revision = "r1p1"
+    path = _ip_patch(tmp_path, '[core]\nrevision = "r2p0"\nsource = "probe"\n')
+    report = _apply(target, path)
+    assert target.core.revision == "r2p0"
+    assert report.core_fields_set == 1
+    second = _ip_patch(tmp_path, '[core]\nrevision = "r0p0"\nsource = "probe"\n', "second.toml")
+    with pytest.raises(DescriptionError) as excinfo:
+        _apply(_target(), path, second)
+    assert excinfo.value.key == "core.revision"
+
+
+@pytest.mark.parametrize("revision", ["r2p", "R2P0", "r16p0", "r2p16", "2p0", "r2p0 ", "", "r-1p0"])
+def test_core_revision_refuses_a_malformed_value(tmp_path: Path, revision: str) -> None:
+    path = _ip_patch(tmp_path, f'[core]\nrevision = "{revision}"\nsource = "probe"\n')
+    target = _target()
+    before = copy.deepcopy(target)
+    with pytest.raises(DescriptionError) as excinfo:
+        _apply(target, path)
+    assert (excinfo.value.key, excinfo.value.expected) == (
+        "core.revision",
+        "a revision rNpM with N and M below 16",
+    )
+    assert target == before
+
+
+@pytest.mark.parametrize("revision", ["r0p0", "r2p0", "r15p15"])
+def test_core_revision_accepts_a_wellformed_value(tmp_path: Path, revision: str) -> None:
+    target = _target()
+    _apply(target, _ip_patch(tmp_path, f'[core]\nrevision = "{revision}"\nsource = "probe"\n'))
+    assert target.core.revision == revision
+
+
 _FACTS_PARTS = 'parts = ["STM32L151RCYx", "STM32L100C6UxA"]'
 _FACTS = """
 format = 1

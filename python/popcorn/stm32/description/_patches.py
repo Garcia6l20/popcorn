@@ -49,6 +49,7 @@ class PatchCore:
     source: str
     reset_clock_hz: int | None = None
     mpu: bool | None = None
+    revision: str | None = None
 
 
 @dataclass(slots=True, kw_only=True)
@@ -446,6 +447,7 @@ def _patch_of(path: Path, entry: _ParsedFile) -> Patch:
         patch = from_mapping(Patch, entry.data, file=str(path))
         _check_alternates(patch, str(path))
         _check_irq_names(patch, str(path))
+        _check_core(patch, str(path))
         entry.patch = patch
     return entry.patch
 
@@ -461,6 +463,16 @@ def _check_alternates(patch: Patch, file: str) -> None:
             raise DescriptionError(
                 file, 0, f"alternates.add[{index}].signal", "a lower case signal name [a-z0-9_]+"
             )
+
+
+_REVISION_RE = re.compile(r"r(?:[0-9]|1[0-5])p(?:[0-9]|1[0-5])")
+"""A core revision rNpM, N and M each one nibble of CPUID."""
+
+
+def _check_core(patch: Patch, file: str) -> None:
+    revision = patch.core.revision if patch.core else None
+    if revision is not None and _REVISION_RE.fullmatch(revision) is None:
+        raise DescriptionError(file, 0, "core.revision", "a revision rNpM with N and M below 16")
 
 
 def _check_irq_names(patch: Patch, file: str) -> None:
@@ -1751,6 +1763,12 @@ def _apply_core(
             raise DescriptionError(file, 0, "core.mpu", "not already patched")
         touched.add("mpu")
         core.mpu = rule.mpu
+        report.core_fields_set += 1
+    if rule.revision is not None:
+        if "revision" in touched:
+            raise DescriptionError(file, 0, "core.revision", "not already patched")
+        touched.add("revision")
+        core.revision = rule.revision
         report.core_fields_set += 1
 
 

@@ -1,0 +1,964 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ SPDX-License-Identifier: MIT
+ Authored register map of the Arm Cortex-M3 tracing blocks ITM, DWT and TPIU. Offsets, resets and
+ types follow the Arm Cortex-M3 Technical Reference Manual DDI0337H r2p0 (Table 8-1, Table 9-1,
+ Table 11-1) and fields the Armv7-M Architecture Reference Manual DDI0403E C1.7, C1.8 and C1.10. Descriptions cite the sections and reproduce no manual text.
+-->
+<device schemaVersion="1.3">
+  <name>Cortex-M3-trace</name>
+  <version>1.0</version>
+  <cpu><name>CM3</name><revision>r2p0</revision></cpu>
+  <addressUnitBits>8</addressUnitBits><width>32</width><size>32</size>
+  <peripherals>
+    <peripheral>
+      <name>ITM</name>
+      <description>Instrumentation Trace Macrocell, DDI0403E C1.7 and M3 TRM DDI0337H chapter 9, 32 stimulus ports</description>
+      <baseAddress>0XE0000000</baseAddress>
+      <addressBlock><offset>0</offset><size>0x1000</size><usage>registers</usage></addressBlock>
+      <registers>
+        <register>
+          <name>STIM%s</name>
+          <description>Stimulus port, DDI0403E C1.7.3, M3 TRM DDI0337H r2p0 Table 9-1, the read view FIFOREADY of the same word is not described</description>
+          <dim>32</dim>
+          <dimIncrement>4</dimIncrement>
+          <dimIndex>0-31</dimIndex>
+          <addressOffset>0x0</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>STIMULUS</name><description>DDI0403E C1.7.3</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>TER</name>
+          <description>Trace Enable Register, DDI0403E C1.7.4, M3 TRM DDI0337H r2p0 Table 9-1</description>
+          <addressOffset>0xe00</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>STIMENA</name><description>DDI0403E C1.7.4</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>TPR</name>
+          <description>Trace Privilege Register, DDI0403E C1.7.5, M3 TRM DDI0337H r2p0 Table 9-1</description>
+          <addressOffset>0xe40</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>PRIVMASK</name><description>M3 TRM DDI0337H r2p0 Table 9-2</description><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>TCR</name>
+          <description>Trace Control Register, DDI0403E C1.7.6, M3 TRM DDI0337H r2p0 Table 9-1</description>
+          <addressOffset>0xe80</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>ITMENA</name><description>DDI0403E C1.7.6</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TSENA</name><description>DDI0403E C1.7.6</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SYNCENA</name><description>DDI0403E C1.7.6</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TXENA</name><description>DDI0403E C1.7.6, the name of issue E, early versions of DDI0403 called the bit DWTENA</description><bitOffset>3</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SWOENA</name><description>DDI0403E C1.7.6</description><bitOffset>4</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TSPRESCALE</name><description>DDI0403E C1.7.6, TSPrescale</description><bitOffset>8</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>GTSFREQ</name><description>DDI0403E C1.7.6</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>TRACEBUSID</name><description>DDI0403E C1.7.6, TraceBusID</description><bitOffset>16</bitOffset><bitWidth>7</bitWidth></field>
+            <field><name>BUSY</name><description>DDI0403E C1.7.6</description><bitOffset>23</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+          </fields>
+        </register>
+        <register>
+          <name>LAR</name>
+          <description>CoreSight Software Lock Access, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB0 and type WO, KEY from DDI0553B D1.2.149, M3 TRM DDI0337H r2p0 Table 9-1 lists none, reads zero to a debugger</description>
+          <addressOffset>0xfb0</addressOffset>
+          <size>32</size>
+          <access>write-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>KEY</name><description>DDI0553B D1.2.149, unlock key written by software</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>LSR</name>
+          <description>CoreSight Software Lock Status, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB4 and type RO, layout from DDI0553B D1.2.150, M3 TRM DDI0337H r2p0 Table 9-1 lists none, reads zero to a debugger</description>
+          <addressOffset>0xfb4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>SLI</name><description>DDI0553B D1.2.150</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SLK</name><description>DDI0553B D1.2.150</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>NTT</name><description>DDI0553B D1.2.150, nTT</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>PIDR4</name>
+          <description>Peripheral ID register 4, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID4 there</description>
+          <addressOffset>0xfd0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x4</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR5</name>
+          <description>Peripheral ID register 5, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID5 there</description>
+          <addressOffset>0xfd4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR6</name>
+          <description>Peripheral ID register 6, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID6 there</description>
+          <addressOffset>0xfd8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR7</name>
+          <description>Peripheral ID register 7, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID7 there</description>
+          <addressOffset>0xfdc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR0</name>
+          <description>Peripheral ID register 0, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID0 there</description>
+          <addressOffset>0xfe0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR1</name>
+          <description>Peripheral ID register 1, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID1 there</description>
+          <addressOffset>0xfe4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR2</name>
+          <description>Peripheral ID register 2, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID2 there</description>
+          <addressOffset>0xfe8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x3b</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR3</name>
+          <description>Peripheral ID register 3, M3 TRM DDI0337H r2p0 Table 9-1, spelled PID3 there</description>
+          <addressOffset>0xfec</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR0</name>
+          <description>Component ID register 0, M3 TRM DDI0337H r2p0 Table 9-1, spelled CID0 there</description>
+          <addressOffset>0xff0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xd</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR1</name>
+          <description>Component ID register 1, M3 TRM DDI0337H r2p0 Table 9-1, spelled CID1 there</description>
+          <addressOffset>0xff4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xe0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR2</name>
+          <description>Component ID register 2, M3 TRM DDI0337H r2p0 Table 9-1, spelled CID2 there</description>
+          <addressOffset>0xff8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x5</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR3</name>
+          <description>Component ID register 3, M3 TRM DDI0337H r2p0 Table 9-1, spelled CID3 there</description>
+          <addressOffset>0xffc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>DWT</name>
+      <description>Data Watchpoint and Trace unit, DDI0403E C1.8 and M3 TRM DDI0337H chapter 8, four comparators, RM0038 30.13</description>
+      <baseAddress>0XE0001000</baseAddress>
+      <addressBlock><offset>0</offset><size>0x1000</size><usage>registers</usage></addressBlock>
+      <registers>
+        <register>
+          <name>CTRL</name>
+          <description>DWT Control Register, DDI0403E C1.8.7, M3 TRM DDI0337H r2p0 Table 8-1 note a gives 0x40000000 for four comparators with triggers, RM0038 30.13 gives the four comparators and the ETM trigger</description>
+          <addressOffset>0x0</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x40000000</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>CYCCNTENA</name><description>DDI0403E C1.8.7</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>POSTPRESET</name><description>DDI0403E C1.8.7</description><bitOffset>1</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>POSTINIT</name><description>DDI0403E C1.8.7</description><bitOffset>5</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>CYCTAP</name><description>DDI0403E C1.8.7</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SYNCTAP</name><description>DDI0403E C1.8.7</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>PCSAMPLENA</name><description>DDI0403E C1.8.7</description><bitOffset>12</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>EXCTRCENA</name><description>DDI0403E C1.8.7</description><bitOffset>16</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>CPIEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>17</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>EXCEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>18</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SLEEPEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>19</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>LSUEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>20</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>FOLDEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>21</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>CYCEVTENA</name><description>DDI0403E C1.8.7</description><bitOffset>22</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>NOPRFCNT</name><description>DDI0403E C1.8.7</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>NOCYCCNT</name><description>DDI0403E C1.8.7</description><bitOffset>25</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>NOEXTTRIG</name><description>DDI0403E C1.8.7</description><bitOffset>26</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>NOTRCPKT</name><description>DDI0403E C1.8.7</description><bitOffset>27</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>NUMCOMP</name><description>DDI0403E C1.8.7</description><bitOffset>28</bitOffset><bitWidth>4</bitWidth><access>read-only</access></field>
+          </fields>
+        </register>
+        <register>
+          <name>CYCCNT</name>
+          <description>Cycle Count Register, DDI0403E C1.8.8, M3 TRM DDI0337H r2p0 Table 8-1</description>
+          <addressOffset>0x4</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>CYCCNT</name><description>DDI0403E C1.8.8</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>CPICNT</name>
+          <description>CPI Count Register, DDI0403E C1.8.9, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x8</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>CPICNT</name><description>DDI0403E C1.8.9</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>EXCCNT</name>
+          <description>Exception Overhead Count Register, DDI0403E C1.8.10, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0xc</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>EXCCNT</name><description>DDI0403E C1.8.10</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>SLEEPCNT</name>
+          <description>Sleep Count Register, DDI0403E C1.8.11, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x10</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>SLEEPCNT</name><description>DDI0403E C1.8.11</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>LSUCNT</name>
+          <description>LSU Count Register, DDI0403E C1.8.12, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x14</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>LSUCNT</name><description>DDI0403E C1.8.12</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FOLDCNT</name>
+          <description>Folded-instruction Count Register, DDI0403E C1.8.13, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x18</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>FOLDCNT</name><description>DDI0403E C1.8.13</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>PCSR</name>
+          <description>Program Counter Sample Register, DDI0403E C1.8.14, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x1c</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>EIASAMPLE</name><description>DDI0403E C1.8.14</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>COMP0</name>
+          <description>Comparator Register 0, DDI0403E C1.8.15, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x20</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>COMP</name><description>DDI0403E C1.8.15</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>MASK0</name>
+          <description>Comparator Mask Register 0, DDI0403E C1.8.16, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x24</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>MASK</name><description>DDI0403E C1.8.16</description><bitOffset>0</bitOffset><bitWidth>5</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FUNCTION0</name>
+          <description>Comparator Function Register 0, DDI0403E C1.8.17, M3 TRM DDI0337H r2p0 Table 8-1, the TRM note limits cycle matching to this comparator and data matching to comparator 1, the data match fields keep the architectural layout of DDI0403E C1.8.17</description>
+          <addressOffset>0x28</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>FUNCTION</name><description>DDI0403E C1.8.17</description><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>EMITRANGE</name><description>DDI0403E C1.8.17</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>CYCMATCH</name><description>DDI0403E C1.8.17, comparator 0 only</description><bitOffset>7</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DATAVMATCH</name><description>DDI0403E C1.8.17</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>LNK1ENA</name><description>DDI0403E C1.8.17</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>DATAVSIZE</name><description>DDI0403E C1.8.17</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>DATAVADDR0</name><description>DDI0403E C1.8.17</description><bitOffset>12</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>DATAVADDR1</name><description>DDI0403E C1.8.17</description><bitOffset>16</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>MATCHED</name><description>DDI0403E C1.8.17</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth><access>read-only</access><readAction>clear</readAction></field>
+          </fields>
+        </register>
+        <register>
+          <name>COMP1</name>
+          <description>Comparator Register 1, DDI0403E C1.8.15, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x30</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>COMP</name><description>DDI0403E C1.8.15</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>MASK1</name>
+          <description>Comparator Mask Register 1, DDI0403E C1.8.16, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x34</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>MASK</name><description>DDI0403E C1.8.16</description><bitOffset>0</bitOffset><bitWidth>5</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FUNCTION1</name>
+          <description>Comparator Function Register 1, DDI0403E C1.8.17, M3 TRM DDI0337H r2p0 Table 8-1, the TRM note puts data matching in this comparator</description>
+          <addressOffset>0x38</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>FUNCTION</name><description>DDI0403E C1.8.17</description><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>EMITRANGE</name><description>DDI0403E C1.8.17</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DATAVMATCH</name><description>DDI0403E C1.8.17</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>LNK1ENA</name><description>DDI0403E C1.8.17</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>DATAVSIZE</name><description>DDI0403E C1.8.17</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>DATAVADDR0</name><description>DDI0403E C1.8.17</description><bitOffset>12</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>DATAVADDR1</name><description>DDI0403E C1.8.17</description><bitOffset>16</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>MATCHED</name><description>DDI0403E C1.8.17</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth><access>read-only</access><readAction>clear</readAction></field>
+          </fields>
+        </register>
+        <register>
+          <name>COMP2</name>
+          <description>Comparator Register 2, DDI0403E C1.8.15, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x40</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>COMP</name><description>DDI0403E C1.8.15</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>MASK2</name>
+          <description>Comparator Mask Register 2, DDI0403E C1.8.16, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x44</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>MASK</name><description>DDI0403E C1.8.16</description><bitOffset>0</bitOffset><bitWidth>5</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FUNCTION2</name>
+          <description>Comparator Function Register 2, DDI0403E C1.8.17, M3 TRM DDI0337H r2p0 Table 8-1, the TRM note limits data matching to comparator 1, the data match fields keep the architectural layout of DDI0403E C1.8.17</description>
+          <addressOffset>0x48</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>FUNCTION</name><description>DDI0403E C1.8.17</description><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>EMITRANGE</name><description>DDI0403E C1.8.17</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DATAVMATCH</name><description>DDI0403E C1.8.17</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>LNK1ENA</name><description>DDI0403E C1.8.17</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>DATAVSIZE</name><description>DDI0403E C1.8.17</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>DATAVADDR0</name><description>DDI0403E C1.8.17</description><bitOffset>12</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>DATAVADDR1</name><description>DDI0403E C1.8.17</description><bitOffset>16</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>MATCHED</name><description>DDI0403E C1.8.17</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth><access>read-only</access><readAction>clear</readAction></field>
+          </fields>
+        </register>
+        <register>
+          <name>COMP3</name>
+          <description>Comparator Register 3, DDI0403E C1.8.15, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x50</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>COMP</name><description>DDI0403E C1.8.15</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>MASK3</name>
+          <description>Comparator Mask Register 3, DDI0403E C1.8.16, M3 TRM DDI0337H r2p0 Table 8-1 gives no reset</description>
+          <addressOffset>0x54</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>MASK</name><description>DDI0403E C1.8.16</description><bitOffset>0</bitOffset><bitWidth>5</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FUNCTION3</name>
+          <description>Comparator Function Register 3, DDI0403E C1.8.17, M3 TRM DDI0337H r2p0 Table 8-1, the TRM note limits data matching to comparator 1, the data match fields keep the architectural layout of DDI0403E C1.8.17</description>
+          <addressOffset>0x58</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>FUNCTION</name><description>DDI0403E C1.8.17</description><bitOffset>0</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>EMITRANGE</name><description>DDI0403E C1.8.17</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>DATAVMATCH</name><description>DDI0403E C1.8.17</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>LNK1ENA</name><description>DDI0403E C1.8.17</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+            <field><name>DATAVSIZE</name><description>DDI0403E C1.8.17</description><bitOffset>10</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>DATAVADDR0</name><description>DDI0403E C1.8.17</description><bitOffset>12</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>DATAVADDR1</name><description>DDI0403E C1.8.17</description><bitOffset>16</bitOffset><bitWidth>4</bitWidth></field>
+            <field><name>MATCHED</name><description>DDI0403E C1.8.17</description><bitOffset>24</bitOffset><bitWidth>1</bitWidth><access>read-only</access><readAction>clear</readAction></field>
+          </fields>
+        </register>
+        <register>
+          <name>PIDR4</name>
+          <description>Peripheral ID register 4, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID4 there</description>
+          <addressOffset>0xfd0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x4</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR5</name>
+          <description>Peripheral ID register 5, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID5 there</description>
+          <addressOffset>0xfd4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR6</name>
+          <description>Peripheral ID register 6, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID6 there</description>
+          <addressOffset>0xfd8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR7</name>
+          <description>Peripheral ID register 7, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID7 there</description>
+          <addressOffset>0xfdc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR0</name>
+          <description>Peripheral ID register 0, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID0 there</description>
+          <addressOffset>0xfe0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x2</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR1</name>
+          <description>Peripheral ID register 1, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID1 there</description>
+          <addressOffset>0xfe4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR2</name>
+          <description>Peripheral ID register 2, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID2 there</description>
+          <addressOffset>0xfe8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x3b</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR3</name>
+          <description>Peripheral ID register 3, M3 TRM DDI0337H r2p0 Table 8-1, spelled PID3 there</description>
+          <addressOffset>0xfec</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR0</name>
+          <description>Component ID register 0, M3 TRM DDI0337H r2p0 Table 8-1, spelled CID0 there</description>
+          <addressOffset>0xff0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xd</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR1</name>
+          <description>Component ID register 1, M3 TRM DDI0337H r2p0 Table 8-1, spelled CID1 there</description>
+          <addressOffset>0xff4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xe0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR2</name>
+          <description>Component ID register 2, M3 TRM DDI0337H r2p0 Table 8-1, spelled CID2 there</description>
+          <addressOffset>0xff8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x5</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR3</name>
+          <description>Component ID register 3, M3 TRM DDI0337H r2p0 Table 8-1, spelled CID3 there</description>
+          <addressOffset>0xffc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>TPIU</name>
+      <description>Trace Port Interface Unit, DDI0403E C1.10 and M3 TRM DDI0337H chapter 11</description>
+      <baseAddress>0XE0040000</baseAddress>
+      <addressBlock><offset>0</offset><size>0x1000</size><usage>registers</usage></addressBlock>
+      <registers>
+        <register>
+          <name>SSPSR</name>
+          <description>Supported Parallel Port Sizes Register, DDI0403E C1.10.2, M3 TRM DDI0337H r2p0 Table 11-1 prints the reset 0x0xx</description>
+          <addressOffset>0x0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>SWIDTH</name><description>DDI0403E C1.10.2</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>CSPSR</name>
+          <description>Current Parallel Port Size Register, DDI0403E C1.10.3, M3 TRM DDI0337H r2p0 Table 11-1, RM0038 30.17.9 gives the reset 0x1</description>
+          <addressOffset>0x4</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>CWIDTH</name><description>DDI0403E C1.10.3</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ACPR</name>
+          <description>Asynchronous Clock Prescaler Register, M3 TRM DDI0337H r2p0 Table 11-2, DDI0403E C1.10.4 spells the field SWOSCALER with 16 bits</description>
+          <addressOffset>0x10</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>PRESCALER</name><description>M3 TRM DDI0337H r2p0 Table 11-2</description><bitOffset>0</bitOffset><bitWidth>13</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>SPPR</name>
+          <description>Selected Pin Protocol Register, DDI0403E C1.10.5, M3 TRM DDI0337H r2p0 Table 11-1, RM0038 30.17.9 gives the reset 0x1</description>
+          <addressOffset>0xf0</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>TXMODE</name><description>DDI0403E C1.10.5</description><bitOffset>0</bitOffset><bitWidth>2</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FFSR</name>
+          <description>Formatter and Flush Status Register, M3 TRM DDI0337H r2p0 Table 11-3, M3 TRM DDI0337H r2p0 Table 11-1</description>
+          <addressOffset>0x300</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x8</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>FLINPROG</name><description>M3 TRM DDI0337H r2p0 Table 11-3</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>FTSTOPPED</name><description>M3 TRM DDI0337H r2p0 Table 11-3</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TCPRESENT</name><description>M3 TRM DDI0337H r2p0 Table 11-3</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>FTNONSTOP</name><description>M3 TRM DDI0337H r2p0 Table 11-3</description><bitOffset>3</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>FFCR</name>
+          <description>Formatter and Flush Control Register, M3 TRM DDI0337H r2p0 Table 11-4, RM0038 30.17.9 gives the reset 0x102</description>
+          <addressOffset>0x304</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x102</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>ENFCONT</name><description>M3 TRM DDI0337H r2p0 Table 11-4, EnFCont</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>TRIGIN</name><description>M3 TRM DDI0337H r2p0 Table 11-4, TrigIn reads as one</description><bitOffset>8</bitOffset><bitWidth>1</bitWidth><access>read-only</access></field>
+          </fields>
+        </register>
+        <register>
+          <name>FSCR</name>
+          <description>Formatter Synchronization Counter Register, M3 TRM DDI0337H r2p0 Table 11-1, lists it RO 0x00, RM0038 30.17.5 says the TPIU implements no synchronization counter register, so no reset is claimed</description>
+          <addressOffset>0x308</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+        </register>
+        <register>
+          <name>TRIGGER</name>
+          <description>Integration test of the TRIGGER input, M3 TRM DDI0337H r2p0 Table 11-5</description>
+          <addressOffset>0xee8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>TRIGGER</name><description>M3 TRM DDI0337H r2p0 Table 11-5</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ITFTTD0</name>
+          <description>Integration ETM Data, M3 TRM DDI0337H r2p0 Table 11-6, the table names it FIFO data 0 and prints the reset 0x--000000</description>
+          <addressOffset>0xeec</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffff</resetMask>
+          <fields>
+            <field><name>ETMDATA0</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ETMDATA1</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>8</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ETMDATA2</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>16</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ETMBYTECOUNT</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>24</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>ETMATVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>26</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ITMBYTECOUNT</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>27</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>ITMATVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-6</description><bitOffset>29</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ITATBCTR2</name>
+          <description>Integration test of the ATREADY outputs, M3 TRM DDI0337H r2p0 Table 11-7, the register summary prints RO while the field description sets the outputs, authored read-write</description>
+          <addressOffset>0xef0</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>ATREADY</name><description>M3 TRM DDI0337H r2p0 Table 11-7, ATREADY1 and ATREADY2</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ITATBCTR0</name>
+          <description>Integration test of the ATVALID inputs, M3 TRM DDI0337H r2p0 Table 11-9</description>
+          <addressOffset>0xef8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>ATVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-9, ATVALID1 and ATVALID2</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ITFTTD1</name>
+          <description>Integration ITM Data, M3 TRM DDI0337H r2p0 Table 11-8, the table names it FIFO data 1 and prints the reset 0x--000000</description>
+          <addressOffset>0xefc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffff</resetMask>
+          <fields>
+            <field><name>ITMDATA0</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>0</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ITMDATA1</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>8</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ITMDATA2</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>16</bitOffset><bitWidth>8</bitWidth></field>
+            <field><name>ETMBYTECOUNT</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>24</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>ETMATVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>26</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>ITMBYTECOUNT</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>27</bitOffset><bitWidth>2</bitWidth></field>
+            <field><name>ITMATVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-8</description><bitOffset>29</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>ITCTRL</name>
+          <description>Integration Mode Control, M3 TRM DDI0337H r2p0 Table 11-10</description>
+          <addressOffset>0xf00</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>MODE</name><description>M3 TRM DDI0337H r2p0 Table 11-10</description><bitOffset>0</bitOffset><bitWidth>2</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>CLAIMSET</name>
+          <description>Claim tag set, M3 TRM DDI0337H r2p0 Table 11-1</description>
+          <addressOffset>0xfa0</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0xf</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CLAIMCLR</name>
+          <description>Claim tag clear, M3 TRM DDI0337H r2p0 Table 11-1</description>
+          <addressOffset>0xfa4</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>LAR</name>
+          <description>CoreSight Software Lock Access, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB0 and type WO, KEY from DDI0553B D1.2.149, M3 TRM DDI0337H r2p0 Table 11-1 lists none, reads zero to a debugger</description>
+          <addressOffset>0xfb0</addressOffset>
+          <size>32</size>
+          <access>write-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>KEY</name><description>DDI0553B D1.2.149, unlock key written by software</description><bitOffset>0</bitOffset><bitWidth>32</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>LSR</name>
+          <description>CoreSight Software Lock Status, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB4 and type RO, layout from DDI0553B D1.2.150, M3 TRM DDI0337H r2p0 Table 11-1 lists none, reads zero to a debugger</description>
+          <addressOffset>0xfb4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0x0</resetMask>
+          <fields>
+            <field><name>SLI</name><description>DDI0553B D1.2.150</description><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>SLK</name><description>DDI0553B D1.2.150</description><bitOffset>1</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>NTT</name><description>DDI0553B D1.2.150, nTT</description><bitOffset>2</bitOffset><bitWidth>1</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>DEVID</name>
+          <description>TPIU Device ID, M3 TRM DDI0337H r2p0 Table 11-11, DDI0403E C1.10.6 names it TPIU_TYPE, M3 TRM DDI0337H r2p0 Table 11-1 gives no reset, inferred: Table 11-11 reads bits 4:0 as b00001 when the implementation includes an ETM, RM0038 30.1 and 30.15 give the L1 parts one, so the value is 0xCA1</description>
+          <addressOffset>0xfc8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xca1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+          <fields>
+            <field><name>NRZVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>11</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>MANCVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>10</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>PTINVALID</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>9</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>FIFOSZ</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>6</bitOffset><bitWidth>3</bitWidth></field>
+            <field><name>CLKRELAT</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>5</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>MAXNUM</name><description>M3 TRM DDI0337H r2p0 Table 11-11</description><bitOffset>0</bitOffset><bitWidth>5</bitWidth></field>
+          </fields>
+        </register>
+        <register>
+          <name>PIDR4</name>
+          <description>Peripheral ID register 4, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID4 there</description>
+          <addressOffset>0xfd0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x4</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR5</name>
+          <description>Peripheral ID register 5, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID5 there</description>
+          <addressOffset>0xfd4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR6</name>
+          <description>Peripheral ID register 6, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID6 there</description>
+          <addressOffset>0xfd8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR7</name>
+          <description>Peripheral ID register 7, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID7 there</description>
+          <addressOffset>0xfdc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR0</name>
+          <description>Peripheral ID register 0, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID0 there</description>
+          <addressOffset>0xfe0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xa1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR1</name>
+          <description>Peripheral ID register 1, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID1 there</description>
+          <addressOffset>0xfe4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb9</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR2</name>
+          <description>Peripheral ID register 2, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID2 there</description>
+          <addressOffset>0xfe8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>PIDR3</name>
+          <description>Peripheral ID register 3, M3 TRM DDI0337H r2p0 Table 11-1, spelled PID3 there</description>
+          <addressOffset>0xfec</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x0</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR0</name>
+          <description>Component ID register 0, M3 TRM DDI0337H r2p0 Table 11-1, spelled CID0 there</description>
+          <addressOffset>0xff0</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xd</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR1</name>
+          <description>Component ID register 1, M3 TRM DDI0337H r2p0 Table 11-1, spelled CID1 there</description>
+          <addressOffset>0xff4</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x90</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR2</name>
+          <description>Component ID register 2, M3 TRM DDI0337H r2p0 Table 11-1, spelled CID2 there</description>
+          <addressOffset>0xff8</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0x5</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+        <register>
+          <name>CIDR3</name>
+          <description>Component ID register 3, M3 TRM DDI0337H r2p0 Table 11-1, spelled CID3 there</description>
+          <addressOffset>0xffc</addressOffset>
+          <size>32</size>
+          <access>read-only</access>
+          <resetValue>0xb1</resetValue>
+          <resetMask>0xffffffff</resetMask>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

@@ -117,9 +117,10 @@ def test_every_cm4_part_carries_the_same_core_peripherals(name: str) -> None:
     assert listed == _description(REFERENCE)["core_peripherals"]
 
 
-def test_the_cm3_parts_have_no_core_peripherals_yet() -> None:
-    assert _description("STM32L151RBTx")["core"]["cpu"] != "CM4"
-    assert _description("STM32L151RBTx")["core_peripherals"] == []
+def test_the_cm3_parts_carry_a_list_without_the_floating_point_block() -> None:
+    assert _description("STM32L151RBTx")["core"]["cpu"] == "CM3"
+    cm3 = {p["name"] for p in _description("STM32L151RBTx")["core_peripherals"]}
+    assert cm3 == NAMES - {"FPU"}
 
 
 def test_the_core_peripherals_are_the_ten_blocks_at_their_architectural_bases(source: str) -> None:
@@ -248,7 +249,7 @@ SYSTEM_REGISTERS = [
     ("SYST", "STRVR", 0x4, "read_write", 0x0, 0x0),
     ("SYST", "STCVR", 0x8, "read_write", 0x0, 0x0),
     ("SYST", "STCR", 0xC, "read_only", 0x0, 0x0),
-    ("SCB", "CPUID", 0x0, "read_only", 0x410FC241, FULL),
+    ("SCB", "CPUID", 0x0, "read_only", 0x410FC240, 0xFF0FFFF0),
     ("SCB", "ICSR", 0x4, "read_write", 0x0, FULL),
     ("SCB", "VTOR", 0x8, "read_write", 0x0, FULL),
     ("SCB", "AIRCR", 0xC, "read_write", 0x0, 0x706),
@@ -964,7 +965,7 @@ def test_the_tpiu_device_type_is_a_trace_sink_at_0xfcc(source: str) -> None:
     assert devtype["aliases"] == ["TPIU_DEVTYPE"]
 
 
-def test_the_software_locks_are_marked_inferred_and_nothing_else_is() -> None:
+def test_the_software_locks_and_the_device_id_are_marked_inferred_and_nothing_else_is() -> None:
     root = ET.fromstring(TRACE_SVD.read_bytes())
     texts = {
         (p.findtext("name"), r.findtext("name")): r.findtext("description") or ""
@@ -972,7 +973,13 @@ def test_the_software_locks_are_marked_inferred_and_nothing_else_is() -> None:
         for r in p.iter("register")
     }
     inferred = {key for key, text in texts.items() if "inferred" in text}
-    assert inferred == {("ITM", "LAR"), ("ITM", "LSR"), ("TPIU", "LAR"), ("TPIU", "LSR")}
+    assert inferred == {
+        ("ITM", "LAR"),
+        ("ITM", "LSR"),
+        ("TPIU", "LAR"),
+        ("TPIU", "LSR"),
+        ("TPIU", "DEVID"),
+    }
     blocks = {p.findtext("name"): p.findtext("description") or "" for p in root.iter("peripheral")}
     assert not any("inferred" in text for text in blocks.values())
 

@@ -24,8 +24,10 @@ inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
  *        register is served for an aligned word access only, and only on a core whose manual
  *        lists it: the Cortex-M33, M4 and M3. The Cortex-M33 serves TPIU_SSPSR, TPIU_DEVID,
  *        TPIU_DEVTYPE, TPIU_PIDR2 and TPIU_PIDR3 too, whose values RM0456 and RM0481 state. The
- *        Cortex-M4 serves TPIU_DEVID and TPIU_DEVTYPE too, whose values the Cortex-M4 r0p1 TRM
- *        Table 11-1 and RM0351 48.15 state.
+ *        Cortex-M4 serves TPIU_DEVID and TPIU_DEVTYPE too. TPIU_DEVTYPE is 0x11, Cortex-M4 r0p1
+ *        TRM Table 11-1. TPIU_DEVID is 0xCA1, inferred: Table 11-1 prints 0xCA0 or 0xCA1 and
+ *        RM0351 48.1 and 48.15 give the L47x and L48x an ETM, which sets bit 0, no manual states
+ *        the value.
  */
 [[nodiscard]] auto tpiu_serves(profile const& core, address addr, std::uint8_t size) noexcept
     -> bool;

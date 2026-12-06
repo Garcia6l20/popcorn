@@ -16,7 +16,7 @@
   "tables": {
     "alternates": "c1a4a8cca514dc7923d6d216011896da45a643a34311ec2ca19e379aad434756",
     "core": "7b8cda5cfefa02a757623e72ed833ec9b446c46491ebc1ce0ec57dfb8ffc2c34",
-    "core_peripherals": "9ea03b4cadd882764a8c266b6b5f74d6435fc22c70b441268aa3f000829ba48a",
+    "core_peripherals": "fc1c671f6e56000fca39b258a869cab18a22635f85e83d7983847e545eda9c1b",
     "fields": "22d321e8f16c3f3ef7096de32dcd14cf4dadfd2b15dba293117551b3be3bca5d",
     "irqs": "03c827971b858f128ff01140cb03d22c75a532ceb7c45f35af5bffb8d709df0b",
     "peripheral_irqs": "4a5a37ab624283801c606946ff6f781be462fbd3873913bff51a2c15b869482d",

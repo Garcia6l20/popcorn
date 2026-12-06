@@ -461,8 +461,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "on a Cortex-M33 an unprivileged write to INT_ATREADY, INT_ATVALID and ITM_ITCTRL takes a "
-    "precise BusFault where the TRM says user mode reads every ITM register, inferred")
+    "on a Cortex-M33 an unprivileged write to INT_ATREADY, INT_ATVALID and ITM_ITCTRL is "
+    "ignored, the M33 TRM Table 10-1 note discards an invalid user mode write")
 {
   for(auto const* const v : {&cm33, &cm33tz})
   {
@@ -472,9 +472,10 @@ TEST_CASE(
       CAPTURE(at);
       rig r{*v};
       r.enable_busfault();
-      check_completed(r.load(at, who::unprivileged));
-      CHECK(r.f.reg("r0") == 0);
-      check_precise_fault(r, r.store(at, 1, who::unprivileged), at);
+      auto const before = r.host(at);
+      check_completed(r.store(at, 1, who::unprivileged));
+      CHECK(r.host(at) == before);
+      CHECK(r.host(cfsr) == 0);
     }
   }
 }

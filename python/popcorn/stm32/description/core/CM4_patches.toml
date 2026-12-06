@@ -254,8 +254,9 @@ source = "DDI0403E B3.3.3 SYST_CSR: COUNTFLAG is read-only and a read of the reg
 [[resets]]
 peripheral = "SCB"
 register = "CPUID"
-reset = 0x410fc241
-source = "M4 TRM 100166 r0p1 Table 4-1 and section 4.3, CPUID resets to 0x410FC241, the revision of every shipped L4 part"
+reset = 0x410fc240
+reset_mask = 0xff0ffff0
+source = "M4 TRM 100166 r0p1 Table 4-1 and Table 4-3: IMPLEMENTER 0x41, the constant 0xF and PARTNO 0xC24 hold on every revision, VARIANT and REVISION are left out of the mask, the shipped L4 parts read 0x410FC241"
 
 [[resets]]
 peripheral = "ICB"

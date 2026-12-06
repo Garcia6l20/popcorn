@@ -24,7 +24,8 @@ The [part pages](../generated/parts.md) list the instances with no model.
   32-bit aligned firmware access and for a host access. The registers store the written values
   and nothing is sent on SWO. `LAR` and `LSR` read 0 to a host access. The lock is state only: a
   write to `SPPR` lands while it is set.
-  The lock registers and their reset state are inferred. `CSPSR` stores any word, as the Cortex-M33
+  The lock registers and their reset state are inferred, and so is the Cortex-M4 `DEVID` value
+  0xCA1, which follows from the ETM of RM0351 48.1 and which no manual states. `CSPSR` stores any word, as the Cortex-M33
   TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5 reference manuals mark it
   read-only. The claim tag registers are not modelled.
 - On the STM32L1 and STM32L4 the served TPIU registers read 0 and drop writes while

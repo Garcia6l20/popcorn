@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import pytest
+from docs_listing import listed
 
 ROOT = Path(__file__).parents[2]
 MODELS = ROOT / "native/src/periph/stm32"
@@ -124,7 +125,7 @@ def test_every_header_is_a_rows_header_or_listed() -> None:
 
 
 def test_every_test_file_is_named() -> None:
-    present = {path.name for path in TESTS.iterdir() if path.name != "pcons-build.py"}
+    present = {path.name for path in listed(TESTS, "*") if path.name != "pcons-build.py"}
     assert present - set(names(section("Tests"))) == set()
 
 

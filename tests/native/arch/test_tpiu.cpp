@@ -429,6 +429,10 @@ TEST_CASE(
       CHECK(r.host(demcr) == 0);
       CHECK(r.host(pidr0) == (gated ? 0u : v->v8m ? 0x21u : 0xA1u));
       CHECK(r.host(cspsr) == (gated ? 0u : 0x01u));
+      if(v != &cm3)
+      {
+        CHECK(r.host(devid) == (v->v8m ? 0xCA1u : 0u));
+      }
       CHECK(r.load(pidr0) == (gated ? 0u : v->v8m ? 0x21u : 0xA1u));
       r.host_write(sppr, 0x2);
       r.store(acpr, 0x10);
@@ -437,6 +441,10 @@ TEST_CASE(
       CHECK(r.host(sppr) == (gated ? 0x01u : 0x2u));
       CHECK(r.host(acpr) == (gated ? 0u : 0x10u));
       CHECK(r.host(pidr0) == (v->v8m ? 0x21u : 0xA1u));
+      if(v != &cm3)
+      {
+        CHECK(r.host(devid) == 0xCA1u);
+      }
       r.host_write(sppr, 0x3);
       r.host_write(demcr, 0);
       CHECK(r.host(sppr) == (gated ? 0u : 0x3u));

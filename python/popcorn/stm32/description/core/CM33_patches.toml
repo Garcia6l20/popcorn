@@ -505,8 +505,9 @@ source = "DDI0553B D1.2 SYST_CSR: COUNTFLAG is read-only and is cleared to 0 whe
 [[resets]]
 peripheral = "SCB"
 registers = ["CPUID_S", "CPUID_NS"]
-reset = 0x411fd210
-source = "inferred, M33 TRM r1p0 Issue 08 Table 3-2, CPUID resets to 0x411FD210 (the U5 parts are r0p1 and the H5 parts r0p0, no local TRM covers them)"
+reset = 0x410fd210
+reset_mask = 0xff0ffff0
+source = "M33 TRM r1p0 Issue 08 Table 3-2 and Table 3-5: IMPLEMENTER 0x41, the constant 0xF and PARTNO 0xD21 hold on every revision, VARIANT and REVISION are left out of the mask because the U5 parts read 0x410FD211 and the H5 parts 0x410FD210. RM0456 and RM0481 name the Cortex-M33 r0p2 TRM and print no CPUID value"
 
 [[resets]]
 peripheral = "SCB"

@@ -203,3 +203,51 @@ def test_the_peripheral_views_of_a_shipped_l476_hold_no_core_block() -> None:
     m = popcorn.Machine(_shipped_l476(core_list=True))
     assert hasattr(m.periph, "USART1")
     assert not any(hasattr(m.periph, block) for block in ("NVIC", "SYST", "SCB", "DCB", "MPU"))
+
+
+L1_SMOKE = ROOT / "tests" / "firmware" / "periph" / "prebuilt" / "l152xe" / "l1_smoke.elf"
+
+
+def _shipped_l152(*, core_list: bool) -> popcorn.PartDescription:
+    raw = json.loads(description_path("STM32L152RETx").read_text())
+    assert raw["core_peripherals"]
+    if not core_list:
+        raw["core_peripherals"] = []
+    return popcorn.parse_description(json.dumps(raw), "l152.json")
+
+
+async def _l152_outcome(description: popcorn.PartDescription, strict: bool) -> tuple[object, ...]:
+    m = popcorn.Machine(description, image=popcorn.Image.elf(L1_SMOKE), strict_peripherals=strict)
+    m.reset()
+    stop = await m.run(for_=ms(5), budget=10**8)
+    registers = [
+        m.mem.u32[peripheral.base + register.offset]
+        for peripheral in description.peripherals
+        if peripheral.name in VENDOR
+        for register in peripheral.registers
+        if register.width == 32
+    ]
+    return (
+        stop.reason,
+        stop.pc,
+        stop.instructions,
+        stop.time.ps,
+        m.mem.read(SRAM, 0x10000),
+        registers,
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["lenient", "strict"])
+def test_a_shipped_l152_runs_the_same_with_its_core_peripherals_emptied(strict: bool) -> None:
+    emptied = _shipped_l152(core_list=False)
+    shipped = _shipped_l152(core_list=True)
+    assert popcorn.description_digest(emptied) != popcorn.description_digest(shipped)
+    reference = asyncio.run(_l152_outcome(emptied, strict))
+    assert reference[2] != 0
+    assert asyncio.run(_l152_outcome(shipped, strict)) == reference
+
+
+def test_the_peripheral_views_of_a_shipped_l152_hold_no_core_block() -> None:
+    m = popcorn.Machine(_shipped_l152(core_list=True))
+    assert hasattr(m.periph, "USART1")
+    assert not any(hasattr(m.periph, block) for block in ("NVIC", "SYST", "SCB", "DCB", "MPU"))

@@ -2,7 +2,7 @@
   "counts": {
     "aliases": 0,
     "alternates": 160,
-    "core_registers": 0,
+    "core_registers": 263,
     "cross_rules": 8,
     "fields": 2696,
     "irqs": 44,
@@ -15,8 +15,8 @@
   "svd_sha256": "03123338476d3ae4ff311c3bf879ce4db5610522670a6a767d6146df49c874fa",
   "tables": {
     "alternates": "7f33c51846d9726d069db3e0e7ae776d498ff656176664c7a94cf795d764b786",
-    "core": "a43e273a3fabc4e46812f735df5f325160f11a7bbab2ca49ae14fc022414e7f9",
-    "core_peripherals": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+    "core": "444e8c9a836475f98f18faca9c908a956e2efb08d02680ccb2c19cdb66fed8e0",
+    "core_peripherals": "923f5fdc922ea689a09f37751b58e6791dab88bb778e2e7c7e509a5e2198e271",
     "fields": "06bac1002d99b7be50da33e26fdf28b58ecffe90a0f2a1b8853ddadad5ca01a6",
     "irqs": "cef9d1f2f0596500ef0a73f779cc10e9a45d03c579ef5ec28d9b87caccd796d0",
     "peripheral_irqs": "a4b1cf5fe2ff5a42d218aef0f86327b33c558c195154fd4bb98324436628d329",

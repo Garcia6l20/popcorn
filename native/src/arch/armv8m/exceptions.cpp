@@ -67,10 +67,9 @@
  *   says "In user mode, all registers can be read", so an unprivileged read of the ITM_DEVARCH,
  *   ITM_DEVTYPE, INT_ATREADY, INT_ATVALID and ITM_ITCTRL registers completes. The read of
  *   INT_ATVALID is inferred, the register is only present in integration mode. An unprivileged
- *   write to INT_ATREADY, INT_ATVALID or ITM_ITCTRL takes the BusFault, DDI0553B B8.2, inferred:
- *   the TRM says "Invalid user mode writes to the ITM registers are discarded". An unprivileged
- *   access to any other ITM offset, an unimplemented stimulus port, trace enable or ID offset,
- *   takes the BusFault, DDI0553B B8.2.
+ *   write to INT_ATREADY, INT_ATVALID or ITM_ITCTRL is ignored, the TRM says "Invalid user mode
+ *   writes to the ITM registers are discarded". An unprivileged access to any other ITM offset,
+ *   an unimplemented stimulus port, trace enable or ID offset, takes the BusFault, DDI0553B B8.2.
  * - A Non-secure unprivileged access to the SCS_NS alias takes the same BusFault, except at STIR,
  *   which is RAZ/WI to it. The ARM ARM does not rank the RAZ/WI of the alias against the
  *   unprivileged fault, inferred.

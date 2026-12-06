@@ -414,17 +414,23 @@ STM32H563xx.*.json.xz and STM32H573xx.*.json.xz:
     7d1f1514ed5583ec5007ad91236b4e1d377295b1
     License: BSD-3-Clause, see LICENSES/STM32_open_pin_data-LICENSE.
 
-python/popcorn/stm32/data/STM32L1xx.blocks.json.xz and STM32L152xx.*.json.xz:
-  STM32L152.svd, version 1.2, Copyright (c) 2023 STMicroelectronics, from
-  STM32CubeCLT 1.20.0
+python/popcorn/stm32/data/STM32L1xx.blocks.json.xz, STM32L100xx.*.json.xz,
+STM32L151xx.*.json.xz, STM32L152xx.*.json.xz and STM32L162xx.*.json.xz:
+  STM32L100.svd, version 1.5, STM32L151.svd, version 1.6, STM32L152.svd,
+  version 1.2, and STM32L162.svd, version 1.5, Copyright (c) 2023
+  STMicroelectronics, from STM32CubeCLT 1.20.0
+    License: Apache-2.0, see LICENSES/Apache-2.0.txt.
+  Core/Cortex-M3.svd, version 1.2, Copyright (c) 2021 STMicroelectronics, from
+  STM32CubeCLT 1.20.0, the register data of the Arm Cortex-M3 core blocks
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
   stm32l152xb.h, stm32l152xba.h, stm32l152xc.h, stm32l152xca.h and
-  stm32l152xe.h, cmsis-device-l1 v2.3.4, Copyright (c) 2017-2021
-  STMicroelectronics
+  stm32l152xe.h, with stm32l100x*.h, stm32l151x*.h and stm32l162x*.h,
+  cmsis-device-l1 v2.3.4, Copyright (c) 2017-2021 STMicroelectronics
     https://github.com/STMicroelectronics/cmsis-device-l1
     License: Apache-2.0, see LICENSES/Apache-2.0.txt.
   mcu/STM32L152R(6-8-B)Tx.xml, mcu/STM32L152R(6-8-B)TxA.xml,
-  mcu/STM32L152RCTx.xml, mcu/STM32L152RCTxA.xml, mcu/STM32L152RETx.xml and the
+  mcu/STM32L152RCTx.xml, mcu/STM32L152RCTxA.xml, mcu/STM32L152RETx.xml,
+  mcu/STM32L100*.xml, mcu/STM32L151*.xml, mcu/STM32L162*.xml and the
   mcu/IP/GPIO-<version>_Modes.xml files of their GPIO versions
   STM32L152x8_gpio_v1_0, STM32L15xxA_gpio_v1_0, STM32L152xC_gpio_v1_0,
   STM32L162xD_gpio_v1_0 and STM32L162xE_gpio_v1_0, Copyright (c) 2021, 2022

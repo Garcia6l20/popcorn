@@ -836,7 +836,7 @@
         </register>
         <register>
           <name>DEVID</name>
-          <description>TPIU Device ID, M4 TRM 100166 r0p1 Table 11-11, DDI0403E C1.10.6 names it TPIU_TYPE, M4 TRM 100166 r0p1 Table 11-1 gives 0xCA0 or 0xCA1, bit 0 is the number of trace inputs and is 1 with an ETM, Table 11-11, the STM32L47x and STM32L48x have one, RM0351 48.15</description>
+          <description>TPIU Device ID, M4 TRM 100166 r0p1 Table 11-11, DDI0403E C1.10.6 names it TPIU_TYPE, M4 TRM 100166 r0p1 Table 11-1 gives 0xCA0 or 0xCA1, bit 0 is the number of trace inputs and is 1 with an ETM, Table 11-11, inferred: RM0351 48.1 gives the STM32L47x and STM32L48x an ETM and 48.15 describes it, no manual states the value 0xCA1</description>
           <addressOffset>0xfc8</addressOffset>
           <size>32</size>
           <access>read-only</access>

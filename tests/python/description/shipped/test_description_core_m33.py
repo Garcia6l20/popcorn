@@ -104,10 +104,11 @@ def test_every_cm33_part_carries_the_same_core_peripherals(name: str) -> None:
     assert listed == _reference_list()
 
 
-@pytest.mark.parametrize("name", ["STM32L151RBTx"])
-def test_the_cores_other_than_the_m33_and_m4_have_no_core_peripherals(name: str) -> None:
+@pytest.mark.parametrize("name", ["STM32L151RBTx", "STM32L476RGTx"])
+def test_the_cores_other_than_the_m33_have_another_core_list(name: str) -> None:
     assert _description(name)["core"]["cpu"] != "CM33"
-    assert _description(name)["core_peripherals"] == []
+    assert _description(name)["core_peripherals"] != _reference_list()
+    assert _description(name)["core_peripherals"]
 
 
 def test_the_core_peripherals_are_the_twelve_blocks_at_their_architectural_bases(
@@ -245,8 +246,8 @@ def test_the_debug_block_has_the_non_secure_aliases_the_manuals_agree_on(source:
     [
         ("SYST", "CSR_S", 0, 0x10003),
         ("SAU", "CTRL", 0, 0x3),
-        ("SCB", "CPUID_S", 0x411FD210, 0xFFFFFFFF),
-        ("SCB", "CPUID_NS", 0x411FD210, 0xFFFFFFFF),
+        ("SCB", "CPUID_S", 0x410FD210, 0xFF0FFFF0),
+        ("SCB", "CPUID_NS", 0x410FD210, 0xFF0FFFF0),
         ("SCB", "CCR_S", 0x201, 0xFFFFFFFF),
         ("SCB", "BFSR_S", 0, 0xFF),
         ("SCB", "UFSR_S", 0, 0xFFFF),
@@ -319,7 +320,11 @@ def test_every_revision_dependent_reset_is_marked_inferred_with_the_trm_revision
     ]
     assert len(named) == 14
     for rule in named:
-        assert rule["source"].startswith("inferred, M33 TRM r1p0"), rule["source"]
+        if "CPUID_S" in (rule.get("registers") or []):
+            assert not rule["source"].startswith("inferred"), rule["source"]
+            assert "RM0456 and RM0481" in rule["source"], rule["source"]
+        else:
+            assert rule["source"].startswith("inferred, M33 TRM r1p0"), rule["source"]
 
 
 READ_CLEAR = {

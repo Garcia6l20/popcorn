@@ -9,6 +9,7 @@ from pathlib import Path
 
 import popcorn.stm32
 import pytest
+from docs_listing import listed
 
 from popcorn_build import limits_docs
 from popcorn_build.example_parts import (
@@ -21,6 +22,8 @@ from popcorn_build.example_parts import (
 from popcorn_build.support_pages import LIMIT_ROOTS
 
 ROOT = Path(__file__).parents[2]
+
+
 MODELS = ROOT / "native/src/periph/stm32"
 LIMIT_SITE = re.compile(
     r"throw unmodelled_config|warn_unsupported\(|unmodelled\(|not modelled|deviation|divergence",
@@ -109,9 +112,9 @@ def heading_slugs(text: str) -> set[str]:
 def test_the_general_limits_pages_link_to_existing_pages(generated: Path) -> None:
     docs = ROOT / "docs"
     built = docs / "support/generated"
-    names = {path.name for path in (docs / "support/limits").glob("*.md")}
+    names = {path.name for path in listed(docs / "support/limits", "*.md")}
     assert names == {"index.md", "unmodelled.md", "memory.md", "stm32l4.md", "stm32l1.md"}
-    pages = [*(docs / "support/limits").glob("*.md"), docs / "support/index.md"]
+    pages = [*listed(docs / "support/limits", "*.md"), docs / "support/index.md"]
     pages += [docs / "guide/faults.md", docs / "guide/uart_devices.md"]
     checked = 0
     for page in pages:
@@ -166,7 +169,7 @@ def test_each_model_with_a_limit_carries_a_limits_block(model: str) -> None:
     assert has_limits_page(model)
 
 
-INFERRED_TOTAL = 580
+INFERRED_TOTAL = 579
 
 
 @pytest.mark.timeout(60)

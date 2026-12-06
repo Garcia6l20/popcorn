@@ -95,9 +95,12 @@ or a part whose SVD names none of them, gets `[]`.
   `UFSR` a halfword, makes `DEMCR` and `DSCSR` read/write, adds the Non-secure aliases the SVD lacks
   in `DCB` and `ICB`, and sets the resets the Cortex-M33 TRM and the Arm architecture manual state,
   the `ID_` feature registers of both banks included, where an `X` nibble of the TRM value is left
-  out of the reset mask. `CPUID` and the `ID_` values are those of the r1p0 TRM, the U5 parts are
-  r0p1 and the H5 parts r0p0, so they are inferred, and `ID_PFR0` leaves bits 31:28 out of the mask
-  because the TRM note gives a different value than its table. `DHCSR.S_*` are read-only and
+  out of the reset mask. `CPUID` is 0x410FD210 with the mask 0xFF0FFFF0, so the variant and
+  revision nibbles are undefined: the U5 parts read r0p1 and the H5 parts r0p0, `core.revision` of
+  the ST SVDs. RM0456 and RM0481 only list the Cortex-M33 r0p2 TRM and state no core revision, so
+  that revision is inferred. The `ID_` values are those of the r1p0 TRM, the U5 parts are r0p1 and
+  the H5 parts r0p0, so they are inferred, and `ID_PFR0` leaves bits 31:28 out of the mask because
+  the TRM note gives a different value than its table. `DHCSR.S_*` are read-only and
   `SYST_CSR.COUNTFLAG` is read-only, the sticky flags a read clears carry the read action `clear`.
   A local build of a U5 or H5 part reads `Core/Cortex-M33.svd` next to the vendor SVDs and raises
   `MissingSource` naming the path without it.
@@ -122,10 +125,11 @@ or a part whose SVD names none of them, gets `[]`.
   `DHCSR`, `DCRSR`, `DCRDR` and the full `DEMCR` are added, `DEMCR` read/write with `TRCENA`. The
   sticky flags a read clears, `STCSR.COUNTFLAG`, `DHCSR.S_RETIRE_ST` and `DHCSR.S_RESET_ST`, carry
   the read action `clear`, and `VALID` of the four `MPU_RBAR` registers is write-only. The resets
-  are those of the Cortex-M4 TRM r0p1, the revision of the shipped L4 parts: `CPUID`, the 13 `ID_`
-  feature registers, the MPU region registers and the trace `PIDR2` and `PIDR3` carry its values,
-  `DEVID` is 0xCA1 as the L47x and L48x have an ETM, and every register the TRM leaves unknown
-  keeps reset mask 0.
+  are those of the Cortex-M4 TRM r0p1, the revision of the shipped L4 parts: the 13 `ID_` feature
+  registers, the MPU region registers and the trace `PIDR2` and `PIDR3` carry its values, `CPUID`
+  is 0x410FC240 with the mask 0xFF0FFFF0 so the variant and revision nibbles are undefined,
+  `DEVID` is 0xCA1, inferred, as RM0351 48.1 gives the L47x and L48x an ETM and no manual states
+  the value, and every register the TRM leaves unknown keeps reset mask 0.
   A local build of an L4 part reads `Core/Cortex-M4.svd` next to the vendor SVDs and raises
   `MissingSource` naming the path without it.
 - `core/Cortex-M-trace-CM4.svd` authors `ITM`, `DWT` and `TPIU` from the Cortex-M4 TRM tables and
@@ -134,6 +138,28 @@ or a part whose SVD names none of them, gets `[]`.
   the registers of TRM Table 11-1 including `DEVID` and `DEVTYPE`. The `LAR` and `LSR` of the ITM
   and the TPIU are marked inferred in their descriptions, no ARMv7-M manual or TRM lists them. `TCR`
   bit 3 is `TXENA`, DDI0403E C1.7.6.
+- `core/CM3_patches.toml` shapes the Cortex-M3 SVD the way `CM4_patches.toml` shapes the Cortex-M4
+  one. It cuts `Control` into `ICB`, `SCB` and `DCB`, folds `ID` into `SCB` and `NVIC_STIR` into
+  `NVIC`, names `SysTick` `SYST`, drops the `VTOR.TBLBASE` and `AIRCR.VECTKEYSTAT` overlaps, makes
+  the NVIC active bit registers read-only and adds `ICTR`, `DHCSR`, `DCRSR`, `DCRDR` and the full
+  `DEMCR`. The Cortex-M3 has no `FPU` block and no lazy floating-point state, so `CFSR` loses
+  `MLSPERR` and `LSPERR`. `ID_ISAR2` is added again with `MemHint_instrs` at bits 7:4, the ST SVD
+  names that field `MultiAccessInt_instrs` twice. The sticky flags a read clears carry the read
+  action `clear` and `VALID` of the four `MPU_RBAR` registers is write-only, as on the Cortex-M4.
+  The resets are those of the Cortex-M3 TRM r2p0. RM0038 30.1, 30.2 and 30.6.3 give r2p0 for the L1
+  parts, the ST SVD says r1p1 and is wrong on `mpuPresent` as well. The family patch `stm32l1.toml`
+  sets `core.revision` to r2p0, so the machine reads `CPUID` 0x412FC230, and `ACTLR`, which exists
+  from r2p0, and the `CCR` reset 0x200 hold. `CPUID` is 0x410FC230 with the mask 0xFF0FFFF0 so the
+  variant and revision nibbles are undefined, the 13 `ID_` feature registers carry the TRM values,
+  inferred, the trace `PIDR2` and `PIDR3` are the CoreSight words of the TRM tables, `DEVID` is
+  0xCA1, inferred as on the Cortex-M4, and every register the TRM leaves unknown keeps reset mask
+  0. A local build of an L1 part reads `Core/Cortex-M3.svd` next to the vendor SVDs and raises
+  `MissingSource` naming the path without it.
+- `core/Cortex-M-trace-CM3.svd` authors `ITM`, `DWT` and `TPIU` from the Cortex-M3 TRM tables, the
+  ARMv7-M architecture manual and RM0038. It has the layout of the Cortex-M4 file: 32 stimulus ports
+  and one `TER`, four comparators, the TPIU registers of TRM Table 11-1 and no device type, and
+  `FSCR` claims no reset because RM0038 30.17.5 says the TPIU has no synchronization counter. The
+  `LAR` and `LSR` of the ITM and the TPIU are marked inferred in their descriptions.
 - The registers of the ST SVD lose the prefix of their peripheral, as in a vendor part, keeping
   the SVD spelling in `aliases`. The authored registers keep the manual spelling.
 - The list is sorted by base, then name. The pass refuses two peripherals of one name, a register
