@@ -8,7 +8,7 @@ machine is built from it and never from ad-hoc arguments.
 
 The native type is `part_description` in `native/include/popcorn/core/description.hpp`. It
 comes with `parse_description`, `load_description`, `dump_description`, `description_digest`
-and a JSON Schema from `description_json_schema`. `description_schema_version`, 2, is part of
+and a JSON Schema from `description_json_schema`. `description_schema_version`, 3, is part of
 the data, and the digest covers it, so a bump changes every digest. The JSON Schema is committed
 as `data/schema/part_description.schema.json` and `python/popcorn/stm32/description/_codegen.py`
 generates the Python dataclasses of `_model.py` from it. Do not edit `_model.py` by hand.
@@ -108,6 +108,43 @@ peripheral only.
 `share` names an IRQ by SVD name and a second peripheral that raises it, such as the STM32L4
 TIM15 on the `TIM1_BRK_TIM15` line its SVD lists under TIM1 only. Both peripherals then carry
 the number, and the core ORs their levels on the line.
+
+## Peripheral IRQ names
+
+A peripheral's `irqs` are objects, `{"number": 41, "name": "BRK"}`, in ascending number order.
+`number` is a `number` of the part's global `irqs`. `name` is local to the peripheral: upper-case
+ASCII matching `[A-Z_][A-Z0-9_]*`, unique within the peripheral, and the same on every part of a
+family, so a consumer lower-cases it into a type such as `tim1::interrupts::brk`. The builder
+names the lines and checks the alphabet and the uniqueness of every name, and the patch loader
+checks the alphabet of an `[irqs] names` rule at load. The native loader and the schema read any
+string. `name_peripheral_irqs` raises `DescriptionError` keyed `peripherals.<name>.irqs.<number>`
+for a name that fails. The rule, `local_irq_name` in `_irqs.py`, reads the peripheral name `P`, the global
+name `G` without its `_IRQn` suffix and the number of lines of the peripheral:
+
+- A peripheral with one line names it `IRQ`, whatever `G` is: `USART1`, `ADC1` on the STM32L4 where
+  `G` is `ADC1_2`, `TIM15` on the STM32L4 where `G` is `TIM1_BRK_TIM15`.
+- A peripheral with several lines names the line whose `G` equals `P` `IRQ`, such as `RCC`, `RTC`,
+  `ETH` and `FLASH`, and a line whose `G` starts with `P_` by the rest: `TIM1_UP` gives `UP`,
+  `I2C1_EV` gives `EV`, `GPDMA1_Channel12` gives `CHANNEL12`.
+- Any other line of a peripheral with several lines keeps `G` whole, which is how `EXTI` names
+  the lines it carries for other peripherals: `EXTI9_5`, `FMC`, `FPU`, `RTC_ALARM`.
+
+A line whose name the rule does not give is named by an `[irqs] names` rule of a patch. The rule
+gives the peripheral, the number and the name. The build refuses a rule whose peripheral does not
+hold the number, a name outside the alphabet and two rules for one peripheral and number:
+
+```toml
+[irqs]
+names = [
+  { peripheral = "TIM1", number = 24, name = "BRK" },
+  { peripheral = "TIM1", number = 25, name = "UP" },
+  { peripheral = "TIM1", number = 26, name = "TRG_COM" },
+]
+```
+
+The STM32L4 `TIM1` lines 24 to 26 are shared with `TIM15` to `TIM17`, and the STM32H562, H563 and
+H573 `I3C` lines 123 and 124 are `I3C1_EV` and `I3C1_ER`. `stm32l4.toml` and `stm32h56x.toml` name
+them, with the manual page in the file's `source`. A peripheral with no line has an empty `irqs`.
 
 ## Part matching
 
@@ -607,7 +644,9 @@ The lookup order of `popcorn.stm32.mcu(part)` is:
 The [Install](../guide/install.md) page shows the same order from the user side.
 
 `_golden.py` writes a canonical text dump of a description, one line per item. The dump and its
-digest file make a change of a shipped description visible in review.
+digest file make a change of a shipped description visible in review. The `peripheral_irqs` table
+has one `Q <peripheral> <number> <name>` line per line of every peripheral, so a change of which
+peripheral raises a line, or of its local name, moves its digest.
 
 ## Digests
 
