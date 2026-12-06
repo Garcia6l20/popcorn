@@ -541,3 +541,22 @@ def test_a_core_patch_register_with_no_reset_mask_is_refused_and_one_with_a_mask
     )
     added = next(r for r in named["SYST"].registers if r.name == "NEW")
     assert (added.reset, added.reset_mask) == (0, 0)
+
+
+def test_an_enabled_core_with_no_trace_svd_is_a_missing_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "CM33_patches.toml").write_text(SPLIT_PATCH, encoding="utf-8")
+    monkeypatch.setattr(_sources, "_CORE_DIR", tmp_path)
+    svd_dir = tmp_path / "svd"
+    (svd_dir / "Core").mkdir(parents=True)
+    (svd_dir / "Core" / "Cortex-M33.svd").write_text(ST_SVD, encoding="utf-8")
+    part = tmp_path / "part.svd"
+    part.write_text(_svd("CM33", ""), encoding="utf-8")
+    monkeypatch.setattr(_sources, "ENABLED", frozenset({"CM33"}))
+    with pytest.raises(MissingSource) as excinfo:
+        core_sources(part, [svd_dir])
+    assert (excinfo.value.key, excinfo.value.path) == (
+        "core_trace",
+        tmp_path / "Cortex-M-trace-CM33.svd",
+    )

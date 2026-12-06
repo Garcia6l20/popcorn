@@ -235,8 +235,12 @@ def _core_sources(
         return None, None, []
     core_svd = find_core_svd(cpu, _svd_dirs(svd_dirs))
     trace = _CORE_DIR / f"Cortex-M-trace-{cpu}.svd"
+    if not trace.is_file():
+        raise MissingSource(
+            "<package>", "core_trace", f"the authored trace SVD of {cpu} at {trace}", path=trace
+        )
     patches = load_patches(_core_files(), part=cpu, svd_name=core_svd.name)
-    return core_svd, trace if trace.is_file() else None, [loaded.path for loaded in patches]
+    return core_svd, trace, [loaded.path for loaded in patches]
 
 
 def read_db_part(mcu_db: Path, name: str) -> DbPart:

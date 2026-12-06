@@ -78,7 +78,8 @@ or a part whose SVD names none of them, gets `[]`.
   missing file raises `MissingSource` naming the path. The part SVD's `cpu/name` selects the core.
 - The package directory `python/popcorn/stm32/description/core` holds `<cpu>_patches.toml`, the
   core patch files, and `Cortex-M-trace-<cpu>.svd`, the authored SVD of the trace blocks. They
-  are package data, so they ship in the wheel and enter the builder digest.
+  are package data, so they ship in the wheel and enter the builder digest. An enabled core whose
+  `Cortex-M-trace-<cpu>.svd` is absent raises `MissingSource` with the key `core_trace`.
 - Each SVD peripheral becomes a `PeripheralDesc` with `ip` equal to its name, an empty
   `ip_version` and no cross rules or IRQs. Every register of the ST SVD that no `[[resets]]` rule
   sets gets `reset` 0 and `reset_mask` 0, because the ST SVD gives no mask and 0 is no evidence.
@@ -95,6 +96,15 @@ or a part whose SVD names none of them, gets `[]`.
   in `DCB` and `ICB`, and sets the resets the Cortex-M33 TRM and the Arm architecture manual state.
   A local build of a U5 or H5 part reads `Core/Cortex-M33.svd` next to the vendor SVDs and raises
   `MissingSource` naming the path without it.
+- `core/Cortex-M-trace-CM33.svd` authors the three trace blocks from the Cortex-M33 TRM tables, the
+  Arm architecture manual and the part reference manuals. `ITM` at 0xE0000000 has `STIM0` to
+  `STIM31`, one `TER` that `[[register_aliases]]` also names `TER0`, `TPR`, `TCR` and `LAR`. `DWT` at
+  0xE0001000 has four comparators. `TPIU` at 0xE0040000 has `SPPR`, `ACPR`, `FFCR` and the lock
+  registers. Each register states its reset and reset mask. A value the TRM leaves open is taken
+  from RM0456 and RM0481 where the two agree, and a conflict between the TRM and the RMs keeps the
+  TRM value and names the other in the register description. Mask 0 stands where no manual gives
+  a value, as for the counters. The `LAR` and `LSR` of the ITM and the TPIU are marked inferred
+  in their descriptions.
 - The registers of the ST SVD lose the prefix of their peripheral, as in a vendor part, keeping
   the SVD spelling in `aliases`. The authored registers keep the manual spelling.
 - The list is sorted by base, then name. The pass refuses two peripherals of one name, a register

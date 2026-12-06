@@ -479,3 +479,23 @@ registers = ["DEMCR", "DEMCR_NS"]
 fields = ["SDME"]
 acc = "read_only"
 source = "DDI0553B D1.2.37 DEMCR: SDME, bit [20], is read-only, the access edit of the register sets every field read/write"
+
+[[register_aliases]]
+peripherals = ["ITM"]
+aliases = { STIM0 = "ITM_STIM0", STIM1 = "ITM_STIM1", STIM2 = "ITM_STIM2", STIM3 = "ITM_STIM3", STIM4 = "ITM_STIM4", STIM5 = "ITM_STIM5", STIM6 = "ITM_STIM6", STIM7 = "ITM_STIM7", STIM8 = "ITM_STIM8", STIM9 = "ITM_STIM9", STIM10 = "ITM_STIM10", STIM11 = "ITM_STIM11", STIM12 = "ITM_STIM12", STIM13 = "ITM_STIM13", STIM14 = "ITM_STIM14", STIM15 = "ITM_STIM15", STIM16 = "ITM_STIM16", STIM17 = "ITM_STIM17", STIM18 = "ITM_STIM18", STIM19 = "ITM_STIM19", STIM20 = "ITM_STIM20", STIM21 = "ITM_STIM21", STIM22 = "ITM_STIM22", STIM23 = "ITM_STIM23", STIM24 = "ITM_STIM24", STIM25 = "ITM_STIM25", STIM26 = "ITM_STIM26", STIM27 = "ITM_STIM27", STIM28 = "ITM_STIM28", STIM29 = "ITM_STIM29", STIM30 = "ITM_STIM30", STIM31 = "ITM_STIM31", TER = "ITM_TER", TPR = "ITM_TPR", TCR = "ITM_TCR", LAR = "ITM_LAR", LSR = "ITM_LSR", ITCTRL = "ITM_ITCTRL", DEVARCH = "ITM_DEVARCH", DEVTYPE = "ITM_DEVTYPE", PIDR0 = "ITM_PIDR0", PIDR1 = "ITM_PIDR1", PIDR2 = "ITM_PIDR2", PIDR3 = "ITM_PIDR3", PIDR4 = "ITM_PIDR4", PIDR5 = "ITM_PIDR5", PIDR6 = "ITM_PIDR6", PIDR7 = "ITM_PIDR7", CIDR0 = "ITM_CIDR0", CIDR1 = "ITM_CIDR1", CIDR2 = "ITM_CIDR2", CIDR3 = "ITM_CIDR3" }
+source = "M33 TRM r1p0 Issue 08 Table 10-1 and DDI0553B D1.2: the manual spelling of the ITM registers"
+
+[[register_aliases]]
+peripherals = ["ITM"]
+aliases = { TER = "TER0" }
+source = "DDI0553B D1.2.161: ITM_TERn, n = 0 to 7, M33 TRM Table 10-1 lists the one ITM_TER, so TER0 is its first and only word"
+
+[[register_aliases]]
+peripherals = ["DWT"]
+prefix = "DWT_"
+source = "M33 TRM r1p0 Issue 08 Table 11-1 and DDI0553B D1.2: the manual spelling of the DWT registers"
+
+[[register_aliases]]
+peripherals = ["TPIU"]
+aliases = { SSPSR = "TPIU_SSPSR", CSPSR = "TPIU_CSPSR", ACPR = "TPIU_ACPR", SPPR = "TPIU_SPPR", FFSR = "TPIU_FFSR", FFCR = "TPIU_FFCR", PSCR = "TPIU_PSCR", ITCTRL = "TPIU_ITCTRL", CLAIMSET = "TPIU_CLAIMSET", CLAIMCLR = "TPIU_CLAIMCLR", LAR = "TPIU_LAR", LSR = "TPIU_LSR", DEVID = "TPIU_DEVID", DEVTYPE = "TPIU_DEVTYPE", PIDR0 = "TPIU_PIDR0", PIDR1 = "TPIU_PIDR1", PIDR2 = "TPIU_PIDR2", PIDR3 = "TPIU_PIDR3", PIDR4 = "TPIU_PIDR4", PIDR5 = "TPIU_PIDR5", PIDR6 = "TPIU_PIDR6", PIDR7 = "TPIU_PIDR7", CIDR0 = "TPIU_CIDR0", CIDR1 = "TPIU_CIDR1", CIDR2 = "TPIU_CIDR2", CIDR3 = "TPIU_CIDR3" }
+source = "M33 TRM r1p0 Issue 08 Table B-1 and DDI0553B D1.2: the manual spelling of the TPIU registers"
