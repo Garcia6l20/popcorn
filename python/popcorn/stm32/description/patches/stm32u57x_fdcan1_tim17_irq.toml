@@ -1,0 +1,10 @@
+format = 1
+source = "RM0456 Rev 7, 22.3 Table 186 STM32U5 series vector table: position 71 is the TIM17 global interrupt. The STM32U575 and STM32U585 SVDs list TIM17 71 under FDCAN1 as well as under TIM17"
+
+[match]
+parts = ["STM32U575*", "STM32U585*"]
+svd = ["STM32U575.svd", "STM32U585.svd"]
+
+[irqs]
+drop = ["TIM17"]
+add = [{ number = 71, name = "TIM17", peripheral = "TIM17" }]

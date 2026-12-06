@@ -1,0 +1,13 @@
+format = 1
+source = "RM0456 Rev 7, 22.3 Table 186 STM32U5 series vector table: position 39 FDCAN1_IT0 FDCAN1 interrupt 0 and position 40 FDCAN1_IT1 FDCAN1 interrupt 1. The STM32U5 SVDs list both under FDCAN1_RAM, the message RAM window at 0x4000AC00 of RM0456 Rev 7 2.3.2 Table 6, and none under FDCAN1"
+
+[match]
+parts = ["STM32U5*"]
+svd = ["STM32U5*.svd"]
+
+[irqs]
+drop = ["FDCAN1_IT0", "FDCAN1_IT1"]
+add = [
+  { number = 39, name = "FDCAN1_IT0", peripheral = "FDCAN1" },
+  { number = 40, name = "FDCAN1_IT1", peripheral = "FDCAN1" },
+]
