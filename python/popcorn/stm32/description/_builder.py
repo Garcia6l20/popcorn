@@ -24,7 +24,12 @@ from popcorn.stm32.description._cubemx import (
     read_rzone_facts,
 )
 from popcorn.stm32.description._errors import DescriptionError
-from popcorn.stm32.description._irqs import build_irq_table, read_cmsis_irqs
+from popcorn.stm32.description._irqs import (
+    build_irq_table,
+    irq_name_overrides,
+    name_peripheral_irqs,
+    read_cmsis_irqs,
+)
 from popcorn.stm32.description._model import (
     AdcPadDesc,
     AlternateDesc,
@@ -41,6 +46,7 @@ from popcorn.stm32.description._patches import (
     apply_alternate_adds,
     apply_alternate_drops,
     apply_patches,
+    irq_name_rules,
     load_patches,
     peripheral_owners,
 )
@@ -311,14 +317,15 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
         owners=peripheral_owners(loaded_patches),
     )
 
-    by_name = {p.name: p for p in target.peripherals}
     global_names = {irq.number: irq.name for irq in irq_table.irqs}
-    for name, numbers in irq_table.by_peripheral.items():
-        peripheral = by_name.get(name)
-        if peripheral is not None:
-            peripheral.irqs = [
-                PeripheralIrq(number=number, name=global_names[number]) for number in numbers
-            ]
+    overrides = irq_name_overrides(irq_name_rules(loaded_patches), irq_table.by_peripheral)
+    for peripheral in target.peripherals:
+        peripheral.irqs = name_peripheral_irqs(
+            peripheral.name,
+            irq_table.by_peripheral.get(peripheral.name, []),
+            global_names,
+            overrides.get(peripheral.name, {}),
+        )
 
     target.core.num_irqs = irq_table.num_irqs
 

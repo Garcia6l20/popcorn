@@ -6,8 +6,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from popcorn.stm32.description._errors import DescriptionError
-from popcorn.stm32.description._model import IrqDesc
-from popcorn.stm32.description._patches import PatchIrqs
+from popcorn.stm32.description._model import IrqDesc, PeripheralIrq
+from popcorn.stm32.description._patches import (
+    LOCAL_IRQ_NAME_RE,
+    IrqNameRule,
+    PatchIrqs,
+)
 from popcorn.stm32.description._svd import SvdDevice
 
 _COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -183,3 +187,69 @@ def build_irq_table(
         by_peripheral[name] = sorted(set(peripheral_irqs))
 
     return IrqTable(irqs=irqs, by_peripheral=by_peripheral, num_irqs=num_irqs, notes=notes)
+
+
+def local_irq_name(peripheral: str, global_name: str, *, lines: int) -> str:
+    """The name of one IRQ line local to its peripheral, upper-case. `IRQ` names the only line of
+    a peripheral, whatever its global name. A peripheral with several lines names a line after
+    the global name without `_IRQn`: `IRQ` when that is the peripheral's own name, the rest after
+    the `<peripheral>_` prefix when it has one, else the whole name, such as `EXTI9_5` or `FMC` on
+    `EXTI`. @p peripheral is the peripheral's name in the description, @p global_name the CMSIS name
+    of the line, such as `TIM1_UP_IRQn`, and @p lines how many lines the peripheral holds."""
+    if lines == 1:
+        return "IRQ"
+    stem = global_name.removesuffix("_IRQn").upper()
+    owner = peripheral.upper()
+    if stem == owner:
+        return "IRQ"
+    if stem.startswith(f"{owner}_"):
+        return stem[len(owner) + 1 :]
+    return stem
+
+
+def name_peripheral_irqs(
+    peripheral: str,
+    numbers: Sequence[int],
+    global_names: Mapping[int, str],
+    overrides: Mapping[int, str],
+) -> list[PeripheralIrq]:
+    """The lines of @p peripheral, one per number of @p numbers in that order, each named by
+    local_irq_name from its entry in @p global_names, or by its entry in @p overrides. No number
+    gives `[]`. DescriptionError keyed `peripherals.<peripheral>.irqs.<number>` for a name that
+    is not `[A-Z_][A-Z0-9_]*` or that another line of the peripheral has."""
+    lines: list[PeripheralIrq] = []
+    taken: set[str] = set()
+    for number in numbers:
+        name = overrides.get(number)
+        if name is None:
+            name = local_irq_name(peripheral, global_names[number], lines=len(numbers))
+        if LOCAL_IRQ_NAME_RE.fullmatch(name) is None or name in taken:
+            raise DescriptionError(
+                "irqs",
+                0,
+                f"peripherals.{peripheral}.irqs.{number}",
+                "a name matching [A-Z_][A-Z0-9_]*, unique in the peripheral",
+            )
+        taken.add(name)
+        lines.append(PeripheralIrq(number=number, name=name))
+    return lines
+
+
+def irq_name_overrides(
+    rules: Mapping[str, Mapping[int, IrqNameRule]], by_peripheral: Mapping[str, Sequence[int]]
+) -> dict[str, dict[int, str]]:
+    """The `[irqs] names` @p rules, each as the name it gives by peripheral and number.
+    DescriptionError in the file of the rule, keyed `irqs.names.<peripheral>.<number>`, for a
+    rule whose peripheral or number @p by_peripheral lacks."""
+    overrides: dict[str, dict[int, str]] = {}
+    for peripheral, numbered in rules.items():
+        for number, rule in numbered.items():
+            if number not in by_peripheral.get(peripheral, ()):
+                raise DescriptionError(
+                    rule.file,
+                    0,
+                    f"irqs.names.{peripheral}.{number}",
+                    f"a peripheral holding IRQ {number}",
+                )
+            overrides.setdefault(peripheral, {})[number] = rule.name
+    return overrides

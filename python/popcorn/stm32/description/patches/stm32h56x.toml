@@ -1,5 +1,5 @@
 format = 1
-source = "Port I and the FLASH_OPTSR_CUR delivery value of the STM32H562, H563 and H573. RM0481 Rev 5 Table 5 maps GPIOI on these parts, Tables 6 and 7 of the STM32H523, H533, H543 and H553 do not. The TIM field and IRQ spellings of the STM32H562, H563 and H573 SVDs, whose TIM2 to TIM5, TIM12 and TIM15 carry MMS1, MMS2, SMS_2 and TS_2 where the STM32H523 SVD spells MMS, MMS_1, SMS_1 and TS_1. stm32h503.toml and stm32h533.toml rename the STM32H503 TIM2 and TIM3 and the STM32H533 TIM12 spellings. TIM1 and TIM8 IRQ 41, 43, 65 and 67: the SVD names them TIM1_BRK_TERR_IERR, TIM1_TRG_COM_DIR_IDX, IM8_BRK_TERR_IERR (a typo) and TIM8_TRG_COM_DIR_IDX, RM0481 Rev 5, 17.3 Table 152 names them TIM1_BRK, TIM1_TRG_COM, TIM8_BRK and TIM8_TRG_COM as the CMSIS IRQn_Type does, dropped and added again the same way. USB IRQ 74: the SVD names it USB_FS, RM0481 Rev 5, 17.3 Table 152 and the CMSIS IRQn_Type USB_DRD_FS, dropped and added again under that name at the same number, so the line has one name with and without the CMSIS header."
+source = "Port I and the FLASH_OPTSR_CUR delivery value of the STM32H562, H563 and H573. RM0481 Rev 5 Table 5 maps GPIOI on these parts, Tables 6 and 7 of the STM32H523, H533, H543 and H553 do not. The TIM field and IRQ spellings of the STM32H562, H563 and H573 SVDs, whose TIM2 to TIM5, TIM12 and TIM15 carry MMS1, MMS2, SMS_2 and TS_2 where the STM32H523 SVD spells MMS, MMS_1, SMS_1 and TS_1. stm32h503.toml and stm32h533.toml rename the STM32H503 TIM2 and TIM3 and the STM32H533 TIM12 spellings. TIM1 and TIM8 IRQ 41, 43, 65 and 67: the SVD names them TIM1_BRK_TERR_IERR, TIM1_TRG_COM_DIR_IDX, IM8_BRK_TERR_IERR (a typo) and TIM8_TRG_COM_DIR_IDX, RM0481 Rev 5, 17.3 Table 152 names them TIM1_BRK, TIM1_TRG_COM, TIM8_BRK and TIM8_TRG_COM as the CMSIS IRQn_Type does, dropped and added again the same way. USB IRQ 74: the SVD names it USB_FS, RM0481 Rev 5, 17.3 Table 152 and the CMSIS IRQn_Type USB_DRD_FS, dropped and added again under that name at the same number, so the line has one name with and without the CMSIS header. Local IRQ names: RM0481 Rev 5, 17.3 Table 152 lists positions 123 and 124 as I3C1_EV, the I3C1 event interrupt, and I3C1_ER, the I3C1 error interrupt, so the local names rule gives I3C no prefix to strip and `[irqs] names` names them EV and ER."
 
 [match]
 parts = ["STM32H562*", "STM32H563*", "STM32H573*"]
@@ -41,6 +41,10 @@ add = [
   { number = 3, name = "RTC_S", peripheral = "RTC" },
   { number = 103, name = "FPU", peripheral = "EXTI" },
   { number = 119, name = "CEC", peripheral = "EXTI" },
+]
+names = [
+  { peripheral = "I3C", number = 123, name = "EV" },
+  { peripheral = "I3C", number = 124, name = "ER" },
 ]
 
 [[fields]]

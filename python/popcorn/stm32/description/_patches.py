@@ -165,13 +165,22 @@ class IrqShare:
 
 
 @dataclass(slots=True, kw_only=True)
+class IrqName:
+    peripheral: str
+    number: int
+    name: str
+
+
+@dataclass(slots=True, kw_only=True)
 class PatchIrqs:
     drop: list[str] | None = None
     add: list[IrqAdd] | None = None
     share: list[IrqShare] | None = None
+    names: list[IrqName] | None = None
 
 
 _SIGNAL_RE = re.compile(r"[a-z0-9_]+")
+LOCAL_IRQ_NAME_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 @dataclass(slots=True, kw_only=True)
@@ -404,6 +413,7 @@ def _patch_of(path: Path, entry: _ParsedFile) -> Patch:
     if entry.patch is None:
         patch = from_mapping(Patch, entry.data, file=str(path))
         _check_alternates(patch, str(path))
+        _check_irq_names(patch, str(path))
         entry.patch = patch
     return entry.patch
 
@@ -418,6 +428,14 @@ def _check_alternates(patch: Patch, file: str) -> None:
         if _SIGNAL_RE.fullmatch(rule.signal) is None:
             raise DescriptionError(
                 file, 0, f"alternates.add[{index}].signal", "a lower case signal name [a-z0-9_]+"
+            )
+
+
+def _check_irq_names(patch: Patch, file: str) -> None:
+    for index, rule in enumerate((patch.irqs.names if patch.irqs else None) or []):
+        if LOCAL_IRQ_NAME_RE.fullmatch(rule.name) is None:
+            raise DescriptionError(
+                file, 0, f"irqs.names[{index}].name", "a name matching [A-Z_][A-Z0-9_]*"
             )
 
 
@@ -543,6 +561,35 @@ def cmsis_suffix(patches: Sequence[LoadedPatch]) -> str | None:
             raise DescriptionError(file, 0, "cmsis", f"no other patch setting it, {found[1]} does")
         found = (rule.suffix, file)
     return found[0] if found is not None else None
+
+
+@dataclass(slots=True, frozen=True, kw_only=True)
+class IrqNameRule:
+    name: str
+    file: str
+
+
+def irq_name_rules(patches: Sequence[LoadedPatch]) -> dict[str, dict[int, IrqNameRule]]:
+    """The `[irqs] names` rules of @p patches by peripheral, then IRQ number, each with the file
+    that holds it. DescriptionError keyed `irqs.names[<index>]` for a second rule naming one
+    peripheral and number, in the same or another patch."""
+    rules: dict[str, dict[int, IrqNameRule]] = {}
+    for loaded in patches:
+        file = str(loaded.path)
+        for index, rule in enumerate(
+            (loaded.patch.irqs.names if loaded.patch.irqs else None) or []
+        ):
+            held = rules.setdefault(rule.peripheral, {})
+            earlier = held.get(rule.number)
+            if earlier is not None:
+                raise DescriptionError(
+                    file,
+                    0,
+                    f"irqs.names[{index}]",
+                    f"one rule for {rule.peripheral} {rule.number}, {earlier.file} has one",
+                )
+            held[rule.number] = IrqNameRule(name=rule.name, file=file)
+    return rules
 
 
 def _selector_targets(
@@ -1820,7 +1867,8 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
     names it. A fields rule with `width`, `on_write`, `on_read` or `acc` sets it on the named fields
     of the named peripheral and each of its aliases, and refuses an alias in `instances`. The report
     counts each field of the peripheral and of each alias per property in `fields_touched`, and each
-    base field once in `fields_dropped`, `fields_renamed` and `fields_added`. Validates every rule
+    base field once in `fields_dropped`, `fields_renamed` and `fields_added`. The builder applies an
+    `[irqs] names` rule once the peripherals' IRQs are known. Validates every rule
     before mutating @p target: an error leaves it exactly as it was."""
     peripherals = copy.deepcopy(target.peripherals)
     irqs = copy.deepcopy(target.irqs)
