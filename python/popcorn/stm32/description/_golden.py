@@ -5,6 +5,7 @@ Table format, one line per item, in description order (already deterministic, sp
   R periph reg offset width access reset mask nfields alternate_of aliases
   F periph reg field lsb width access on_write on_read
   I number name
+  Q periph number name
   A periph pin af signal
   G name start size kind read write execute secure physical content
   C cpu revision fpu fpu_double mpu mpu_regions mpu_regions_secure sau_regions trustzone dsp
@@ -25,7 +26,16 @@ from typing import TypedDict, cast
 from popcorn.stm32.description._model import AdcPadDesc, PadRole, PartDescription
 from popcorn.stm32.description._patches import PatchReport
 
-_TABLES = ("peripherals", "registers", "fields", "regions", "irqs", "core", "alternates")
+_TABLES = (
+    "peripherals",
+    "registers",
+    "fields",
+    "regions",
+    "irqs",
+    "peripheral_irqs",
+    "core",
+    "alternates",
+)
 
 
 class GoldenCountsDict(TypedDict):
@@ -46,6 +56,7 @@ class GoldenTablesDict(TypedDict):
     fields: str
     regions: str
     irqs: str
+    peripheral_irqs: str
     core: str
     alternates: str
 
@@ -110,6 +121,13 @@ def _dump_irqs(description: PartDescription) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _dump_peripheral_irqs(description: PartDescription) -> str:
+    lines = [
+        f"Q {p.name} {irq.number} {irq.name}" for p in description.peripherals for irq in p.irqs
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _dump_alternates(description: PartDescription) -> str:
     lines = [
         f"A {p.name} {a.pin} {a.af} {a.signal}"
@@ -152,14 +170,15 @@ _DUMPERS = {
     "fields": _dump_fields,
     "regions": _dump_regions,
     "irqs": _dump_irqs,
+    "peripheral_irqs": _dump_peripheral_irqs,
     "core": _dump_core,
     "alternates": _dump_alternates,
 }
 
 
 def canonical_dumps(description: PartDescription) -> dict[str, str]:
-    """The seven canonical text tables of @p description, keyed peripherals/registers/fields/
-    regions/irqs/core/alternates."""
+    """The eight canonical text tables of @p description, keyed peripherals/registers/fields/
+    regions/irqs/peripheral_irqs/core/alternates."""
     return {name: _DUMPERS[name](description) for name in _TABLES}
 
 

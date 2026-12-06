@@ -20,13 +20,14 @@ pytestmark = pytest.mark.timeout(120)
 @pytest.mark.parametrize("part", COUNTS)
 def test_fdcan1_owns_lines_39_and_40_and_tim17_alone_line_71(part: str) -> None:
     description = build_description_with_report(find_sources(part))[0]
-    irqs = {p.name: list(p.irqs) for p in description.peripherals}
-    assert irqs["FDCAN1"] == [39, 40]
+    irqs = {p.name: [(line.number, line.name) for line in p.irqs] for p in description.peripherals}
+    assert irqs["FDCAN1"] == [(39, "IT0"), (40, "IT1")]
     assert irqs["FDCAN1_RAM"] == []
     assert irqs["SEC_FDCAN1"] == []
     assert irqs["SEC_FDCAN1_RAM"] == []
-    assert irqs["TIM17"] == [71]
-    assert [name for name, lines in irqs.items() if 71 in lines] == ["TIM17"]
+    assert irqs["TIM17"] == [(71, "IRQ")]
+    holders = [name for name, lines in irqs.items() if any(n == 71 for n, _ in lines)]
+    assert holders == ["TIM17"]
     names = {irq.number: irq.name for irq in description.irqs}
     assert (names[39], names[40], names[71]) == ("FDCAN1_IT0_IRQn", "FDCAN1_IT1_IRQn", "TIM17_IRQn")
     assert len(description.irqs) == COUNTS[part][6]

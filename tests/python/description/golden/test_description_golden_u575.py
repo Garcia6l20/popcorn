@@ -60,5 +60,6 @@ def test_dump_diffs_against_a_tweaked_register_are_isolated_to_registers(
     assert dumps["registers"].startswith("R ")
     assert dumps["fields"].startswith("F ")
     assert dumps["irqs"].startswith("I ")
+    assert dumps["peripheral_irqs"].startswith("Q ")
     assert dumps["regions"].startswith("G ")
     assert dumps["core"].startswith("C ")

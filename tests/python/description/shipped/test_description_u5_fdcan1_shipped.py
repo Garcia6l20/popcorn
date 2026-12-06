@@ -11,15 +11,15 @@ from .composed import composed
 PARTS = [n for n in shipped_names() if n.startswith(("STM32U575", "STM32U585"))]
 
 
-def _irqs(part: str) -> dict[str, list[int]]:
+def _irqs(part: str) -> dict[str, list[tuple[int, str]]]:
     peripherals = cast(list[dict[str, Any]], json.loads(composed(part))["peripherals"])
-    return {p["name"]: cast(list[int], p["irqs"]) for p in peripherals}
+    return {p["name"]: [(line["number"], line["name"]) for line in p["irqs"]] for p in peripherals}
 
 
 @pytest.mark.parametrize("part", PARTS)
 def test_the_shipped_fdcan1_owns_lines_39_and_40(part: str) -> None:
     irqs = _irqs(part)
-    assert irqs["FDCAN1"] == [39, 40]
+    assert irqs["FDCAN1"] == [(39, "IT0"), (40, "IT1")]
     assert irqs["FDCAN1_RAM"] == []
     assert irqs["SEC_FDCAN1"] == []
     assert irqs["SEC_FDCAN1_RAM"] == []
@@ -28,5 +28,6 @@ def test_the_shipped_fdcan1_owns_lines_39_and_40(part: str) -> None:
 @pytest.mark.parametrize("part", PARTS)
 def test_the_shipped_tim17_alone_owns_line_71(part: str) -> None:
     irqs = _irqs(part)
-    assert irqs["TIM17"] == [71]
-    assert [name for name, lines in irqs.items() if 71 in lines] == ["TIM17"]
+    assert irqs["TIM17"] == [(71, "IRQ")]
+    holders = [name for name, lines in irqs.items() if any(n == 71 for n, _ in lines)]
+    assert holders == ["TIM17"]
