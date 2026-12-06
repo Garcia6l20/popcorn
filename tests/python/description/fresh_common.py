@@ -20,7 +20,7 @@ H5_PREFIX = "STM32H5"
 L1_PREFIX = "STM32L1"
 L4_PREFIX = "STM32L4"
 
-EXTERNAL_SOURCES = ("svd", "mcu_db", "cmsis_header", "gpio_modes")
+EXTERNAL_SOURCES = ("svd", "mcu_db", "cmsis_header", "gpio_modes", "core_svd")
 """Source digests of files popcorn does not own. A difference there means another ST install,
 not a stale shipped file."""
 
@@ -47,12 +47,15 @@ def check_fresh(name: str) -> None:
         pytest.skip(f"{name} sources not found: {exc}")
     local = compute_source_digests(sources)
     shipped_sources = sources_of(name)
+    patch_keys = ("patch:", "core_patch:")
     stale = [
-        key for key in local if key.startswith("patch:") and local[key] != shipped_sources.get(key)
+        key
+        for key in local
+        if key.startswith(patch_keys) and local[key] != shipped_sources.get(key)
     ]
     assert not stale, f"{name}: shipped patch digests differ, rerun ship: {stale}"
-    assert {k for k in shipped_sources if k.startswith("patch:")} == {
-        k for k in local if k.startswith("patch:")
+    assert {k for k in shipped_sources if k.startswith(patch_keys)} == {
+        k for k in local if k.startswith(patch_keys)
     }
     differing = [key for key in EXTERNAL_SOURCES if local.get(key) != shipped_sources.get(key)]
     if differing:

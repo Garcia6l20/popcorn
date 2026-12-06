@@ -67,6 +67,35 @@ The built description is cached as JSON under `$XDG_CACHE_HOME/popcorn/mcu`, key
 the core, the schema version, the generator string and the digests of the resolved sources
 in `_cache.py`.
 
+## The core pass
+
+`_core_peripherals.py` builds `core_peripherals` for the cores in its `ENABLED` set, from the ST
+core SVD of the part's core and the authored trace SVD of this package. A core outside the set,
+or a part whose SVD names none of them, gets `[]`.
+
+- The ST core SVD is `Core/<Cortex-M33|Cortex-M4|Cortex-M3>.svd` under the first SVD directory
+  that holds it, searched in the order of the part SVD directories, CubeCLT before CubeIDE. A
+  missing file raises `MissingSource` naming the path. The part SVD's `cpu/name` selects the core.
+- The package directory `python/popcorn/stm32/description/core` holds `<cpu>_patches.toml`, the
+  core patch files, and `Cortex-M-trace-<cpu>.svd`, the authored SVD of the trace blocks. They
+  are package data, so they ship in the wheel and enter the builder digest.
+- Each SVD peripheral becomes a `PeripheralDesc` with `ip` equal to its name, an empty
+  `ip_version` and no cross rules or IRQs. Every register of the ST SVD that no `[[resets]]` rule
+  sets gets `reset` 0 and `reset_mask` 0, because the ST SVD gives no mask and 0 is no evidence.
+  A register of the authored SVD keeps the reset it states and must state a `resetMask`, on the
+  register or on a cluster, peripheral or device above it.
+- The patch engine of the part patches applies the core patch files whose `[match]` selects the
+  core name, such as `parts = ["CM33"]`. A core patch holds no `[core]`, `[irqs]`, `[alternates]`,
+  `[memory]`, `[signature]` or `[cmsis]` table, and every `[[registers]]` rule of it states its
+  `reset_mask`. The vendor patches of `patches/` are not read.
+- The registers of the ST SVD lose the prefix of their peripheral, as in a vendor part, keeping
+  the SVD spelling in `aliases`. The authored registers keep the manual spelling.
+- The list is sorted by base, then name. The pass refuses two peripherals of one name, a register
+  that ends past its peripheral's `size`, fields that cover a bit twice, two registers of one
+  peripheral whose bytes overlap with no `alternate_of` link, and a register whose bytes overlap a
+  register of another peripheral. Spans are absolute, base plus offset, so the window of a
+  peripheral may hold the window of another, as an `_NS` bank at +0x20000 does.
+
 ## Peripheral drops, renames and merges
 
 A `[peripherals]` table removes SVD peripherals or gives them another name:
@@ -110,6 +139,42 @@ register of `into` or of another merged peripheral, or ends past `size`. The pat
 merged peripherals in `peripherals_merged`. A merge belongs in a patch whose `[match]` covers only
 the parts that carry the block: a part that drops the split peripherals refuses a merge naming
 them.
+
+A `[[peripheral_splits]]` rule cuts one peripheral into parts by absolute register address:
+
+```toml
+[[peripheral_splits]]
+peripheral = "NVIC"
+drop_rest = true
+source = "DDI0553B D1.1: the NVIC block starts at 0xE000E100"
+
+[[peripheral_splits.parts]]
+name = "ICB"
+base = 0xE000E000
+size = 0x60
+
+[[peripheral_splits.parts]]
+name = "NVIC"
+base = 0xE000E100
+size = 0x400
+```
+
+Splits run after the drops and renames and before the merges, in file order. Each register of
+`peripheral` goes to the part whose window holds its bytes at the peripheral's base plus its
+offset, and its offset becomes the distance from the part's base. The peripheral is replaced by
+its parts in the order the rule lists them. A part may keep the name of the peripheral, and then
+keeps its IRQs, the other parts have none, so a peripheral with IRQs needs a part of its own name.
+A register in no part is an error unless `drop_rest` is set, which drops it. The build raises
+`DescriptionError` keyed `peripheral_splits[<n>]` when `peripheral` is no peripheral at that point,
+has an alias or cross rules, no part keeps the name of a peripheral with IRQs, no part is listed,
+the parts overlap or repeat a name or take the name of another peripheral, a register crosses the
+edge of a part, or an `alternate_of` link ends in another part or a dropped register. The patch
+report counts the rules in `peripherals_split`.
+
+A `[[resets]]` and a `[[registers]]` rule take an optional `reset_mask`, the bits of `reset` that
+are defined. Without it the whole register is defined. A `reset` bit outside the mask raises
+`DescriptionError` keyed `resets[<n>].reset` and a mask wider than the register keyed
+`resets[<n>].reset_mask`, and the same under `registers[<n>]`.
 
 An `[irqs]` rule drops an interrupt by SVD name, then adds one by number to a peripheral. An add
 with no `peripheral` gives a number and a name that no peripheral owns, for a peripheral the SVD

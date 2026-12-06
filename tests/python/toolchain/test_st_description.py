@@ -80,6 +80,16 @@ def test_the_build_probe_builds_an_unshipped_l1_part_with_the_cmsis_irq_names(
     assert irqs[22] == "COMP_IRQn"
 
 
+def test_package_data_includes_the_core_patch_and_the_authored_svd(tmp_path: Path) -> None:
+    core = tmp_path / "stm32" / "description" / "core"
+    core.mkdir(parents=True)
+    files = [core / "CM33_patches.toml", core / "Cortex-M-trace-CM33.svd"]
+    for file in files:
+        file.write_text("x")
+    (core / "notes.md").write_text("x")
+    assert package_files(tmp_path) == files
+
+
 def test_package_data_includes_shipped_layers(tmp_path: Path) -> None:
     data = tmp_path / "stm32" / "data"
     data.mkdir(parents=True)

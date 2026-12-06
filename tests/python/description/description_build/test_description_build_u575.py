@@ -7,11 +7,7 @@ from typing import cast
 import jsonschema.validators
 import pytest
 from popcorn.stm32.description._binder import dump_json, load_json
-from popcorn.stm32.description._builder import (
-    bare_register_names,
-    build_description,
-    resolve_ip,
-)
+from popcorn.stm32.description._builder import build_description, resolve_ip
 from popcorn.stm32.description._errors import DescriptionError
 from popcorn.stm32.description._model import (
     Access,
@@ -21,6 +17,7 @@ from popcorn.stm32.description._model import (
     PeripheralDesc,
     RegisterDesc,
 )
+from popcorn.stm32.description._register_names import bare_register_names
 from popcorn.stm32.description._sources import Sources
 
 SCHEMA_PATH = Path(__file__).parents[4] / "data" / "schema" / "part_description.schema.json"

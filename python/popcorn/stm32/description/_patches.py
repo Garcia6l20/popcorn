@@ -109,6 +109,21 @@ class PeripheralMerge:
 
 
 @dataclass(slots=True, kw_only=True)
+class SplitPart:
+    name: str
+    base: int = field(metadata={"minimum": 0, "maximum": 4294967295})
+    size: int = field(metadata={"minimum": 1, "maximum": 4294967295})
+
+
+@dataclass(slots=True, kw_only=True)
+class PeripheralSplit:
+    peripheral: str
+    parts: list[SplitPart]
+    source: str = field(metadata={"min_length": 1})
+    drop_rest: bool | None = None
+
+
+@dataclass(slots=True, kw_only=True)
 class PatchEeprom:
     start: int = field(metadata={"minimum": 0, "maximum": 4294967295})
     controller: str | None = None
@@ -270,6 +285,7 @@ class RegisterAdd:
     acc: Access
     fields: list[AddedField]
     source: str
+    reset_mask: int | None = field(default=None, metadata={"minimum": 0, "maximum": 4294967295})
 
 
 @dataclass(slots=True, kw_only=True)
@@ -285,6 +301,7 @@ class ResetSet:
     register: str
     reset: int = field(metadata={"minimum": 0, "maximum": 4294967295})
     source: str
+    reset_mask: int | None = field(default=None, metadata={"minimum": 0, "maximum": 4294967295})
 
 
 @dataclass(slots=True, kw_only=True)
@@ -304,6 +321,7 @@ class Patch:
     aliases: PatchAliases | None = None
     ip: PatchIp | None = None
     peripherals: PatchPeripherals | None = None
+    peripheral_splits: list[PeripheralSplit] | None = None
     peripheral_merges: list[PeripheralMerge] | None = None
     irqs: PatchIrqs | None = None
     alternates: PatchAlternates | None = None
@@ -337,6 +355,7 @@ class PatchReport:
     peripherals_dropped: int = 0
     peripherals_renamed: int = 0
     peripherals_merged: int = 0
+    peripherals_split: int = 0
     ip_renamed: int = 0
     ip_renames_skipped: int = 0
     ip_versions_set: int = 0
@@ -943,12 +962,18 @@ def _apply_reset(
         raise DescriptionError(file, 0, f"{key}.register", f"a register of {peripheral.name}")
     if rule.reset >> register.width:
         raise DescriptionError(file, 0, f"{key}.reset", f"a value of {register.width} bits")
+    full = (1 << register.width) - 1
+    mask = full if rule.reset_mask is None else rule.reset_mask
+    if mask & ~full:
+        raise DescriptionError(file, 0, f"{key}.reset_mask", f"a mask of {register.width} bits")
+    if rule.reset & ~mask:
+        raise DescriptionError(file, 0, f"{key}.reset", "no bit outside reset_mask")
     for target in peripherals.values():
         if target is peripheral or target.alias_of == peripheral.name:
             for candidate in target.registers:
                 if candidate.name == rule.register:
                     candidate.reset = rule.reset
-                    candidate.reset_mask = (1 << candidate.width) - 1
+                    candidate.reset_mask = mask
     report.resets_set += 1
 
 
@@ -970,6 +995,12 @@ def _apply_register_add(
         )
     if rule.reset >> rule.width:
         raise DescriptionError(file, 0, f"{key}.reset", f"a value of {rule.width} bits")
+    full = (1 << rule.width) - 1
+    mask = full if rule.reset_mask is None else rule.reset_mask
+    if mask & ~full:
+        raise DescriptionError(file, 0, f"{key}.reset_mask", f"a mask of {rule.width} bits")
+    if rule.reset & ~mask:
+        raise DescriptionError(file, 0, f"{key}.reset", "no bit outside reset_mask")
     for register in peripheral.registers:
         if register.name == rule.name:
             raise DescriptionError(file, 0, f"{key}.name", f"a name not used in {peripheral.name}")
@@ -999,7 +1030,7 @@ def _apply_register_add(
         offset=rule.offset,
         width=rule.width,
         reset=rule.reset,
-        reset_mask=(1 << rule.width) - 1,
+        reset_mask=mask,
         acc=rule.acc,
         fields=[
             FieldDesc(
@@ -1534,6 +1565,95 @@ def _apply_peripheral_merge(
     report.peripherals_merged += len(merged)
 
 
+def _apply_peripheral_split(
+    rule: PeripheralSplit,
+    peripherals: list[PeripheralDesc],
+    report: PatchReport,
+    *,
+    file: str,
+    key: str,
+) -> None:
+    by_name = {p.name: p for p in peripherals}
+    source = by_name.get(rule.peripheral)
+    if source is None:
+        raise DescriptionError(file, 0, f"{key}.peripheral", "a peripheral of the description")
+    if source.alias_of is not None or any(p.alias_of == source.name for p in peripherals):
+        raise DescriptionError(file, 0, f"{key}.peripheral", "a peripheral with no alias")
+    if source.cross_rules:
+        raise DescriptionError(file, 0, f"{key}.peripheral", "a peripheral with no cross rules")
+    if not rule.parts:
+        raise DescriptionError(file, 0, f"{key}.parts", "at least one part")
+    if source.irqs and all(part.name != source.name for part in rule.parts):
+        raise DescriptionError(
+            file, 0, f"{key}.parts", f"a part named {source.name}, which keeps its IRQs"
+        )
+    for index, part in enumerate(rule.parts):
+        part_key = f"{key}.parts[{index}]"
+        if part.name != source.name and part.name in by_name:
+            raise DescriptionError(file, 0, f"{part_key}.name", "a name no peripheral has")
+        for earlier in rule.parts[:index]:
+            if part.name == earlier.name:
+                raise DescriptionError(file, 0, f"{part_key}.name", "each name once")
+            if part.base < earlier.base + earlier.size and earlier.base < part.base + part.size:
+                raise DescriptionError(
+                    file, 0, f"{part_key}.base", f"a window clear of {earlier.name}"
+                )
+    holder: dict[str, int] = {}
+    for register in source.registers:
+        start = source.base + register.offset
+        end = start + max(register.width // 8, 1)
+        inside = [
+            index
+            for index, part in enumerate(rule.parts)
+            if part.base <= start and end <= part.base + part.size
+        ]
+        if inside:
+            holder[register.name] = inside[0]
+        elif any(start < part.base + part.size and part.base < end for part in rule.parts):
+            raise DescriptionError(
+                file, 0, f"{key}.parts", f"{register.name} at {start:#x} inside one part"
+            )
+        elif not rule.drop_rest:
+            raise DescriptionError(
+                file,
+                0,
+                f"{key}.peripheral",
+                f"{register.name} at {start:#x} inside a part, or drop_rest",
+            )
+    for register in source.registers:
+        link = register.alternate_of
+        if (
+            link is not None
+            and register.name in holder
+            and holder.get(link) != holder[register.name]
+        ):
+            raise DescriptionError(
+                file, 0, f"{key}.parts", f"{register.name} in the part of {link}"
+            )
+    pieces: list[PeripheralDesc] = []
+    for index, part in enumerate(rule.parts):
+        registers = [
+            replace(copy.deepcopy(register), offset=source.base + register.offset - part.base)
+            for register in source.registers
+            if holder.get(register.name) == index
+        ]
+        pieces.append(
+            PeripheralDesc(
+                name=part.name,
+                ip=part.name if source.ip == source.name else source.ip,
+                ip_version=source.ip_version,
+                base=part.base,
+                size=part.size,
+                registers=sorted(registers, key=lambda r: r.offset),
+                cross_rules=[],
+                irqs=copy.deepcopy(source.irqs) if part.name == source.name else [],
+            )
+        )
+    at = peripherals.index(source)
+    peripherals[at : at + 1] = pieces
+    report.peripherals_split += 1
+
+
 def peripheral_owners(patches: Sequence[LoadedPatch]) -> dict[str, str | None]:
     """Maps each SVD peripheral name that a `[peripherals]` drop or rename or a
     `[[peripheral_merges]]` rule of @p patches touches to the name of the peripheral holding it
@@ -1851,7 +1971,10 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
     naming a dropped peripheral fails as naming an unknown one. An `[ip] versions` glob matches
     the instance names after every `[peripherals] renames`, and a glob matching nothing is an
     error. A peripheral rename lands before the aliases, so the alias rule pairs the new name with
-    its base, and a later rule names the new name. Peripheral merges run next, in file order. A
+    its base, and a later rule names the new name. Peripheral splits run next, in file order. A
+    split cuts the registers of one peripheral into parts by absolute address, rebases their
+    offsets to each part and replaces the peripheral by the parts in the order the rule lists them,
+    so a later rule names a part. Peripheral merges run after the splits, in file order. A
     merge names its `into` and merged peripherals as the drops and renames leave them, moves the
     registers of each merged peripheral into `into` at their offset plus the distance between the
     two bases, moves their IRQs, removes them and sets the size of `into`, so a later rule names
@@ -1885,6 +2008,12 @@ def apply_patches(patches: Sequence[LoadedPatch], target: PatchTarget) -> PatchR
         peripherals,
         report,
     )
+
+    for loaded in patches:
+        for j, rule in enumerate(loaded.patch.peripheral_splits or []):
+            _apply_peripheral_split(
+                rule, peripherals, report, file=str(loaded.path), key=f"peripheral_splits[{j}]"
+            )
 
     for loaded in patches:
         for j, rule in enumerate(loaded.patch.peripheral_merges or []):

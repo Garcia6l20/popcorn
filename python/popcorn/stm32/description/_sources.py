@@ -11,6 +11,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from popcorn._errors import absent
+from popcorn.stm32.description._core_peripherals import (
+    ENABLED,
+    find_core_svd,
+    part_cpu,
+)
 from popcorn.stm32.description._cubemx import (
     DbPart,
     die_ips,
@@ -33,6 +38,7 @@ from popcorn.stm32.description._patches import (
 )
 
 _PATCHES_DIR = Path(__file__).parent / "patches"
+_CORE_DIR = Path(__file__).parent / "core"
 _RZONE_FACTS_DIR = Path(__file__).parent / "rzone"
 
 _CORE_SUFFIX_RE = re.compile(r"_CM[0-9][A-Za-z0-9]*$")
@@ -53,7 +59,9 @@ class Sources:
     set is a DescriptionError at build time. `die_ip` maps each instance `mcu_db` does not list
     to the part file of the die reference that gives its IP identity, see die_ip_sources.
     `pad_reference` is the part file whose pin list gives the ADC channel pads, see
-    pad_reference."""
+    pad_reference. `core_svd`, `core_trace` and `core_patches` are the ST core SVD, the authored
+    trace SVD and the core patch files of the part's core, None and empty for a core outside
+    `_core_peripherals.ENABLED`."""
 
     part: str
     svd: Path
@@ -65,6 +73,9 @@ class Sources:
     rzone_facts: Path | None = None
     die_ip: Mapping[str, Path] = field(default_factory=dict[str, Path])
     pad_reference: Path | None = None
+    core_svd: Path | None = None
+    core_trace: Path | None = None
+    core_patches: list[Path] = field(default_factory=list[Path])
 
 
 def _version_key(path: Path) -> tuple[int, ...]:
@@ -206,6 +217,26 @@ def _patch_files() -> list[Path]:
     if not _PATCHES_DIR.is_dir():
         return []
     return sorted(_PATCHES_DIR.glob("*.toml"))
+
+
+def _core_files() -> list[Path]:
+    if not _CORE_DIR.is_dir():
+        return []
+    return sorted(_CORE_DIR.glob("*.toml"))
+
+
+def _core_sources(
+    svd_path: Path, svd_dirs: Sequence[Path]
+) -> tuple[Path | None, Path | None, list[Path]]:
+    if not ENABLED:
+        return None, None, []
+    cpu = part_cpu(svd_path)
+    if cpu not in ENABLED:
+        return None, None, []
+    core_svd = find_core_svd(cpu, _svd_dirs(svd_dirs))
+    trace = _CORE_DIR / f"Cortex-M-trace-{cpu}.svd"
+    patches = load_patches(_core_files(), part=cpu, svd_name=core_svd.name)
+    return core_svd, trace if trace.is_file() else None, [loaded.path for loaded in patches]
 
 
 def read_db_part(mcu_db: Path, name: str) -> DbPart:
@@ -540,6 +571,7 @@ def find_sources(
     )
     if cmsis_header_path is None and require_cmsis_header:
         raise _missing_cmsis_header(refname, search, suffix)
+    core_svd, core_trace, core_patches = _core_sources(svd_path, search.svd_dirs)
 
     return Sources(
         part=refname,
@@ -552,6 +584,9 @@ def find_sources(
         rzone_facts=facts,
         die_ip=die_ip_sources(db_part, mcu_db, svd_path, core=core, search=search),
         pad_reference=pad_reference(db_part, mcu_db),
+        core_svd=core_svd,
+        core_trace=core_trace,
+        core_patches=core_patches,
     )
 
 
@@ -598,6 +633,7 @@ def pin_data_sources(
     cmsis_header_path = (
         cmsis_header if cmsis_header is not None else _cmsis_header_path(refname, search, suffix)
     )
+    core_svd, core_trace, core_patches = _core_sources(svd_path, search.svd_dirs)
     return Sources(
         part=refname,
         svd=svd_path,
@@ -609,6 +645,9 @@ def pin_data_sources(
         rzone_facts=facts,
         die_ip=die_ip_sources(db_part, mcu_db, svd_path, core=core, search=search),
         pad_reference=pad_reference(db_part, mcu_db),
+        core_svd=core_svd,
+        core_trace=core_trace,
+        core_patches=core_patches,
     )
 
 
@@ -619,7 +658,8 @@ def _sha256_bytes(data: bytes) -> str:
 def compute_source_digests(sources: Sources) -> dict[str, str]:
     """SHA-256 hex digest of each of @p sources's files, keyed svd and mcu_db, rzone when set
     or else rzone_facts when set, cmsis_header and gpio_modes when present, patch:<file name>
-    per patch file, die_ip:<instance> per die_ip entry and pad_reference when set."""
+    per patch file, die_ip:<instance> per die_ip entry, pad_reference when set, core_svd and
+    core_trace when set and core_patch:<file name> per core patch file."""
     digests = {
         "svd": _sha256_bytes(sources.svd.read_bytes()),
         "mcu_db": _sha256_bytes(sources.mcu_db.read_bytes()),
@@ -638,6 +678,12 @@ def compute_source_digests(sources: Sources) -> dict[str, str]:
         digests[f"die_ip:{instance}"] = _sha256_bytes(donor_path.read_bytes())
     if sources.pad_reference is not None:
         digests["pad_reference"] = _sha256_bytes(sources.pad_reference.read_bytes())
+    if sources.core_svd is not None:
+        digests["core_svd"] = _sha256_bytes(sources.core_svd.read_bytes())
+    if sources.core_trace is not None:
+        digests["core_trace"] = _sha256_bytes(sources.core_trace.read_bytes())
+    for core_patch in sources.core_patches:
+        digests[f"core_patch:{core_patch.name}"] = _sha256_bytes(core_patch.read_bytes())
     return digests
 
 
@@ -648,15 +694,27 @@ def facts_path(part: DbPart) -> Path:
 
 
 def builder_digest() -> str:
-    """SHA-256 over this package's own .py files, patches/*.toml and rzone/*.toml bytes, sorted
-    path order, so a builder edit invalidates the cache without a version bump."""
+    """SHA-256 over this package's own .py files, patches/*.toml, rzone/*.toml, core/*.toml and
+    core/*.svd bytes, sorted path order, so a builder edit invalidates the cache without a version
+    bump."""
     package_dir = Path(__file__).parent
     paths = sorted(
-        {*package_dir.rglob("*.py"), *_PATCHES_DIR.glob("*.toml"), *_RZONE_FACTS_DIR.glob("*.toml")}
+        {
+            *package_dir.rglob("*.py"),
+            *_PATCHES_DIR.glob("*.toml"),
+            *_RZONE_FACTS_DIR.glob("*.toml"),
+            *_CORE_DIR.glob("*.toml"),
+            *_CORE_DIR.glob("*.svd"),
+        }
     )
     hasher = hashlib.sha256()
     for path in paths:
-        hasher.update(str(path.relative_to(package_dir)).encode())
+        label = (
+            path.relative_to(package_dir)
+            if path.is_relative_to(package_dir)
+            else Path(path.parent.name, path.name)
+        )
+        hasher.update(str(label).encode())
         hasher.update(path.read_bytes())
     return hasher.hexdigest()
 

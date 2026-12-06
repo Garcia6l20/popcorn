@@ -10,6 +10,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from popcorn.stm32.description._adc_banks import bank_b_pads, bonded_bank_b, unbonded_pads
+from popcorn.stm32.description._core_peripherals import (
+    ENABLED,
+    CoreSources,
+    build_core_peripherals,
+)
 from popcorn.stm32.description._cubemx import (
     DbIp,
     DbPart,
@@ -50,6 +55,7 @@ from popcorn.stm32.description._patches import (
     load_patches,
     peripheral_owners,
 )
+from popcorn.stm32.description._register_names import ancestors, bare_register_names
 from popcorn.stm32.description._sources import (
     Sources,
     compute_source_digests,
@@ -60,7 +66,6 @@ from popcorn.stm32.description._svd import expand_svd
 
 _LOG = logging.getLogger("popcorn")
 _GPIO_PORT_RE = re.compile(r"GPIO([A-Z])")
-_DIGITS = "0123456789"
 
 
 def resolve_ip(
@@ -76,43 +81,6 @@ def resolve_ip(
     if fallback in real_ip_names:
         return name, ""
     return fallback, ""
-
-
-def _name_prefixes(name: str) -> set[str]:
-    parts = [name, *name.split("_")]
-    return {*parts, *(part.rstrip(_DIGITS) for part in parts)}
-
-
-def bare_register_names(peripheral: PeripheralDesc, ancestors: Sequence[str]) -> dict[str, str]:
-    """Strips the prefix SVD names carry, such as `TIM1_` in `TIM1_CR1`, from the registers of
-    @p peripheral in place, keeping the SVD name as an alias. A prefix is the IP name, or the
-    instance name, one of its `_` parts, either without trailing digits, of the peripheral, of
-    the peripheral it aliases or of one of @p ancestors, the instances it derives from. A
-    register keeps its name when the bare one is no identifier or names another register.
-    `alternate_of` and cross rules follow. Returns the renames, SVD name to bare name."""
-    owners = [peripheral.name, *ancestors, *([peripheral.alias_of] if peripheral.alias_of else [])]
-    candidates = {peripheral.ip}.union(*(_name_prefixes(owner) for owner in owners)) - {""}
-    prefixes = sorted(candidates, key=lambda prefix: (-len(prefix), prefix))
-    taken = {register.name for register in peripheral.registers}
-    renames: dict[str, str] = {}
-    for register in peripheral.registers:
-        for prefix in prefixes:
-            bare = register.name.removeprefix(f"{prefix}_")
-            if bare != register.name and bare.isidentifier() and bare not in taken:
-                renames[register.name] = bare
-                taken.add(bare)
-                break
-    for register in peripheral.registers:
-        bare = renames.get(register.name)
-        if bare is not None:
-            register.aliases = [*(register.aliases or []), register.name]
-            register.name = bare
-        if register.alternate_of is not None:
-            register.alternate_of = renames.get(register.alternate_of, register.alternate_of)
-    for rule in peripheral.cross_rules:
-        rule.reg = renames.get(rule.reg, rule.reg)
-        rule.target_reg = renames.get(rule.target_reg, rule.target_reg)
-    return renames
 
 
 def _has_field(peripheral: PeripheralDesc, register: str, field: str) -> bool:
@@ -189,15 +157,6 @@ def apply_adc_pads(
         )
 
 
-def _ancestors(name: str, derived_from: Mapping[str, str | None]) -> list[str]:
-    chain: list[str] = []
-    parent = derived_from.get(name)
-    while parent is not None and parent not in chain:
-        chain.append(parent)
-        parent = derived_from.get(parent)
-    return chain
-
-
 def _read_rzone_source(sources: Sources) -> Rzone:
     if sources.rzone is not None:
         return read_rzone(sources.rzone.read_bytes(), file=str(sources.rzone))
@@ -218,6 +177,17 @@ def _die_ips(sources: Sources) -> list[DbIp]:
             raise DescriptionError(str(path), 0, f"Mcu.IP.{instance}", "an IP of this instance")
         ips.append(found[0])
     return ips
+
+
+def _core_peripherals(cpu: str, sources: Sources) -> list[PeripheralDesc]:
+    if cpu not in ENABLED:
+        return []
+    if sources.core_svd is None:
+        raise DescriptionError(sources.part, 0, "core_svd", f"a core SVD for {cpu}")
+    return build_core_peripherals(
+        cpu,
+        CoreSources(svd=sources.core_svd, trace=sources.core_trace, patches=sources.core_patches),
+    )
 
 
 def build_description(sources: Sources) -> PartDescription:
@@ -306,7 +276,7 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
 
     derived_from = {sp.name: sp.derived_from for sp in svd.peripherals}
     for peripheral in target.peripherals:
-        bare_register_names(peripheral, _ancestors(peripheral.name, derived_from))
+        bare_register_names(peripheral, ancestors(peripheral.name, derived_from))
 
     patch_irqs = [loaded.patch.irqs for loaded in loaded_patches if loaded.patch.irqs is not None]
     irq_table = build_irq_table(
@@ -367,7 +337,7 @@ def build_description_with_report(sources: Sources) -> tuple[PartDescription, Pa
         generator=generator_string(),
         sources=compute_source_digests(sources),
         core=target.core,
-        core_peripherals=[],
+        core_peripherals=_core_peripherals(svd.cpu.name, sources),
         regions=target.regions,
         peripherals=target.peripherals,
         irqs=irq_table.irqs,
