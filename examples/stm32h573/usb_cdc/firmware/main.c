@@ -11,6 +11,7 @@
 volatile uint32_t usb_mounted;
 volatile uint32_t cdc_connected;
 volatile uint32_t usb_suspends;
+volatile uint32_t usb_resumes;
 static uint32_t   mounted_at;
 static bool       announced;
 
@@ -119,6 +120,11 @@ void tud_suspend_cb(bool remote_wakeup_en)
 {
   (void)remote_wakeup_en;
   ++usb_suspends;
+}
+
+void tud_resume_cb(void)
+{
+  ++usb_resumes;
 }
 
 void tud_umount_cb(void)

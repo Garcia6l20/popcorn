@@ -70,6 +70,13 @@ uv run pytest -q examples/stm32u575/usb_cdc
 - `firmware/usb_descriptors.c`: the device, configuration, HID report and string descriptors.
 - `firmware/main.c`: the clock and USB power setup, the CDC echo and the HID reports.
 
+## Suspend and resume
+
+`await host.suspend()` stops the bus and `await host.resume()` wakes it, see the USB guide for the
+times: the OTG_FS raises USBSUSP and WKUPINT, TinyUSB calls `tud_suspend_cb` and `tud_resume_cb`,
+which count in `usb_suspends` and `usb_resumes`. The device stays configured, `usb_mounted` stays
+1, and a write posted during the suspend is echoed after the resume.
+
 ## Rebuild the firmware
 
 With arm-none-eabi-gcc on PATH, which also fetches TinyUSB:

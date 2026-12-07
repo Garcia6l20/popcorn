@@ -441,3 +441,74 @@ async def test_a_restore_drops_unread_reports(usb_cdc: Machine) -> None:
     usb_cdc.restore(saved)
     assert hid.available == 0
     assert hid.report_descriptor != b""
+
+
+async def test_a_suspend_and_a_resume_reach_the_firmware_once_each(usb_cdc: Machine) -> None:
+    host = usb_cdc.periph.OTG_FS.host
+    cdc = host.cdc()
+    await host.wait_configured(for_=s(2))
+    await cdc.wait_ready(for_=ms(20))
+    await usb_cdc.run(for_=ms(5))
+    suspends = usb_cdc.var("usb_suspends").value
+    resumes = usb_cdc.var("usb_resumes").value
+
+    started = await host.suspend()
+    assert host.suspended
+    await usb_cdc.run(for_=ms(2))
+    assert usb_cdc.var("usb_suspends").value == suspends
+    await usb_cdc.run(for_=ms(2))
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+    await usb_cdc.run(for_=ms(20))
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+    assert usb_cdc.var("usb_resumes").value == resumes
+    assert usb_cdc.var("usb_mounted").value == 1
+    assert host.state is UsbState.CONFIGURED
+
+    resumed = await host.resume()
+    assert resumed >= started + ms(10)
+    await usb_cdc.run(for_=ms(25))
+    assert not host.suspended
+    assert usb_cdc.var("usb_resumes").value == resumes + 1
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+    await usb_cdc.run(for_=ms(20))
+    assert usb_cdc.var("usb_resumes").value == resumes + 1
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+
+    await cdc.write(b"after")
+    assert await cdc.read(5, for_=ms(50)) == b"AFTER"
+
+
+async def test_a_write_posted_during_a_suspend_is_echoed_after_the_resume(usb_cdc: Machine) -> None:
+    host = usb_cdc.periph.OTG_FS.host
+    cdc = host.cdc()
+    await host.wait_configured(for_=s(2))
+    await cdc.wait_ready(for_=ms(20))
+    await host.suspend()
+    await usb_cdc.run(for_=ms(15))
+    await cdc.write(b"queued")
+    await usb_cdc.run(for_=ms(60))
+    assert cdc.queued == 6
+    assert cdc.available == 0
+    resumed = await host.resume()
+    assert await cdc.read(6, for_=ms(80)) == b"QUEUED"
+    assert cdc.queued == 0
+    assert usb_cdc.time >= resumed + ms(30)
+
+
+async def test_a_snapshot_taken_while_suspended_resumes_and_echoes(usb_cdc: Machine) -> None:
+    host = usb_cdc.periph.OTG_FS.host
+    cdc = host.cdc()
+    await host.wait_configured(for_=s(2))
+    await cdc.wait_ready(for_=ms(20))
+    await host.suspend()
+    await usb_cdc.run(for_=ms(15))
+    saved = usb_cdc.snapshot()
+    await host.resume()
+    await usb_cdc.run(for_=ms(40))
+    usb_cdc.restore(saved)
+    assert host.suspended
+    await host.resume()
+    await usb_cdc.run(for_=ms(40))
+    assert not host.suspended
+    await cdc.write(b"again")
+    assert await cdc.read(5, for_=ms(50)) == b"AGAIN"

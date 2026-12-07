@@ -45,6 +45,52 @@ enumerate again.
 
 `host.detach()` pulls the cable and `host.attach()` plugs it back. The device enumerates again.
 
+## Suspend and resume
+
+```python
+--8<-- "guide/test_usb.py:suspend"
+```
+
+`host.suspend()` stops the bus and `host.resume()` wakes it, each posted as one command at the
+call. Awaiting gives the virtual time the command ran at, and does not run the machine: run
+the 3 ms the device needs to see the suspend, or wait on the firmware's own callback. Times,
+with t0 the time of `suspend()`:
+
+| time | event |
+|---|---|
+| t0 | no SOF and no transaction from here |
+| t0 + 3 ms | the device sees the suspend, USB 2.0 7.1.7.6 |
+| `resume()` call, or t0 + 10 ms when later | the K state starts, the device sees the resume |
+| K start + 20 ms | the K state ends and the SOFs start again, USB 2.0 7.1.7.7 |
+| K start + 30 ms | transactions go on, TRSMRCY of USB 2.0 7.1.7.7, SOFs only until then |
+
+An OTG_FS is told of the suspend by the host at t0 + 3 ms. The USB of the STM32H5 and STM32L1
+raises SUSP from its frame timer, 3 ms after the last SOF, so up to 1 ms before t0 + 3 ms. The
+frame number does not move while the bus is suspended: the first SOF after the K state carries
+the number after the last one sent. TinyUSB calls `tud_suspend_cb` once and `tud_resume_cb` once.
+That needs the firmware to set `SUSPEN` on the H5, or `FSUSP` on the L1, when it sees SUSP, as
+TinyUSB does: otherwise SUSP rises every 4 ms until it does.
+
+- `host.state` stays `CONFIGURED`. The address, configuration, data toggles and class drivers
+  are kept.
+- Transfers queued before or during a suspend wait and go on after the resume. None is refused
+  or cancelled. Bytes of `cdc.write` stay in `cdc.queued` until the resume, `control` and
+  `set_volume` started in a suspend end only after a resume, or at their `for_`. A control request's timeout does not
+  count the time the bus was suspended.
+- Speaker samples wait in their queue, the microphone has no packets for the gap. The host sends
+  no IN token in the 10 ms of recovery after the K state, so an enabled isochronous IN endpoint
+  raises IISOIXFR at the end of each of those frames. A firmware that flushes the data it had
+  armed on that interrupt loses it: TinyUSB does, and the `usb_audio` loopback loses up to two
+  packets of the microphone stream after a resume. No speaker sample is lost or repeated.
+- A `suspend()` asked for between `resume()` and the start of its K state, or during the K state,
+  waits and starts when the K state ends, after the first SOF. During the 10 ms of recovery it
+  starts at once. A `resume()` of a bus that is not suspended drops a suspend that waits.
+- `suspend()` and `resume()` raise `UsbError` from the await when no device is configured and
+  enumerated, its `status` the `UsbState` name.
+- The device cannot start a resume: remote wake-up is not modelled.
+- With the SOFs gone and no timer armed in the firmware, a core in WFI has no event to wake it.
+  `machine.run()` with no `for_` then ends IDLE, `machine.run(for_=...)` runs to its end.
+
 ## CDC ACM
 
 ```python

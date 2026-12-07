@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, cast, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 from popcorn import _core
 from popcorn._errors import ConfigError, EmulationError, ModelError, UsbError, UsbStall, UsbTimeout
@@ -41,10 +41,11 @@ class UsbHost:
     configured device. Results of control requests not collected yet are dropped by
     `Machine.restore`.
 
-    `attached`, `state`, `address`, `configuration`, `failed_step`, the descriptors, `strings`,
-    `interfaces`, `requests` and the first `cdc`, `hid` or `audio` call of a function read the
-    host: they raise MachineRunning while the machine is busy, outside its callbacks. The queue
-    and state properties of CDC, HID and audio streams read their link and work while it runs.
+    `attached`, `suspended`, `state`, `address`, `configuration`, `failed_step`, the descriptors,
+    `strings`, `interfaces`, `requests` and the first `cdc`, `hid` or `audio` call of a function
+    read the host: they raise MachineRunning while the machine is busy, outside its callbacks.
+    The queue and state properties of CDC, HID and audio streams read their link and work while
+    it runs.
     """
 
     __slots__ = (
@@ -121,6 +122,95 @@ class UsbHost:
         """
         link = self._link
         return written(self._post(link.command_plug(False), at))
+
+    def suspend(self, *, at: VirtualTime | None = None) -> Pending[VirtualTime]:
+        """Suspend the bus, posted at the call as one command, as `detach`. The SOFs and every
+        transaction stop at once. Await the result for the virtual time the command ran at. The
+        await does not run the machine to the device's suspend: run 3 ms, or wait on the
+        firmware's own suspend callback.
+
+        Times, t0 being the command's time:
+
+        - t0: no SOF and no token from here.
+        - t0 + 3 ms: the device sees the suspend, USB 2.0 7.1.7.6. An OTG_FS is told by the
+          host then. The USB of the STM32H5 and STM32L1 raises SUSP from its frame timer, 3 ms
+          after the last SOF, up to 1 ms before t0 + 3 ms. The firmware gets USBSUSP or SUSP.
+        - `resume()`: the K state starts at its call, or at t0 + 10 ms when that is later,
+          USB 2.0 7.1.7.6. The K state lasts 20 ms and the SOFs start again at its end,
+          USB 2.0 7.1.7.7. Transfers go on 10 ms after that, TRSMRCY of USB 2.0 7.1.7.7:
+          until then the host sends SOFs only.
+
+        `state` stays CONFIGURED. The address, the configuration, the data toggles and the
+        class drivers are kept. Transfers queued before or during the suspend wait and go on
+        after the resume, none is refused or cancelled: the bytes of `cdc.write` stay in
+        `cdc.queued`, `control` and `set_volume` started in a suspend end only after a resume, or
+        at their `for_`. A control request's timeout does not count the time the bus was
+        suspended.
+        Speaker samples wait in their queue, the microphone has no packets for the gap, and a
+        device that drops the isochronous IN data it had ready when a frame passes with no poll
+        loses it. The host sends no IN token in the 10 ms of recovery, so an enabled isochronous
+        IN endpoint raises IISOIXFR in each of those frames, and TinyUSB flushes what it had
+        armed. The device cannot start a resume, remote wake-up is not modelled.
+
+        A suspend asked for between `resume()` and the start of its K state, or during the K
+        state, is held and starts when the K state ends, after the first SOF it sends.
+        During the 10 ms of recovery it starts at once. A suspend while suspended changes
+        nothing.
+
+        With the SOFs gone a core sleeping with no timer armed has nothing to wake it:
+        `Machine.run()` with no `for_` ends IDLE, `run(for_=...)` runs to its end.
+
+        Raises:
+            RuntimeError: Called from a handler or a model.
+            ValueError: `at` before the time of a parked machine, from the await when running.
+            UsbError: From the await, no device is configured and enumerated. Its `status` is
+                the `UsbState` name.
+        """
+        return self._bus(
+            self._link.command_suspend(), at, "suspend", "a configured and enumerated device"
+        )
+
+    def resume(self, *, at: VirtualTime | None = None) -> Pending[VirtualTime]:
+        """Resume a suspended bus, posted at the call as one command. The K state starts at
+        the command's time, or 10 ms after the suspend when that is later, and the SOFs
+        follow 20 ms after it, see `suspend`. Await the result for the virtual time the
+        command ran at. The device sees the resume when the K state starts: the firmware gets
+        WKUP or WKUPINT once.
+
+        Resuming a bus that is not suspended changes nothing, and drops a suspend that waits
+        for the end of a K state.
+
+        Raises:
+            RuntimeError: Called from a handler or a model.
+            ValueError: `at` before the time of a parked machine, from the await when running.
+            UsbError: From the await, no device is configured. Its `status` is the `UsbState`
+                name.
+        """
+        return self._bus(self._link.command_resume(), at, "resume", "a configured device")
+
+    @property
+    def suspended(self) -> bool:
+        """Whether the bus is suspended: from the `suspend` command to the end of the K state
+        of its resume, 20 ms after the resume started.
+
+        Raises:
+            MachineRunning: The machine is busy, read outside its callbacks.
+        """
+        return self._link.suspended()
+
+    def _bus(
+        self, command: _core.AccessOp, at: VirtualTime | None, verb: str, needs: str
+    ) -> Pending[VirtualTime]:
+        name = self.name
+
+        def done(result: tuple[Any, VirtualTime]) -> VirtualTime:
+            (accepted, state), when = cast(tuple[tuple[bool, int], VirtualTime], result)
+            if not accepted:
+                status = UsbState(state).name
+                raise UsbError(f"{name}: {verb} needs {needs}, it is {status}", status=status)
+            return when
+
+        return self._post(command, at).mapped(done)
 
     @property
     def state(self) -> UsbState:

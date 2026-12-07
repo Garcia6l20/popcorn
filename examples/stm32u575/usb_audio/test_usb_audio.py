@@ -11,6 +11,7 @@ isochronous OUT endpoint, `audio.mic` receives it on the isochronous IN endpoint
 microphone, so what a test writes comes back on the mic.
 """
 
+import asyncio
 import itertools
 import math
 
@@ -299,3 +300,51 @@ async def test_a_start_without_a_bound_function_raises(usb_audio: Machine) -> No
     await usb_audio.run(for_=ms(5))
     with pytest.raises(UsbError, match="unbound"):
         await host.audio().speaker.start()
+
+
+async def test_a_speaker_stream_suspended_midway_continues_after_the_resume(
+    usb_audio: Machine,
+) -> None:
+    audio = await streaming(usb_audio)
+    host = usb_audio.periph.OTG_FS.host
+    armed = usb_audio.periph.OTG_FS.DIEPTSIZ1
+    flushes = usb_audio.record_returns(
+        "edpt_disable.isra.0", lambda _: (usb_audio.time.ps, armed.value & 0x7FFFF)
+    )
+    mark = flushes.mark()
+    ramp = list(range(1, 2561))
+    await audio.speaker.write(ramp)
+    await usb_audio.run(for_=ms(20))
+    queued = audio.speaker.queued
+    assert 0 < queued < len(ramp)
+
+    await host.suspend()
+    await usb_audio.run(for_=ms(50))
+    assert audio.speaker.queued == queued
+    assert audio.speaker.running and audio.mic.running
+    resumed = (await host.resume()).ps
+    frames = await audio.mic.read_frames(185, for_=ms(300))
+    assert max(b.at - a.at for a, b in itertools.pairwise(frames)) >= ms(50)
+    assert audio.speaker.queued == 0
+    assert usb_audio.var("mic_bytes").value == usb_audio.var("speaker_bytes").value
+
+    heard = [sample for frame in frames for sample in frame.samples if sample]
+    cut = next((n for n, sample in enumerate(heard) if sample != ramp[n]), len(heard))
+    dropped = heard[cut] - ramp[cut] if cut < len(heard) else 0
+    assert heard[cut:] == ramp[cut + dropped :]
+    flushed = [(at, size) for at, size in (e.value for e in flushes.since(mark))]
+    assert all(at >= resumed + ms(20).ps for at, _ in flushed)
+    assert sum(size for _, size in flushed) == 2 * dropped
+
+
+async def test_a_set_volume_started_in_a_suspend_ends_after_the_resume(usb_audio: Machine) -> None:
+    host, audio = await ready_audio(usb_audio)
+    async with usb_audio.running():
+        await host.suspend()
+        changing = asyncio.ensure_future(audio.set_volume(SPEAKER_UNIT, 1, -5 * 256))
+        await asyncio.sleep(0.05)
+        assert not changing.done()
+        resumed = await host.resume()
+        ended = await changing
+    assert ended >= resumed + ms(30)
+    assert usb_audio.var("feature_volume")[0][1].value == -5 * 256

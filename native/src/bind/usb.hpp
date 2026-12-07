@@ -1053,6 +1053,17 @@ public:
   /** @brief plug() as a command of MachineHandle.submit_ops(). */
   [[= py::doc{"Command of plug."}]] [[nodiscard]] auto command_plug(bool attached) const
       -> access_op;
+  /** @brief Whether the host holds the bus suspended. */
+  [[= py::doc{"Whether the host holds the bus suspended."}]] [[nodiscard]] auto suspended() const
+      -> bool;
+  /** @brief usb::host::suspend() as a command of MachineHandle.submit_ops(), valued
+   * (accepted, device state as its integer). */
+  [[= py::doc{"Command of suspend, valued (accepted, state)."}]] [[nodiscard]] auto
+      command_suspend() const -> access_op;
+  /** @brief usb::host::resume() as a command of MachineHandle.submit_ops(), valued
+   * (accepted, device state as its integer). */
+  [[= py::doc{"Command of resume, valued (accepted, state)."}]] [[nodiscard]] auto
+      command_resume() const -> access_op;
   /** @brief (state(), failed_step()) as an op of MachineHandle.submit_ops(), the state as its
    * integer. */
   [[= py::doc{"Op of (state, failed_step)."}]] [[nodiscard]] auto op_settled() const -> access_op;
@@ -1097,6 +1108,7 @@ public:
 private:
   [[nodiscard]] auto            host() const -> periph::usb::host&;
   [[nodiscard]] auto            port() const -> periph::stm32::usb_host_port&;
+  [[nodiscard]] auto            command_bus(bool suspend) const -> access_op;
   template <typename Body> auto engine(Body&& body) const;
 
   periph::stm32::usb_host_port* port_;

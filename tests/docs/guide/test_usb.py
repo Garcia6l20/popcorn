@@ -86,6 +86,26 @@ async def test_unplugging_enumerates_again(cdc: popcorn.Machine) -> None:
     # --8<-- [end:detach]
 
 
+async def test_a_suspend_and_a_resume_reach_the_firmware(cdc: popcorn.Machine) -> None:
+    # --8<-- [start:suspend]
+    host = cdc.periph.OTG_FS.host
+    await host.wait_configured(for_=s(2))
+    await host.suspend()
+    await cdc.run(for_=ms(5))
+    assert host.suspended
+    assert host.state is UsbState.CONFIGURED
+    assert cdc.var("usb_suspends").value == 1
+
+    function = host.cdc()
+    await function.write(b"hello")
+    await host.resume()
+    await cdc.run(for_=ms(35))
+    assert not host.suspended
+    assert cdc.var("usb_resumes").value == 1
+    assert await function.read(5, for_=ms(50)) == b"HELLO"
+    # --8<-- [end:suspend]
+
+
 async def test_a_sine_comes_back_on_the_microphone(headset: popcorn.Machine) -> None:
     # --8<-- [start:audio]
     host = headset.periph.OTG_FS.host

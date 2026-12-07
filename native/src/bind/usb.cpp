@@ -1062,6 +1062,36 @@ auto usb_link::command_plug(bool attached) const -> access_op
   return detail::link_op([link = std::move(link), attached] { link.port().plug(attached); });
 }
 
+auto usb_link::suspended() const -> bool
+{
+  return engine([this] { return host().suspended(); });
+}
+
+auto usb_link::command_bus(bool suspend) const -> access_op
+{
+  std::ignore = port();
+  auto link   = *this;
+  link.host_.reset();
+  return detail::link_op([link = std::move(link), suspend] {
+    auto&      on       = link.host();
+    auto const accepted = suspend ? on.suspend() : on.resume();
+    auto const state    = std::to_underlying(on.state());
+    return std::move_only_function<reflex::py::nb::object() const>{[accepted, state] {
+      return reflex::py::nb::object{reflex::py::nb::make_tuple(accepted, state)};
+    }};
+  });
+}
+
+auto usb_link::command_suspend() const -> access_op
+{
+  return command_bus(true);
+}
+
+auto usb_link::command_resume() const -> access_op
+{
+  return command_bus(false);
+}
+
 auto usb_link::state() const -> periph::usb::device_state
 {
   return engine([this] { return host().state(); });

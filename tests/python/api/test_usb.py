@@ -21,6 +21,7 @@ import termios
 import threading
 import time
 import tty
+import warnings
 import weakref
 from collections.abc import Callable, Coroutine, Mapping
 from pathlib import Path
@@ -1040,6 +1041,8 @@ CDC_COMMANDS: dict[str, Command] = {
     ),
     "detach": lambda m, host, cdc, hid: host.detach(),
     "attach": lambda m, host, cdc, hid: host.attach(),
+    "suspend": lambda m, host, cdc, hid: host.suspend(),
+    "resume": lambda m, host, cdc, hid: host.resume(),
     "time": lambda m, host, cdc, hid: m._post(None),  # pyright: ignore[reportPrivateUsage]
 }
 
@@ -2701,3 +2704,157 @@ def test_a_cdc_pty_refuses_opens_until_the_firmware_first_enumerates(
     settle(m)
     assert open_error(path) == 0
     m.board.close()
+
+
+def test_a_suspend_and_a_resume_run_at_their_call_and_keep_the_device_configured(
+    u575: popcorn.PartDescription,
+) -> None:
+    m, host = configured(u575)
+    assert not host.suspended
+    started = asyncio.run(host.suspend())
+    assert started == m.time
+    assert host.suspended
+    assert host.state is UsbState.CONFIGURED
+    asyncio.run(m.run(for_=ms(12)))
+    resumed = asyncio.run(host.resume())
+    assert resumed == m.time
+    assert host.suspended
+    asyncio.run(m.run(for_=ms(19)))
+    assert host.suspended
+    asyncio.run(m.run(for_=ms(2)))
+    assert not host.suspended
+    assert host.state is UsbState.CONFIGURED
+    assert asyncio.run(host.control(0x80, 8, 0, 0, 1)) == b"\x01"
+
+
+def test_a_resume_waits_for_ten_ms_of_suspend(u575: popcorn.PartDescription) -> None:
+    m, host = configured(u575)
+    started = asyncio.run(host.suspend())
+    asyncio.run(m.run(for_=ms(1)))
+    resumed = asyncio.run(host.resume())
+    assert resumed == started + ms(1)
+    asyncio.run(m.run(for_=ms(8)))
+    assert host.suspended
+    cdc = host.cdc()
+    asyncio.run(cdc.write(b"x"))
+    asyncio.run(m.run(for_=ms(60)))
+    assert not host.suspended
+    assert asyncio.run(cdc.read(1, for_=ms(50))) == b"X"
+
+
+@pytest.mark.parametrize(
+    ("call", "needs"),
+    [("suspend", "a configured and enumerated device"), ("resume", "a configured device")],
+)
+def test_a_suspend_or_a_resume_with_no_configured_device_raises_the_state(
+    u575: popcorn.PartDescription, call: str, needs: str
+) -> None:
+    m = usb_machine(u575, UsbHostOptions(attached=False))
+    host = m.periph.OTG_FS.host
+    with pytest.raises(popcorn.UsbError, match=f"{call} needs {needs}") as caught:
+        asyncio.run(getattr(host, call)())
+    assert caught.value.status == "DETACHED"
+    assert not host.suspended
+    asyncio.run(host.attach())
+    asyncio.run(m.run(for_=ms(150)))
+    assert host.state is not UsbState.CONFIGURED
+    with pytest.raises(popcorn.UsbError) as early:
+        asyncio.run(getattr(host, call)())
+    assert early.value.status == host.state.name
+
+
+@pytest.mark.parametrize("call", ["suspend", "resume"])
+def test_a_refused_suspend_or_resume_that_is_never_awaited_raises_nothing(
+    u575: popcorn.PartDescription, call: str
+) -> None:
+    m = usb_machine(u575, UsbHostOptions(attached=False))
+    host = m.periph.OTG_FS.host
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        getattr(host, call)()
+        asyncio.run(m.run(for_=ms(1)))
+        gc.collect()
+    assert not host.suspended
+
+
+@pytest.mark.parametrize("call", ["suspend", "resume"])
+def test_a_suspend_or_a_resume_before_the_time_of_a_parked_machine_raises_at_the_call(
+    u575: popcorn.PartDescription, call: str
+) -> None:
+    m, host = configured(u575)
+    with pytest.raises(ValueError):
+        getattr(host, call)(at=m.time - ms(1))
+    assert not host.suspended
+
+
+@pytest.mark.parametrize("call", ["suspend", "resume"])
+def test_a_suspend_or_a_resume_from_a_handler_raises_and_posts_nothing(
+    u575: popcorn.PartDescription, call: str
+) -> None:
+    m, host = configured(u575)
+
+    def predicate(_: object) -> bool:
+        getattr(host, call)()
+        return False
+
+    with pytest.raises(RuntimeError, match="handler"):
+        asyncio.run(m.run(for_=ms(2), stop_when=predicate))
+    assert not host.suspended
+
+
+def test_an_unawaited_suspend_runs_and_a_later_one_runs_at_its_time(
+    u575: popcorn.PartDescription,
+) -> None:
+    m, host = configured(u575)
+    host.suspend()
+    assert host.suspended
+    host.resume()
+    asyncio.run(m.run(for_=ms(40)))
+    assert not host.suspended
+
+    at = m.time + ms(5)
+
+    async def body() -> VirtualTime:
+        async with m.running():
+            return await host.suspend(at=at)
+
+    assert asyncio.run(body()) == at
+    assert host.suspended
+
+
+def test_a_suspended_read_raises_while_the_machine_runs(u575: popcorn.PartDescription) -> None:
+    m, host = configured(u575)
+
+    async def body() -> None:
+        async with m.running():
+            with pytest.raises(popcorn.MachineRunning):
+                _ = host.suspended
+            await host.suspend()
+            await host.resume()
+
+    asyncio.run(body())
+    assert host.suspended
+
+
+def test_a_snapshot_taken_while_suspended_restores_suspended_and_resumes(
+    u575: popcorn.PartDescription,
+) -> None:
+    m, host = configured(u575)
+    cdc = host.cdc()
+    asyncio.run(cdc.wait_ready(for_=ms(20)))
+    asyncio.run(host.suspend())
+    asyncio.run(m.run(for_=ms(15)))
+    saved = m.snapshot()
+    asyncio.run(host.resume())
+    asyncio.run(m.run(for_=ms(40)))
+    assert not host.suspended
+
+    m.restore(saved)
+    assert host.suspended
+    other = usb_machine(u575, UsbHostOptions(attached=False))
+    other.restore(popcorn.Snapshot.from_bytes(saved.to_bytes()))
+    assert other.periph.OTG_FS.host.suspended
+    asyncio.run(host.resume())
+    asyncio.run(m.run(for_=ms(40)))
+    asyncio.run(cdc.write(b"ok"))
+    assert asyncio.run(cdc.read(2, for_=ms(50))) == b"OK"

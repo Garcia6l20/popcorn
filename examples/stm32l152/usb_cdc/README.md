@@ -51,6 +51,14 @@ uv run pytest -q examples/stm32l152/usb_cdc
   DS10002 Table 8 gives USB_DM and USB_DP as additional functions, which the USB peripheral
   selects itself, and Table 9 has no USB alternate function.
 
+## Suspend and resume
+
+`await host.suspend()` stops the bus and `await host.resume()` wakes it, see the USB guide for the
+times: the USB raises SUSP from its frame timer and WKUP at the resume, TinyUSB calls
+`tud_suspend_cb` and `tud_resume_cb`, which count in `usb_suspends` and `usb_resumes`. The device
+stays configured, `usb_mounted` stays 1, and a write posted during the suspend is echoed after the
+resume.
+
 ## Rebuild the firmware
 
 With arm-none-eabi-gcc on PATH, which also fetches TinyUSB:

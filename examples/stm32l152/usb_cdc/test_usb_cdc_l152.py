@@ -293,3 +293,35 @@ async def test_a_control_request_gives_the_same_answer_parked_and_running(
 
     assert running == parked
     assert parked[2:].decode("utf-16-le") == "TinyUSB CDC"
+
+
+async def test_a_suspend_and_a_resume_reach_the_firmware_once_each(usb_cdc: Machine) -> None:
+    host = usb_cdc.periph.USB.host
+    cdc = host.cdc()
+    await host.wait_configured(for_=s(2))
+    await cdc.wait_ready(for_=ms(20))
+    await usb_cdc.run(for_=ms(5))
+    suspends = usb_cdc.var("usb_suspends").value
+    resumes = usb_cdc.var("usb_resumes").value
+
+    await host.suspend()
+    assert host.suspended
+    await usb_cdc.run(for_=ms(10))
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+    assert usb_cdc.var("usb_resumes").value == resumes
+    assert usb_cdc.var("usb_mounted").value == 1
+    assert host.state is UsbState.CONFIGURED
+    await usb_cdc.run(for_=ms(20))
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+
+    await host.resume()
+    await usb_cdc.run(for_=ms(25))
+    assert not host.suspended
+    assert usb_cdc.var("usb_resumes").value == resumes + 1
+    await usb_cdc.run(for_=ms(20))
+    assert usb_cdc.var("usb_resumes").value == resumes + 1
+    assert usb_cdc.var("usb_suspends").value == suspends + 1
+    assert usb_cdc.var("usb_mounted").value == 1
+
+    await cdc.write(b"after")
+    assert await cdc.read(5, for_=ms(50)) == b"AFTER"
