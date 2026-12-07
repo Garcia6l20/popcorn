@@ -12,6 +12,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -1032,4 +1033,114 @@ TEST_CASE("the virtual host enumerates the L1 USB model run by a register-level 
   CHECK(fw.requests.front().value == 0x0100);
   CHECK(fw.requests.back().request == 9);
   CHECK(r.warnings() == 0);
+}
+
+TEST_CASE(
+    "L1, host suspend and resume: one SUSP at 3 ms, the firmware's FSUSP keeps the timer stopped, "
+    "K on RXDP and RXDM for the 20 ms of the resume, one WKUP, no ESOF or SUSP when FSUSP clears "
+    "in the K state")
+{
+  rig const         r;
+  usb::host_options options;
+  auto const        host = std::make_shared<usb::host>(r.port(), std::move(options));
+  scripted_firmware fw;
+  r.power_up();
+  r.port().attach(host);
+  r.pull_up(true);
+  for(std::size_t slice = 0; slice < 20'000 and host->state() != usb::device_state::configured;
+      ++slice)
+  {
+    r.run_for(25 * us);
+    service(r, fw);
+  }
+  REQUIRE(host->state() == usb::device_state::configured);
+  for(int slice = 0; slice < 400; ++slice)
+  {
+    r.run_for(25 * us);
+    service(r, fw);
+  }
+  auto const flags = [&] {
+    auto const istr = r.read("ISTR");
+    auto const susp = r.mask("ISTR", "SUSP");
+    auto const esof = r.mask("ISTR", "ESOF");
+    auto const wkup = r.mask("ISTR", "WKUP");
+    auto const sof  = r.mask("ISTR", "SOF");
+    r.write("ISTR", ~(istr & (susp | esof | wkup | sof)));
+    return std::array<bool, 4>{
+        (istr & susp) != 0, (istr & esof) != 0, (istr & wkup) != 0, (istr & sof) != 0};
+  };
+  static_cast<void>(flags());
+
+  auto const at = r.now().ps;
+  REQUIRE(host->suspend());
+  std::uint32_t susp            = 0;
+  std::uint32_t wkup            = 0;
+  bool          seen            = false;
+  std::uint32_t esof_after_susp = 0;
+  std::uint64_t susp_at         = 0;
+  auto const    poll            = [&] {
+    r.run_for(50 * us);
+    auto const [s, e, w, f] = flags();
+    if(s)
+    {
+      ++susp;
+      seen    = true;
+      susp_at = r.now().ps;
+      r.write("CNTR", r.mask("CNTR", "FSUSP") | r.mask("CNTR", "LPMODE"));
+    }
+    else if(seen)
+    {
+      esof_after_susp += e ? 1 : 0;
+    }
+    if(w)
+    {
+      ++wkup;
+      r.write("CNTR", 0);
+    }
+    return std::array<bool, 4>{s, e, w, f};
+  };
+  while(r.now().ps < at + 12 * ms)
+  {
+    auto const seen_flags = poll();
+    CHECK_FALSE(seen_flags[3]);
+    CHECK(r.get("FNR", "RXDP") == 1);
+    CHECK(r.get("FNR", "RXDM") == 0);
+  }
+  CHECK(susp == 1);
+  CHECK(susp_at > at + 2 * ms);
+  CHECK(susp_at <= at + 3 * ms + 100 * us);
+  CHECK(esof_after_susp == 0);
+  CHECK(r.get("CNTR", "FSUSP") == 1);
+
+  auto const k = r.now().ps;
+  REQUIRE(host->resume());
+  CHECK(r.get("ISTR", "WKUP") == 1);
+  CHECK(r.get("FNR", "RXDP") == 0);
+  CHECK(r.get("FNR", "RXDM") == 1);
+  while(r.now().ps < k + 20 * ms - 100 * us)
+  {
+    auto const seen_flags = poll();
+    CHECK_FALSE(seen_flags[3]);
+    CHECK_FALSE(seen_flags[1]);
+    CHECK_FALSE(seen_flags[0]);
+    CHECK(r.get("FNR", "RXDP") == 0);
+    CHECK(r.get("FNR", "RXDM") == 1);
+  }
+  CHECK(r.get("CNTR", "FSUSP") == 0);
+  bool sof_seen = false;
+  while(r.now().ps < k + 40 * ms)
+  {
+    auto const seen_flags = poll();
+    sof_seen              = sof_seen or seen_flags[3];
+    if(r.now().ps > k + 20 * ms + 100 * us)
+    {
+      CHECK(r.get("FNR", "RXDP") == 1);
+      CHECK(r.get("FNR", "RXDM") == 0);
+    }
+    CHECK_FALSE(seen_flags[1]);
+    CHECK_FALSE(seen_flags[0]);
+  }
+  CHECK(sof_seen);
+  CHECK(susp == 1);
+  CHECK(wkup == 1);
 }

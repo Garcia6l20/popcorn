@@ -194,7 +194,7 @@ TEST_CASE("ISTR flags clear on a written 0, CTR, DIR and IDN ignore writes")
   rig const r;
   r.connect();
   r.port().start_of_frame(7, r.now());
-  r.port().suspend(r.now());
+  r.run_for(4'000 * us);
   REQUIRE(r.get("ISTR", "SOF") == 1);
   REQUIRE(r.get("ISTR", "SUSP") == 1);
   r.write("ISTR", ~r.mask("ISTR", "SOF"));

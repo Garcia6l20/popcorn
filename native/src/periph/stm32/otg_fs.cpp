@@ -216,8 +216,9 @@ struct out_fields
  * Bus: a bus reset raises USBRST, then ENUMDNE 10 us later with DSTS.ENUMSPD 3, full speed. The
  * device answers DCFG.DAD, except after a SET_ADDRESS SETUP: it keeps the old address until the
  * status IN is acknowledged, USB 2.0 9.4.6. SOF sets GINTSTS.SOF and DSTS.FNSOF,
- * EOPF follows at the DCFG.PFIVL share of the frame. Suspend raises ESUSP, USBSUSP and
- * DSTS.SUSPSTS, resume WKUPINT.
+ * EOPF follows at the DCFG.PFIVL share of the frame. A suspend raises ESUSP, USBSUSP and
+ * DSTS.SUSPSTS once, 3 ms after the host stopped the SOFs, USB 2.0 7.1.7.6, and a suspend while
+ * suspended raises nothing. A resume clears SUSPSTS and raises WKUPINT.
  *
  * Receive FIFO, GRXFSIZ words: a SETUP pushes PKTSTS 6 with its 8 bytes then PKTSTS 4, takes
  * STALL off EP0, NAKs EP0 both ways, decrements STUPCNT and sets both EP0 toggles to DATA1. An OUT
@@ -1810,6 +1811,10 @@ void otg_fs::suspend(vtime)
 
 void otg_fs::enter_suspend()
 {
+  if(state_.suspended)
+  {
+    return;
+  }
   state_.suspended = true;
   update(regs_, suspended_status_, 1);
   update(regs_, early_suspend_, 1);

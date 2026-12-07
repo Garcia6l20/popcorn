@@ -471,3 +471,33 @@ TEST_CASE("USB 2.0 7.1.11: PLL Q at 47 MHz warns, 0.25 % is the full-speed toler
   REQUIRE(r.cpu_store(gccfg, pwrdwn).reason == popcorn::stop_reason::user);
   CHECK(clock_warnings(r) == 1);
 }
+
+TEST_CASE(
+    "a host suspend while the L4 OTG_FS is suspended raises no second USBSUSP, a suspend after a "
+    "resume raises one")
+{
+  constexpr std::uint32_t esusp   = 1u << 10;
+  constexpr std::uint32_t usbsusp = 1u << 11;
+  constexpr std::uint32_t wkupint = 1u << 31;
+  otg_rig const           r;
+  auto const              host = std::make_shared<pull_up_host>();
+  r.supply(true);
+  r.write(gccfg, pwrdwn);
+  r.write(gotgctl, bvaloen | bvaloval);
+  r.port().attach(host);
+  r.write(dctl, r.read(dctl) & ~sdis);
+  REQUIRE(r.port().pulled_up());
+  r.write(gintsts, esusp | usbsusp | wkupint);
+
+  r.port().suspend(popcorn::vtime{});
+  CHECK((r.read(gintsts) & (esusp | usbsusp)) == (esusp | usbsusp));
+  r.write(gintsts, esusp | usbsusp);
+  r.port().suspend(popcorn::vtime{});
+  CHECK((r.read(gintsts) & (esusp | usbsusp)) == 0);
+
+  r.port().resume(popcorn::vtime{});
+  CHECK((r.read(gintsts) & wkupint) != 0);
+  r.write(gintsts, wkupint);
+  r.port().suspend(popcorn::vtime{});
+  CHECK((r.read(gintsts) & (esusp | usbsusp)) == (esusp | usbsusp));
+}

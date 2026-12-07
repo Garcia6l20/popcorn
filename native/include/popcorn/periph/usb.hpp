@@ -231,13 +231,18 @@ public:
   virtual auto in(std::uint8_t address, std::uint8_t endpoint, vtime at) -> in_result = 0;
 
   /**
-   * @brief The bus has been idle for 3 ms: the device suspends.
+   * @brief The bus has been idle for 3 ms: the device suspends. A controller that counts missed
+   *        SOFs itself, the USB of the STM32H5 and STM32L1, ignores the call while its counter
+   *        runs and raises the suspend from it.
    * @param at Virtual time the suspend is detected.
    */
   virtual void suspend(vtime at) = 0;
 
   /**
-   * @brief The host resumed the bus.
+   * @brief The host resumed the bus: the K state starts at @p at. A controller that counts
+   *        missed SOFs itself, the USB of the STM32H5 and STM32L1, keeps its counter stopped
+   *        until the next start_of_frame(), so a host that calls resume() sends the SOFs that
+   *        follow.
    * @param at Virtual time of the resume.
    */
   virtual void resume(vtime at) = 0;

@@ -83,6 +83,8 @@ struct device_script
   std::vector<std::uint64_t>                                     resets{};
   std::vector<std::uint64_t>                                     reset_ends{};
   std::vector<std::uint64_t>                                     frames{};
+  std::vector<std::uint64_t>                                     suspends{};
+  std::vector<std::uint64_t>                                     resumes{};
   std::vector<token_record>                                      tokens{};
   std::map<std::uint8_t, std::deque<std::vector<std::uint8_t>>>  in_queue{};
   std::map<std::uint8_t, usb::data_pid>                          in_toggle{};
@@ -323,11 +325,15 @@ public:
     return result;
   }
 
-  void suspend(vtime) override
-  {}
+  void suspend(vtime at) override
+  {
+    s.suspends.push_back(at.ps);
+  }
 
-  void resume(vtime) override
-  {}
+  void resume(vtime at) override
+  {
+    s.resumes.push_back(at.ps);
+  }
 
   void wake_at(vtime at) override
   {
@@ -3749,4 +3755,514 @@ TEST_CASE("a driver warning reaches the sink once, after the hub lock of its eve
   r.run_until(t0 + second + 10 * ms);
   CHECK(held_at_warning == std::vector<int>{0});
   CHECK(popcorn::core::detail::link_locks_held == 0);
+}
+
+namespace
+{
+constexpr std::uint64_t settled = t0 + second;
+
+auto suspend_options() -> usb::host_options
+{
+  usb::host_options options;
+  options.drivers.push_back(probe_factory("acm", 2, [](usb::host_context& ctx, probe& self) {
+    auto const* const comm = ctx.configuration().find(ctx.interfaces()[0]);
+    auto const* const data = ctx.configuration().find(ctx.interfaces()[1]);
+    self.pipes.push_back(ctx.open_pipe(data->endpoints[0]));
+    self.pipes.push_back(ctx.open_pipe(comm->endpoints[0]));
+  }));
+  return options;
+}
+
+auto first_token(device_script const& script, std::size_t from, std::uint8_t endpoint)
+    -> std::optional<std::uint64_t>
+{
+  for(auto const& record : script.tokens | std::views::drop(from))
+  {
+    if(record.endpoint == endpoint and record.kind != token::setup)
+    {
+      return record.at;
+    }
+  }
+  return std::nullopt;
+}
+
+struct suspended_bus
+{
+  rig           r{suspend_options()};
+  std::uint64_t at{};
+
+  suspended_bus()
+  {
+    r.plug();
+    r.run_until(settled);
+    auto* const acm = r.driver("acm");
+    REQUIRE(acm != nullptr);
+    r.host->context(r.driver_index("acm")).submit(acm->pipes[1], {.length = 8});
+    auto const polled = r.dev.s.tokens.size();
+    auto       now    = settled;
+    while(not first_token(r.dev.s, polled, 1))
+    {
+      now += 100 * us;
+      r.run_until(now);
+    }
+    at = *first_token(r.dev.s, polled, 1) + 8 * ms + 300 * us;
+    r.run_until(at);
+  }
+};
+}
+
+TEST_CASE("a suspend stops every SOF and token at once and the device hears of it once, 3 ms later")
+{
+  suspended_bus b;
+  auto&         r      = b.r;
+  auto const    at     = b.at;
+  auto const    frames = r.dev.s.frames.size();
+  auto const    tokens = r.dev.s.tokens.size();
+  REQUIRE(r.host->suspend());
+  CHECK(r.host->suspended());
+  r.run_until(at + 3 * ms - 1);
+  CHECK(r.dev.s.suspends.empty());
+  r.run_until(at + 3 * ms);
+  CHECK(r.dev.s.suspends == std::vector<std::uint64_t>{at + 3 * ms});
+  r.run_until(at + 2 * second);
+  CHECK(r.dev.s.suspends.size() == 1);
+  CHECK(r.dev.s.resumes.empty());
+  CHECK(r.dev.s.frames.size() == frames);
+  CHECK(r.dev.s.tokens.size() == tokens);
+  r.host->on_time(vtime{at + 3 * second});
+  CHECK(r.dev.s.frames.size() == frames);
+  CHECK(r.dev.s.tokens.size() == tokens);
+  CHECK(r.dev.s.suspends.size() == 1);
+  CHECK(r.host->state() == usb::device_state::configured);
+  CHECK(r.host->suspended());
+  CHECK(r.warnings.empty());
+}
+
+TEST_CASE(
+    "a resume starts the K state 10 ms after the suspend at the earliest, SOFs follow 20 ms later "
+    "and transactions and frame callbacks 30 ms after it, held transfers go through in order")
+{
+  for(auto const resume_after : {1 * ms, 50 * ms})
+  {
+    CAPTURE(resume_after);
+    suspended_bus              b;
+    auto&                      r     = b.r;
+    auto const                 at    = b.at;
+    auto* const                acm   = r.driver("acm");
+    auto const                 index = r.driver_index("acm");
+    std::vector<std::uint64_t> frame_calls;
+    acm->on_frame = [&](usb::host_context& ctx, probe&, std::uint16_t) {
+      frame_calls.push_back(ctx.now().ps);
+    };
+    r.host->context(index).submit(acm->pipes[0], {.data = std::vector<std::uint8_t>(10, 0xa1)});
+    REQUIRE(r.host->suspend());
+    auto const frames = r.dev.s.frames.size();
+    auto const tokens = r.dev.s.tokens.size();
+    r.run_until(at + resume_after);
+    r.host->context(index).submit(acm->pipes[0], {.data = std::vector<std::uint8_t>(10, 0xb2)});
+    REQUIRE(r.host->resume());
+    auto const k = at + std::max(resume_after, 10 * ms);
+    if(resume_after < 10 * ms)
+    {
+      r.run_until(k - 1);
+      CHECK(r.dev.s.resumes.empty());
+    }
+    r.run_until(k);
+    CHECK(r.dev.s.resumes == std::vector<std::uint64_t>{k});
+    CHECK(r.host->suspended());
+    r.run_until(k + 20 * ms - 1);
+    CHECK(r.dev.s.frames.size() == frames);
+    CHECK(r.host->suspended());
+    r.run_until(k + 20 * ms);
+    REQUIRE(r.dev.s.frames.size() == frames + 1);
+    CHECK(r.dev.s.frames.back() == k + 20 * ms);
+    CHECK_FALSE(r.host->suspended());
+    r.run_until(k + 60 * ms);
+    auto const first = r.dev.s.frames[frames];
+    for(std::size_t n = frames + 1; n < r.dev.s.frames.size(); ++n)
+    {
+      CHECK(r.dev.s.frames[n] - r.dev.s.frames[n - 1] == ms);
+    }
+    CHECK(first == k + 20 * ms);
+    REQUIRE_FALSE(frame_calls.empty());
+    CHECK(frame_calls.front() == k + 30 * ms);
+    auto const bulk = first_token(r.dev.s, tokens, 2);
+    REQUIRE(bulk.has_value());
+    CHECK(*bulk >= k + 30 * ms);
+    CHECK(*bulk < k + 30 * ms + 60 * us);
+    auto const poll = first_token(r.dev.s, tokens, 1);
+    REQUIRE(poll.has_value());
+    CHECK(*poll >= k + 30 * ms);
+    CHECK(*poll < k + 31 * ms);
+    CHECK(
+        r.dev.s.received[2]
+        == std::vector<std::vector<std::uint8_t>>{
+            std::vector<std::uint8_t>(10, 0xa1), std::vector<std::uint8_t>(10, 0xb2)});
+    using enum usb::data_pid;
+    CHECK(out_pids(r.dev.s, 2) == std::vector{data0, data1});
+    REQUIRE(acm->transfers.size() >= 2);
+    CHECK(acm->transfers[0].second.status == usb::transfer_status::completed);
+    CHECK(acm->transfers[1].second.status == usb::transfer_status::completed);
+    CHECK(r.warnings.empty());
+  }
+}
+
+TEST_CASE(
+    "a control transfer between two stages survives a suspend of 6 s and one of 2 s counts its "
+    "request timeout without the time the bus was unusable")
+{
+  {
+    suspended_bus b;
+    auto&         r = b.r;
+    r.dev.s.silent  = true;
+    auto const id   = r.host->control(descriptor(1, 0, 0, 18));
+    r.run_until(b.at + 20 * ms);
+    REQUIRE_FALSE(r.host->has_result(id));
+    REQUIRE(r.host->suspend());
+    r.dev.s.silent = false;
+    r.run_until(b.at + 20 * ms + 6 * second);
+    REQUIRE(r.host->resume());
+    r.run_until(b.at + 20 * ms + 7 * second);
+    auto const result = r.host->take_result(id);
+    REQUIRE(result.has_value());
+    CHECK(result->status == usb::transfer_status::completed);
+    CHECK(result->data == device_bytes());
+    CHECK(r.warnings.empty());
+  }
+  suspended_bus b;
+  auto&         r = b.r;
+  r.dev.s.silent  = true;
+  auto const id   = r.host->control(descriptor(1, 0, 0, 18));
+  r.run_until(b.at + 20 * ms);
+  auto const started = r.dev.s.requests.back().at;
+  auto const paused  = b.at + 20 * ms;
+  REQUIRE(r.host->suspend());
+  r.run_until(paused + 2 * second);
+  REQUIRE(r.host->resume());
+  auto const outage = 2 * second + 30 * ms;
+  r.run_until(started + 5 * second + outage - 1 * ms);
+  CHECK_FALSE(r.host->has_result(id));
+  r.run_until(started + 5 * second + outage + 2 * ms);
+  auto const result = r.host->take_result(id);
+  REQUIRE(result.has_value());
+  CHECK(result->status == usb::transfer_status::timed_out);
+  CHECK(result->at.ps >= started + 5 * second + outage);
+  CHECK(result->at.ps < started + 5 * second + outage + ms);
+}
+
+TEST_CASE("a suspend or resume before the device is configured is refused and changes nothing")
+{
+  rig r;
+  CHECK_FALSE(r.host->suspend());
+  CHECK_FALSE(r.host->resume());
+  r.plug();
+  r.run_until(t0 + 125 * ms);
+  REQUIRE(r.host->state() != usb::device_state::configured);
+  CHECK_FALSE(r.host->suspend());
+  CHECK_FALSE(r.host->resume());
+  CHECK_FALSE(r.host->suspended());
+  r.run_until(settled);
+  CHECK(requests_of(r.dev.s) == expected_requests());
+  CHECK(r.dev.s.suspends.empty());
+  CHECK(r.dev.s.resumes.empty());
+  CHECK(r.host->state() == usb::device_state::configured);
+}
+
+TEST_CASE("a second suspend and a second resume change nothing, a resume of a running bus too")
+{
+  suspended_bus b;
+  auto&         r  = b.r;
+  auto const    at = b.at;
+  CHECK(r.host->resume());
+  CHECK(r.dev.s.resumes.empty());
+  CHECK_FALSE(r.host->suspended());
+  REQUIRE(r.host->suspend());
+  r.run_until(at + ms);
+  CHECK(r.host->suspend());
+  r.run_until(at + 50 * ms);
+  CHECK(r.dev.s.suspends == std::vector<std::uint64_t>{at + 3 * ms});
+  REQUIRE(r.host->resume());
+  CHECK(r.host->resume());
+  r.run_until(at + 51 * ms);
+  CHECK(r.dev.s.resumes == std::vector<std::uint64_t>{at + 50 * ms});
+  r.run_until(at + 200 * ms);
+  CHECK(r.dev.s.resumes.size() == 1);
+  CHECK(r.dev.s.suspends.size() == 1);
+}
+
+TEST_CASE(
+    "a suspend during the K state starts at its end after the first SOF, a resume drops it, a "
+    "suspend during the recovery starts at once")
+{
+  {
+    suspended_bus b;
+    auto&         r  = b.r;
+    auto const    at = b.at;
+    REQUIRE(r.host->suspend());
+    r.run_until(at + 20 * ms);
+    REQUIRE(r.host->resume());
+    auto const k = at + 20 * ms;
+    r.run_until(k + 5 * ms);
+    REQUIRE(r.host->suspend());
+    CHECK(r.host->suspended());
+    r.run_until(k + 20 * ms);
+    CHECK(r.dev.s.frames.back() == k + 20 * ms);
+    CHECK(r.host->suspended());
+    r.run_until(k + 23 * ms - 1);
+    CHECK(r.dev.s.suspends.size() == 1);
+    r.run_until(k + 23 * ms);
+    CHECK(r.dev.s.suspends == std::vector<std::uint64_t>{at + 3 * ms, k + 23 * ms});
+    auto const tokens = r.dev.s.tokens.size();
+    r.run_until(k + 100 * ms);
+    CHECK(r.dev.s.frames.back() == k + 20 * ms);
+    CHECK(r.dev.s.tokens.size() == tokens);
+    REQUIRE(r.host->resume());
+    CHECK(r.dev.s.resumes == std::vector<std::uint64_t>{k, k + 100 * ms});
+    r.run_until(k + 100 * ms + 20 * ms);
+    CHECK(r.dev.s.frames.back() == k + 120 * ms);
+    CHECK_FALSE(r.host->suspended());
+  }
+  {
+    suspended_bus b;
+    auto&         r  = b.r;
+    auto const    at = b.at;
+    REQUIRE(r.host->suspend());
+    r.run_until(at + 20 * ms);
+    REQUIRE(r.host->resume());
+    auto const k = at + 20 * ms;
+    r.run_until(k + 5 * ms);
+    REQUIRE(r.host->suspend());
+    r.run_until(k + 8 * ms);
+    REQUIRE(r.host->resume());
+    r.run_until(k + 100 * ms);
+    CHECK(r.dev.s.suspends.size() == 1);
+    CHECK_FALSE(r.host->suspended());
+    CHECK(r.dev.s.frames.back() == k + 100 * ms);
+  }
+  {
+    suspended_bus b;
+    auto&         r  = b.r;
+    auto const    at = b.at;
+    REQUIRE(r.host->suspend());
+    r.run_until(at + 20 * ms);
+    REQUIRE(r.host->resume());
+    auto const k = at + 20 * ms;
+    r.run_until(k + 25 * ms);
+    REQUIRE(r.host->suspend());
+    CHECK(r.host->suspended());
+    auto const frames = r.dev.s.frames.size();
+    r.run_until(k + 100 * ms);
+    CHECK(r.dev.s.frames.size() == frames);
+    CHECK(r.dev.s.suspends == std::vector<std::uint64_t>{at + 3 * ms, k + 28 * ms});
+  }
+}
+
+TEST_CASE(
+    "a suspend asked for between a resume and its K state starts when the K state ends, held "
+    "transfers wait through both")
+{
+  suspended_bus b;
+  auto&         r     = b.r;
+  auto const    at    = b.at;
+  auto* const   acm   = r.driver("acm");
+  auto const    index = r.driver_index("acm");
+  REQUIRE(r.host->suspend());
+  r.run_until(at + ms);
+  REQUIRE(r.host->resume());
+  REQUIRE(r.host->suspend());
+  r.host->context(index).submit(acm->pipes[0], {.data = std::vector<std::uint8_t>(4, 7)});
+  r.run_until(at + 10 * ms);
+  CHECK(r.dev.s.resumes == std::vector<std::uint64_t>{at + 10 * ms});
+  r.run_until(at + 30 * ms);
+  CHECK(r.dev.s.frames.back() == at + 30 * ms);
+  r.run_until(at + 33 * ms);
+  CHECK(r.dev.s.suspends == std::vector<std::uint64_t>{at + 3 * ms, at + 33 * ms});
+  r.run_until(at + 300 * ms);
+  CHECK(r.dev.s.received[2].empty());
+  REQUIRE(r.host->resume());
+  r.run_until(at + 400 * ms);
+  CHECK(r.dev.s.received[2].size() == 1);
+}
+
+TEST_CASE("a detach during the idle bus, the K state or the recovery drops the suspend")
+{
+  struct phase
+  {
+    std::uint64_t resume_at;
+    std::uint64_t detach_after;
+  };
+  for(auto const& [resume_at, detach_after] : {
+          phase{0,       1 * ms },
+          phase{0,       5 * ms },
+          phase{1 * ms,  5 * ms },
+          phase{20 * ms, 25 * ms},
+          phase{20 * ms, 45 * ms}
+  })
+  {
+    CAPTURE(resume_at);
+    CAPTURE(detach_after);
+    suspended_bus b;
+    auto&         r  = b.r;
+    auto const    at = b.at;
+    REQUIRE(r.host->suspend());
+    if(resume_at != 0)
+    {
+      r.run_until(at + resume_at);
+      REQUIRE(r.host->resume());
+    }
+    r.run_until(at + detach_after);
+    auto const suspends = r.dev.s.suspends.size();
+    auto const resumes  = r.dev.s.resumes.size();
+    auto const frames   = r.dev.s.frames.size();
+    auto const when     = at + detach_after;
+    r.host->pull_up_changed(false, vtime{when});
+    CHECK_FALSE(r.host->suspended());
+    r.run_until(when + 100 * ms);
+    CHECK(r.dev.s.suspends.size() == suspends);
+    CHECK(r.dev.s.resumes.size() == resumes);
+    CHECK(r.dev.s.frames.size() == frames);
+    auto const before = r.dev.s.requests.size();
+    r.host->pull_up_changed(true, vtime{when + 100 * ms});
+    r.run_until(when + 100 * ms + second);
+    CHECK(r.host->state() == usb::device_state::configured);
+    CHECK(r.host->enumerated());
+    CHECK_FALSE(r.host->suspended());
+    CHECK(r.dev.s.requests.size() - before == expected_requests().size());
+    CHECK(r.host->suspend());
+    CHECK(r.host->suspended());
+    CHECK(r.warnings.empty());
+  }
+}
+
+TEST_CASE(
+    "a snapshot taken before the device hears of a suspend, while the resume waits, in the K "
+    "state and in the recovery gives the event times of an uninterrupted run")
+{
+  for(auto const cut : {1 * ms, 3 * ms + 500 * us, 5 * ms, 15 * ms, 35 * ms})
+  {
+    CAPTURE(cut);
+    suspended_bus b;
+    auto&         a     = b.r;
+    auto const    at    = b.at;
+    auto const    index = a.driver_index("acm");
+    a.host->context(index).submit(
+        a.driver("acm")->pipes[0], {.data = std::vector<std::uint8_t>(10, 0xa1)});
+    REQUIRE(a.host->suspend());
+    auto const resume_at = at + 4 * ms;
+    auto const finish    = [&](rig& x, bool resumed) {
+      if(not resumed)
+      {
+        x.run_until(resume_at);
+        REQUIRE(x.host->resume());
+      }
+      x.run_until(at + 300 * ms);
+    };
+    if(cut >= 4 * ms)
+    {
+      a.run_until(resume_at);
+      REQUIRE(a.host->resume());
+    }
+    a.run_until(at + cut);
+    std::vector<std::byte> bytes;
+    a.host->save(bytes);
+
+    rig other{suspend_options()};
+    other.dev.s     = a.dev.s;
+    other.dev.clock = a.dev.clock;
+    other.host->load(bytes);
+    CHECK(other.host->suspended() == a.host->suspended());
+
+    finish(a, cut >= 4 * ms);
+    finish(other, cut >= 4 * ms);
+    CHECK(a.dev.s.frames == other.dev.s.frames);
+    CHECK(a.dev.s.suspends == other.dev.s.suspends);
+    CHECK(a.dev.s.resumes == other.dev.s.resumes);
+    CHECK(a.dev.s.received[2] == other.dev.s.received[2]);
+    REQUIRE(a.dev.s.tokens.size() == other.dev.s.tokens.size());
+    for(std::size_t n = 0; n < a.dev.s.tokens.size(); ++n)
+    {
+      CHECK(a.dev.s.tokens[n].at == other.dev.s.tokens[n].at);
+    }
+    CHECK(a.host->suspended() == other.host->suspended());
+    CHECK(a.dev.s.received[2].size() == 1);
+  }
+}
+
+TEST_CASE("two suspends in a row count one outage against a control transfer's request timeout")
+{
+  suspended_bus b;
+  auto&         r  = b.r;
+  auto const    at = b.at;
+  r.dev.s.silent   = true;
+  auto const id    = r.host->control(descriptor(1, 0, 0, 18));
+  r.run_until(at + 20 * ms);
+  REQUIRE(r.host->suspend());
+  r.dev.s.silent = false;
+  r.run_until(at + 20 * ms + 6 * second);
+  REQUIRE(r.host->resume());
+  auto const k = at + 20 * ms + 6 * second;
+  r.run_until(k + 25 * ms);
+  REQUIRE(r.host->suspend());
+  r.run_until(k + 25 * ms + 6 * second);
+  REQUIRE(r.host->resume());
+  r.run_until(k + 25 * ms + 7 * second);
+  auto const result = r.host->take_result(id);
+  REQUIRE(result.has_value());
+  CHECK(result->status == usb::transfer_status::completed);
+  CHECK(r.warnings.empty());
+}
+
+TEST_CASE(
+    "a snapshot taken in the K state keeps the suspend that waits for its end, one taken during a "
+    "long suspend keeps the held control transfer's timeout base")
+{
+  {
+    suspended_bus b;
+    auto&         a  = b.r;
+    auto const    at = b.at;
+    REQUIRE(a.host->suspend());
+    a.run_until(at + 4 * ms);
+    REQUIRE(a.host->resume());
+    a.run_until(at + 12 * ms);
+    REQUIRE(a.host->suspend());
+    a.run_until(at + 15 * ms);
+    std::vector<std::byte> bytes;
+    a.host->save(bytes);
+
+    rig other{suspend_options()};
+    other.dev.s     = a.dev.s;
+    other.dev.clock = a.dev.clock;
+    other.host->load(bytes);
+    a.run_until(at + 200 * ms);
+    other.run_until(at + 200 * ms);
+    CHECK(a.dev.s.suspends.size() == 2);
+    CHECK(a.dev.s.suspends == other.dev.s.suspends);
+    CHECK(a.dev.s.frames == other.dev.s.frames);
+    CHECK(other.host->suspended());
+  }
+  suspended_bus b;
+  auto&         a  = b.r;
+  auto const    at = b.at;
+  a.dev.s.silent   = true;
+  auto const id    = a.host->control(descriptor(1, 0, 0, 18));
+  a.run_until(at + 20 * ms);
+  REQUIRE(a.host->suspend());
+  a.dev.s.silent = false;
+  a.run_until(at + 20 * ms + 6 * second);
+  std::vector<std::byte> bytes;
+  a.host->save(bytes);
+
+  rig other{suspend_options()};
+  other.dev.s     = a.dev.s;
+  other.dev.clock = a.dev.clock;
+  other.host->load(bytes);
+  REQUIRE(a.host->resume());
+  REQUIRE(other.host->resume());
+  a.run_until(at + 20 * ms + 7 * second);
+  other.run_until(at + 20 * ms + 7 * second);
+  auto const kept = a.host->take_result(id);
+  REQUIRE(kept.has_value());
+  CHECK(kept->status == usb::transfer_status::completed);
+  CHECK(other.dev.s.requests.back().at == a.dev.s.requests.back().at);
+  CHECK(other.dev.s.tokens.size() == a.dev.s.tokens.size());
 }

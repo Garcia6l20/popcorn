@@ -59,6 +59,20 @@ constexpr std::uint64_t async_sleep_ps = 10'000'000;
  *        10 microframes rounded up to a frame.
  */
 constexpr std::uint64_t iso_start_frames = 2;
+/** @brief Idle bus time after which a device sees the suspend, USB 2.0 7.1.7.6, 3 ms. */
+constexpr std::uint64_t suspend_detect_ps = 3'000'000'000;
+/**
+ * @brief Time from the start of a suspend to the earliest start of its resume signalling: USB 2.0
+ *        7.1.7.6 has every device suspended after 10 ms of idle bus.
+ */
+constexpr std::uint64_t suspend_settle_ps = 10'000'000'000;
+/** @brief Duration of the K state a host drives to resume the bus, TDRSMDN of USB 2.0 7.1.7.7. */
+constexpr std::uint64_t resume_drive_ps = 20'000'000'000;
+/**
+ * @brief Resume recovery after the K state, TRSMRCY of USB 2.0 7.1.7.7: SOFs and no other
+ *        transaction.
+ */
+constexpr std::uint64_t resume_recovery_ps = 10'000'000'000;
 
 constexpr std::uint8_t device_to_host            = 0x80;
 constexpr std::uint8_t get_descriptor            = 6;
@@ -146,6 +160,14 @@ struct host_state
   std::optional<std::uint64_t>      reset_end{};
   std::optional<std::uint64_t>      recovery_end{};
   std::optional<std::uint64_t>      hold_until{};
+  std::optional<std::uint64_t>      suspend_due{};
+  std::optional<std::uint64_t>      resume_start{};
+  std::optional<std::uint64_t>      resume_end{};
+  std::optional<std::uint64_t>      wake_recovery_end{};
+  std::optional<std::uint64_t>      outage_since{};
+  std::uint64_t                     resume_earliest{};
+  bool                              suspended{};
+  bool                              suspend_pending{};
   std::optional<std::uint64_t>      next_frame{};
   std::optional<std::uint64_t>      next_slot{};
   std::uint64_t                     frame_index{};
@@ -464,11 +486,17 @@ struct host::impl
     return s.device != device_state::detached;
   }
 
+  [[nodiscard]] auto in_recovery() const -> bool
+  {
+    return s.recovery_end.has_value() or s.wake_recovery_end.has_value();
+  }
+
   void schedule()
   {
     std::optional<std::uint64_t> next{};
     for(auto const& due :
-        {s.debounce_end, s.reset_end, s.recovery_end, s.hold_until, s.next_frame, s.next_slot})
+        {s.debounce_end, s.reset_end, s.recovery_end, s.hold_until, s.suspend_due, s.resume_start,
+         s.resume_end, s.wake_recovery_end, s.next_frame, s.next_slot})
     {
       if(due and (not next or *due < *next))
       {
@@ -610,8 +638,15 @@ struct host::impl
     s.next_frame.reset();
     s.next_slot.reset();
     s.recovery_end.reset();
-    s.reset_end = at + to_ps(options.reset_time);
-    s.address   = 0;
+    s.suspended         = false;
+    s.suspend_pending   = false;
+    s.suspend_due       = std::nullopt;
+    s.resume_start      = std::nullopt;
+    s.resume_end        = std::nullopt;
+    s.wake_recovery_end = std::nullopt;
+    s.outage_since      = std::nullopt;
+    s.reset_end         = at + to_ps(options.reset_time);
+    s.address           = 0;
     if(s.device > device_state::default_)
     {
       s.device = device_state::default_;
@@ -1290,7 +1325,7 @@ struct host::impl
   void plan_slot(std::uint64_t at)
   {
     s.next_slot.reset();
-    if(not s.next_frame or s.recovery_end)
+    if(not s.next_frame or in_recovery())
     {
       return;
     }
@@ -1334,6 +1369,90 @@ struct host::impl
     plan_slot(at + result.time);
   }
 
+  auto request_suspend(std::uint64_t at) -> bool
+  {
+    if(s.device != device_state::configured or not s.enumerated)
+    {
+      return false;
+    }
+    if(not s.suspended)
+    {
+      begin_suspend(at);
+    }
+    else if(s.resume_start or s.resume_end)
+    {
+      s.suspend_pending = true;
+    }
+    return true;
+  }
+
+  void begin_suspend(std::uint64_t at)
+  {
+    s.suspended       = true;
+    s.suspend_pending = false;
+    s.outage_since    = s.outage_since.value_or(at);
+    s.next_frame.reset();
+    s.next_slot.reset();
+    s.wake_recovery_end.reset();
+    s.suspend_due     = at + suspend_detect_ps;
+    s.resume_earliest = at + suspend_settle_ps;
+  }
+
+  auto request_resume(std::uint64_t at) -> bool
+  {
+    if(s.device != device_state::configured)
+    {
+      return false;
+    }
+    s.suspend_pending = false;
+    if(not s.suspended or s.resume_start or s.resume_end)
+    {
+      return true;
+    }
+    if(at >= s.resume_earliest)
+    {
+      start_resume(at);
+    }
+    else
+    {
+      s.resume_start = s.resume_earliest;
+    }
+    return true;
+  }
+
+  void start_resume(std::uint64_t at)
+  {
+    s.resume_start.reset();
+    s.resume_end = at + resume_drive_ps;
+    port.resume(vtime{at});
+  }
+
+  void finish_resume(std::uint64_t at)
+  {
+    s.resume_end.reset();
+    s.suspended         = false;
+    s.next_frame        = at;
+    s.wake_recovery_end = at + resume_recovery_ps;
+  }
+
+  void finish_wake_recovery(std::uint64_t at)
+  {
+    s.wake_recovery_end.reset();
+    if(not s.outage_since)
+    {
+      return;
+    }
+    auto const outage = at - *s.outage_since;
+    s.outage_since.reset();
+    auto* const control = find_pipe(default_pipe);
+    if(control != nullptr
+       and not control->queue.empty()
+       and control->queue.front().started_ps.has_value())
+    {
+      *control->queue.front().started_ps += outage;
+    }
+  }
+
   void check_timeout(std::uint64_t at)
   {
     auto* const control = find_pipe(default_pipe);
@@ -1354,8 +1473,12 @@ struct host::impl
     s.next_frame = at + usb_frame_ps;
     s.nak_streak = 0;
     port.start_of_frame(frame_number(), vtime{at});
-    check_timeout(at);
-    if(s.device == device_state::configured)
+    auto const recovering = s.wake_recovery_end.has_value();
+    if(not recovering)
+    {
+      check_timeout(at);
+    }
+    if(s.device == device_state::configured and not recovering)
     {
       for(std::size_t index = 0; index < drivers.size(); ++index)
       {
@@ -1381,7 +1504,7 @@ struct host::impl
       for(auto const id : ids)
       {
         auto* const pipe = find_pipe(id);
-        if(pipe == nullptr or pipe->queue.empty() or s.frame_index < pipe->next_poll)
+        if(pipe == nullptr or pipe->queue.empty() or recovering or s.frame_index < pipe->next_poll)
         {
           continue;
         }
@@ -1425,6 +1548,27 @@ struct host::impl
   void on_time(std::uint64_t at)
   {
     s.now_ps = at;
+    if(s.suspend_due and *s.suspend_due <= at)
+    {
+      auto const due = *std::exchange(s.suspend_due, std::nullopt);
+      port.suspend(vtime{due});
+    }
+    if(s.resume_start and *s.resume_start <= at)
+    {
+      start_resume(*s.resume_start);
+    }
+    if(s.resume_end and *s.resume_end <= at)
+    {
+      finish_resume(*s.resume_end);
+    }
+    if(s.wake_recovery_end and *s.wake_recovery_end <= at)
+    {
+      finish_wake_recovery(*s.wake_recovery_end);
+      if(not s.next_slot and s.next_frame and *s.next_frame > at)
+      {
+        plan_slot(at);
+      }
+    }
     if(s.debounce_end and *s.debounce_end <= at)
     {
       s.debounce_end.reset();
@@ -1460,6 +1604,10 @@ struct host::impl
     else if(s.next_slot and *s.next_slot <= at)
     {
       run_slot(at);
+    }
+    if(s.suspend_pending and not s.suspended)
+    {
+      begin_suspend(at);
     }
     schedule();
   }
@@ -1656,6 +1804,27 @@ void host::pull_up_changed(bool on, vtime at)
     impl_->detach(at.ps);
   }
   impl_->schedule();
+}
+
+auto host::suspend() -> bool
+{
+  deferred_warnings const deferred;
+  auto const              accepted = impl_->request_suspend(impl_->port.now().ps);
+  impl_->schedule();
+  return accepted;
+}
+
+auto host::resume() -> bool
+{
+  deferred_warnings const deferred;
+  auto const              accepted = impl_->request_resume(impl_->port.now().ps);
+  impl_->schedule();
+  return accepted;
+}
+
+auto host::suspended() const -> bool
+{
+  return impl_->s.suspended;
 }
 
 void host::on_time(vtime at)

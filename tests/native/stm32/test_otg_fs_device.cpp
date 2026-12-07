@@ -3,6 +3,8 @@
 #include <popcorn/core/log.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
+#include <popcorn/periph/stm32/board.hpp>
+#include <popcorn/periph/stm32/usb.hpp>
 #include <popcorn/periph/usb.hpp>
 #include <popcorn/periph/usb_host.hpp>
 
@@ -24,8 +26,9 @@
 
 namespace
 {
-namespace core = popcorn::core;
-namespace usb  = popcorn::periph::usb;
+namespace core  = popcorn::core;
+namespace usb   = popcorn::periph::usb;
+namespace stm32 = popcorn::periph::stm32;
 using popcorn::icount;
 using popcorn::stop_reason;
 using popcorn::vtime;
@@ -1851,4 +1854,203 @@ TEST_CASE(
   r.set("DCTL", "SDIS", 0);
   CHECK_FALSE(r.port().pulled_up());
   CHECK(warned() == 1);
+}
+
+namespace
+{
+struct bus_flags
+{
+  std::uint32_t usbsusp{};
+  std::uint32_t esusp{};
+  std::uint32_t wkupint{};
+  std::uint32_t sof{};
+};
+
+auto drain_bus_flags(rig const& r) -> bus_flags
+{
+  auto const word = r.read("GINTSTS");
+  auto const mask = r.mask("GINTSTS", "USBSUSP")
+                  | r.mask("GINTSTS", "ESUSP")
+                  | r.mask("GINTSTS", "WKUPINT")
+                  | r.mask("GINTSTS", "SOF");
+  r.write("GINTSTS", word & mask);
+  return {
+      .usbsusp = (word & r.mask("GINTSTS", "USBSUSP")) != 0,
+      .esusp   = (word & r.mask("GINTSTS", "ESUSP")) != 0,
+      .wkupint = (word & r.mask("GINTSTS", "WKUPINT")) != 0,
+      .sof     = (word & r.mask("GINTSTS", "SOF")) != 0};
+}
+
+void configure_board_host(rig& r, scripted_firmware& fw)
+{
+  stm32::board board;
+  board.usb_hosts.emplace("OTG_FS", stm32::usb_host_options{.attached = true});
+  auto options   = popcorn::testing::stm32_options();
+  auto factories = stm32::factories(board, u575());
+  options.models.emplace("OTG_FS", std::move(factories.at("OTG_FS")));
+  r.f = std::make_unique<stm32_fixture>(u575(), "rcc_ll", std::move(options));
+  r.f->set("pc", sym("rcc_ll", "idle"));
+  r.power_up();
+  r.set("DCTL", "SDIS", 0);
+  auto* const cable = r.f->model_of<stm32::usb_host_port>("OTG_FS");
+  REQUIRE(cable != nullptr);
+  REQUIRE(cable->board_host() != nullptr);
+  auto const& host = *cable->board_host();
+  run_firmware(r, fw, [&] { return host.state() == usb::device_state::configured; });
+  REQUIRE(host.state() == usb::device_state::configured);
+  for(int slice = 0; slice < 400; ++slice)
+  {
+    r.run_for(25 * us);
+    service(r, fw);
+  }
+  static_cast<void>(drain_bus_flags(r));
+}
+}
+
+TEST_CASE(
+    "OTG_FS, host suspend and resume: one USBSUSP and ESUSP after the host stops the SOFs, "
+    "SUSPSTS follows, one WKUPINT at the resume, no SOF in the K state")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  rig                     r;
+  scripted_firmware       fw;
+  configure_board_host(r, fw);
+  auto& host = *r.f->model_of<stm32::usb_host_port>("OTG_FS")->board_host();
+
+  auto const at = r.now().ps;
+  REQUIRE(host.suspend());
+  std::uint32_t usbsusp = 0;
+  std::uint32_t esusp   = 0;
+  std::uint32_t wkupint = 0;
+  auto const    poll    = [&] {
+    r.run_for(50 * us);
+    auto const flags = drain_bus_flags(r);
+    usbsusp += flags.usbsusp;
+    esusp += flags.esusp;
+    wkupint += flags.wkupint;
+    return flags;
+  };
+  while(r.now().ps < at + 2 * ms)
+  {
+    poll();
+    CHECK(r.get("DSTS", "SUSPSTS") == 0);
+  }
+  while(r.now().ps < at + 12 * ms)
+  {
+    auto const flags = poll();
+    CHECK(flags.sof == 0);
+    if(r.now().ps > at + 3 * ms + 100 * us)
+    {
+      CHECK(r.get("DSTS", "SUSPSTS") == 1);
+    }
+  }
+  CHECK(usbsusp == 1);
+  CHECK(esusp == 1);
+  CHECK(wkupint == 0);
+
+  auto const k = r.now().ps;
+  REQUIRE(host.resume());
+  CHECK(r.get("GINTSTS", "WKUPINT") == 1);
+  CHECK(r.get("DSTS", "SUSPSTS") == 0);
+  while(r.now().ps < k + 20 * ms - 100 * us)
+  {
+    auto const flags = poll();
+    CHECK(flags.sof == 0);
+  }
+  bool sof_seen = false;
+  while(r.now().ps < k + 40 * ms)
+  {
+    auto const flags = poll();
+    sof_seen         = sof_seen or flags.sof != 0;
+  }
+  CHECK(sof_seen);
+  CHECK(usbsusp == 1);
+  CHECK(esusp == 1);
+  CHECK(wkupint == 1);
+  CHECK(r.get("DSTS", "SUSPSTS") == 0);
+}
+
+TEST_CASE(
+    "an unplug while the host has the bus suspended raises no second USBSUSP, an unplug alone one")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  for(auto const host_suspends : {true, false})
+  {
+    CAPTURE(host_suspends);
+    rig               r;
+    scripted_firmware fw;
+    configure_board_host(r, fw);
+    auto* const   cable   = r.f->model_of<stm32::usb_host_port>("OTG_FS");
+    auto&         host    = *cable->board_host();
+    std::uint32_t usbsusp = 0;
+    std::uint32_t esusp   = 0;
+    auto const    poll    = [&](std::uint64_t until) {
+      while(r.now().ps < until)
+      {
+        r.run_for(50 * us);
+        auto const flags = drain_bus_flags(r);
+        usbsusp += flags.usbsusp;
+        esusp += flags.esusp;
+      }
+    };
+    if(host_suspends)
+    {
+      REQUIRE(host.suspend());
+      poll(r.now().ps + 6 * ms);
+      REQUIRE(usbsusp == 1);
+      REQUIRE(esusp == 1);
+    }
+    usbsusp = 0;
+    esusp   = 0;
+    cable->plug(false);
+    poll(r.now().ps + 8 * ms);
+    CHECK(usbsusp == (host_suspends ? 0u : 1u));
+    CHECK(esusp == (host_suspends ? 0u : 1u));
+  }
+}
+
+TEST_CASE(
+    "a suspend after the firmware cycled SDIS and the host enumerated again raises one USBSUSP "
+    "and one ESUSP")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  rig                     r;
+  scripted_firmware       fw;
+  configure_board_host(r, fw);
+  auto& host = *r.f->model_of<stm32::usb_host_port>("OTG_FS")->board_host();
+
+  REQUIRE(host.suspend());
+  for(int slice = 0; slice < 120; ++slice)
+  {
+    r.run_for(50 * us);
+  }
+  REQUIRE(r.get("DSTS", "SUSPSTS") == 1);
+  r.set("DCTL", "SDIS", 1);
+  r.run_for(5 * ms);
+  REQUIRE(host.state() == usb::device_state::detached);
+  r.set("DCTL", "SDIS", 0);
+  fw = {};
+  run_firmware(r, fw, [&] { return host.state() == usb::device_state::configured; });
+  REQUIRE(host.state() == usb::device_state::configured);
+  for(int slice = 0; slice < 400; ++slice)
+  {
+    r.run_for(25 * us);
+    service(r, fw);
+  }
+  static_cast<void>(drain_bus_flags(r));
+  REQUIRE(r.get("DSTS", "SUSPSTS") == 0);
+
+  std::uint32_t usbsusp = 0;
+  std::uint32_t esusp   = 0;
+  REQUIRE(host.suspend());
+  auto const at = r.now().ps;
+  while(r.now().ps < at + 8 * ms)
+  {
+    r.run_for(50 * us);
+    auto const flags = drain_bus_flags(r);
+    usbsusp += flags.usbsusp;
+    esusp += flags.esusp;
+  }
+  CHECK(usbsusp == 1);
+  CHECK(esusp == 1);
 }

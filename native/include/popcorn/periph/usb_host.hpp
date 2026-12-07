@@ -641,8 +641,23 @@ private:
  *        as its transaction fits before the next SOF. The pacing is borrowed from EHCI's
  *        AsyncSchedSleepTime. Real hosts at RL 0 retry faster, the gap bounds the wake-ups.
  *
- * The host acts only in host_side callbacks and through device_port::wake_at(). Its state,
+ * The host acts only in host_side callbacks, through device_port::wake_at(), and in suspend() and
+ * resume(), which run on the thread that runs those callbacks, at the device's time. Its state,
  * drivers' included, is BSON in save(). The user control results and the request log are not.
+ *
+ * Suspend: suspend() stops the SOFs and every transaction at once. The device sees the suspend
+ * at most 3 ms later, USB 2.0 7.1.7.6: a device that counts missed SOFs itself, the USB of the
+ * STM32H5 and STM32L1, raises it 3 ms after the last SOF, up to 1 ms before the host's 3 ms are
+ * over. resume() starts the K state at the call, or 10 ms after the suspend when that is later, so
+ * every device is suspended, 7.1.7.6, and calls device_port::resume() at once. The K state lasts
+ * 20 ms, TDRSMDN of 7.1.7.7, and the first SOF follows. For the 10 ms after it, TRSMRCY of
+ * 7.1.7.7, the host sends SOFs only: no transaction, no class_driver::frame(), no periodic
+ * transfer. Transfers queued before or during a suspend are held and go on at the end of that
+ * recovery, and a control transfer's request_timeout does not count the time the bus was
+ * unusable. The device keeps its address, configuration, data toggles and class drivers. The
+ * frame number does not move while the bus is suspended: the first SOF after the K state carries
+ * the number after the last one sent. There is no remote wake-up: the device cannot start a
+ * resume.
  */
 class POPCORN_API host final : public host_side
 {
@@ -660,6 +675,30 @@ public:
   void on_time(vtime at) override;
   void save(std::vector<std::byte>& out) const override;
   void load(std::span<std::byte const> in) override;
+
+  /**
+   * @brief Stops the bus: no SOF and no transaction from now, the device is told 3 ms later, or
+   *        raises the suspend itself, see the class. A suspend asked for during the K state of a
+   *        resume, or between a resume() and its K state, starts when the K state ends, after
+   *        its first SOF. During the resume recovery it starts at once and ends the recovery.
+   *        Calling it while suspended changes nothing. Runs at device_port::now().
+   * @return Whether the device is configured and enumerated. Nothing changes when it is not.
+   */
+  auto suspend() -> bool;
+
+  /**
+   * @brief Resumes a suspended bus: the K state starts now, or 10 ms after the suspend when that
+   *        is later, and device_port::resume() is called then, from this call when it is now.
+   *        Calling it when the bus is not suspended only drops a suspend that waits for the end
+   *        of a K state.
+   * @return Whether a device is configured. Nothing changes when it is not.
+   */
+  auto resume() -> bool;
+
+  /**
+   * @brief Whether the bus is suspended: from suspend() to the end of the K state of the resume.
+   */
+  [[nodiscard]] auto suspended() const -> bool;
 
   /** @brief Device state. */
   [[nodiscard]] auto state() const -> device_state;

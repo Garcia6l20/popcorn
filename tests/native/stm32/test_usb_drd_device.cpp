@@ -405,7 +405,8 @@ TEST_CASE("IDN names a double-buffered or isochronous endpoint before a lower pl
 }
 
 TEST_CASE(
-    "SOF sets FN and LCK from the second one, suspend raises SUSP, resume WKUP and clears SUSPEN")
+    "SOF sets FN and LCK from the second one, the frame timer raises SUSP, a host suspend "
+    "raises no second one, resume raises WKUP and clears SUSPEN")
 {
   rig const r;
   r.enumerate();
@@ -414,9 +415,12 @@ TEST_CASE(
   CHECK(r.get("FNR", "LCK") == 0);
   r.port().start_of_frame(0x124, r.now());
   CHECK(r.get("FNR", "LCK") == 1);
-  r.port().suspend(r.now());
+  r.run_for(3'000 * us + 2 * us);
   CHECK(r.get("ISTR", "SUSP") == 1);
   CHECK(r.get("FNR", "LCK") == 0);
+  r.write("ISTR", 0);
+  r.port().suspend(r.now());
+  CHECK(r.get("ISTR", "SUSP") == 0);
   r.write("CNTR", r.mask("CNTR", "SUSPEN"));
   r.port().resume(r.now());
   CHECK(r.get("ISTR", "WKUP") == 1);
@@ -826,7 +830,7 @@ TEST_CASE(
 
 TEST_CASE(
     "the frame timer holds through a bus reset, restarts at each SOF, raises SUSP at the third "
-    "ESOF and every fourth after it, and a SOF or a resume starts the count again")
+    "ESOF and every fourth after it, and a SOF starts the count again")
 {
   constexpr std::uint64_t ms = 1000 * us;
   rig const               r;
@@ -879,9 +883,241 @@ TEST_CASE(
   r.port().resume(r.now());
   CHECK(r.get("ISTR", "WKUP") == 1);
   r.write("ISTR", 0);
-  r.run_for(2 * ms);
-  CHECK(r.get("ISTR", "ESOF") == 1);
+  r.run_for(5 * ms);
+  CHECK(r.get("ISTR", "ESOF") == 0);
   CHECK(r.get("ISTR", "SUSP") == 0);
-  r.run_for(ms + us);
+  r.port().start_of_frame(4, r.now());
+  r.run_for(ms + 2 * us);
+  CHECK(r.get("ISTR", "ESOF") == 1);
+  r.run_for(2 * ms);
   CHECK(r.get("ISTR", "SUSP") == 1);
+}
+
+namespace
+{
+struct bus_sample
+{
+  std::uint32_t susp{};
+  std::uint32_t esof{};
+  std::uint32_t wkup{};
+  std::uint32_t sof{};
+};
+
+auto drain_flags(rig const& r) -> bus_sample
+{
+  auto const istr   = r.read("ISTR");
+  auto const susp   = r.mask("ISTR", "SUSP");
+  auto const esof   = r.mask("ISTR", "ESOF");
+  auto const wkup   = r.mask("ISTR", "WKUP");
+  auto const sof    = r.mask("ISTR", "SOF");
+  auto const sample = bus_sample{
+      .susp = (istr & susp) != 0,
+      .esof = (istr & esof) != 0,
+      .wkup = (istr & wkup) != 0,
+      .sof  = (istr & sof) != 0};
+  r.write("ISTR", ~(istr & (susp | esof | wkup | sof)));
+  return sample;
+}
+}
+
+TEST_CASE(
+    "H573, host suspend and resume: one SUSP at 3 ms, no ESOF or SUSP after SUSPEN, K on RXDP and "
+    "RXDM for the 20 ms of the resume, one WKUP, ESOF and SUSP stay quiet until the SOFs are back")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  rig const               r;
+  usb::host_options       options;
+  auto const              host = std::make_shared<usb::host>(r.port(), std::move(options));
+  scripted_firmware       fw;
+  r.power_up();
+  r.port().attach(host);
+  r.write("BCDR", r.mask("BCDR", "DPPU_DPD"));
+  run_firmware(r, fw, [&] { return host->state() == usb::device_state::configured; });
+  REQUIRE(host->state() == usb::device_state::configured);
+  for(int slice = 0; slice < 400; ++slice)
+  {
+    r.run_for(25 * us);
+    service(r, fw);
+  }
+  static_cast<void>(drain_flags(r));
+
+  auto const at = r.now().ps;
+  REQUIRE(host->suspend());
+  std::uint32_t susp       = 0;
+  std::uint32_t esof_after = 0;
+  std::uint32_t wkup       = 0;
+  bool          susp_seen  = false;
+  std::uint64_t susp_at    = 0;
+  auto const    poll       = [&](bool after_suspend_event) {
+    r.run_for(50 * us);
+    auto const flags = drain_flags(r);
+    if(flags.susp != 0)
+    {
+      ++susp;
+      susp_seen = true;
+      susp_at   = r.now().ps;
+      r.write("CNTR", r.mask("CNTR", "SUSPEN"));
+    }
+    else if(susp_seen and after_suspend_event)
+    {
+      esof_after += flags.esof;
+    }
+    wkup += flags.wkup;
+    return flags;
+  };
+  while(r.now().ps < at + 12 * ms)
+  {
+    auto const flags = poll(true);
+    CHECK(flags.sof == 0);
+    CHECK(r.get("FNR", "RXDP") == 1);
+    CHECK(r.get("FNR", "RXDM") == 0);
+  }
+  CHECK(susp == 1);
+  CHECK(susp_at > at + 2 * ms);
+  CHECK(susp_at <= at + 3 * ms + 100 * us);
+  CHECK(esof_after == 0);
+  CHECK(r.get("CNTR", "SUSPEN") == 1);
+
+  auto const k = r.now().ps;
+  REQUIRE(host->resume());
+  CHECK(r.get("ISTR", "WKUP") == 1);
+  CHECK(r.get("CNTR", "SUSPEN") == 0);
+  CHECK(r.get("FNR", "RXDP") == 0);
+  CHECK(r.get("FNR", "RXDM") == 1);
+  while(r.now().ps < k + 20 * ms - 100 * us)
+  {
+    auto const flags = poll(true);
+    CHECK(flags.sof == 0);
+    CHECK(flags.esof == 0);
+    CHECK(flags.susp == 0);
+    CHECK(r.get("FNR", "RXDP") == 0);
+    CHECK(r.get("FNR", "RXDM") == 1);
+  }
+  bool sof_seen = false;
+  while(r.now().ps < k + 40 * ms)
+  {
+    auto const flags = poll(true);
+    sof_seen         = sof_seen or flags.sof != 0;
+    if(r.now().ps > k + 20 * ms + 100 * us)
+    {
+      CHECK(r.get("FNR", "RXDP") == 1);
+      CHECK(r.get("FNR", "RXDM") == 0);
+    }
+    CHECK(flags.esof == 0);
+    CHECK(flags.susp == 0);
+  }
+  CHECK(sof_seen);
+  CHECK(susp == 1);
+  CHECK(wkup == 1);
+  CHECK(r.get("CNTR", "SUSPEN") == 0);
+}
+
+TEST_CASE(
+    "a host suspend while the frame timer runs raises no SUSP at the call, the timer raises "
+    "it once 3.001 ms after the last SOF, and with the timer stopped the call raises it")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  rig const               r;
+  r.connect();
+  r.port().bus_reset(r.now());
+  r.run_for(5 * ms);
+  r.port().bus_reset_end(r.now());
+  r.write("ISTR", 0);
+  r.port().start_of_frame(1, r.now());
+  r.port().start_of_frame(2, r.now());
+  auto const sof = r.now().ps;
+  r.run_for(sof + 3 * ms - r.now().ps);
+  r.port().suspend(r.now());
+  CHECK(r.get("ISTR", "SUSP") == 0);
+  r.run_for(2 * us);
+  CHECK(r.get("ISTR", "SUSP") == 1);
+  r.write("ISTR", 0);
+  r.run_for(500 * us);
+  CHECK(r.get("ISTR", "SUSP") == 0);
+
+  rig const stopped;
+  stopped.connect();
+  stopped.write("CNTR", stopped.mask("CNTR", "SUSPEN"));
+  stopped.write("ISTR", 0);
+  stopped.port().suspend(stopped.now());
+  CHECK(stopped.get("ISTR", "SUSP") == 1);
+}
+
+TEST_CASE("a snapshot taken in the K state of a resume restores into a fresh machine in that state")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  rig const               r;
+  r.connect();
+  r.port().bus_reset(r.now());
+  r.run_for(5 * ms);
+  r.port().bus_reset_end(r.now());
+  r.port().start_of_frame(1, r.now());
+  r.port().start_of_frame(2, r.now());
+  r.run_for(3 * ms + 2 * us);
+  REQUIRE(r.get("ISTR", "SUSP") == 1);
+  r.write("CNTR", r.mask("CNTR", "SUSPEN"));
+  r.port().resume(r.now());
+  r.write("ISTR", 0);
+  r.run_for(ms);
+  REQUIRE(r.get("FNR", "RXDP") == 0);
+  auto const saved = r.f->target->snapshot();
+
+  rig const other;
+  other.port().attach(other.host);
+  other.f->target->restore(
+      core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  other.write("ISTR", 0);
+  other.run_for(10 * ms);
+  CHECK(other.get("ISTR", "ESOF") == 0);
+  CHECK(other.get("ISTR", "SUSP") == 0);
+  CHECK(other.get("FNR", "RXDP") == 0);
+  CHECK(other.get("FNR", "RXDM") == 1);
+  other.port().start_of_frame(3, other.now());
+  CHECK(other.get("FNR", "RXDP") == 1);
+  CHECK(other.get("FNR", "RXDM") == 0);
+  other.run_for(ms + 2 * us);
+  CHECK(other.get("ISTR", "ESOF") == 1);
+}
+
+TEST_CASE(
+    "a bus reset or a lost pull-up ends the K state of a resume, the lines read idle again and "
+    "the frame timer restarts")
+{
+  constexpr std::uint64_t ms = 1000 * us;
+  for(auto const by_reset : {true, false})
+  {
+    CAPTURE(by_reset);
+    rig const r;
+    r.connect();
+    r.port().bus_reset(r.now());
+    r.run_for(5 * ms);
+    r.port().bus_reset_end(r.now());
+    r.port().start_of_frame(1, r.now());
+    r.port().start_of_frame(2, r.now());
+    r.run_for(3 * ms + 2 * us);
+    REQUIRE(r.get("ISTR", "SUSP") == 1);
+    r.write("CNTR", r.mask("CNTR", "SUSPEN"));
+    r.port().resume(r.now());
+    REQUIRE(r.get("FNR", "RXDP") == 0);
+    REQUIRE(r.get("FNR", "RXDM") == 1);
+    if(by_reset)
+    {
+      r.port().bus_reset(r.now());
+      r.run_for(ms);
+      r.port().bus_reset_end(r.now());
+    }
+    else
+    {
+      r.write("BCDR", 0);
+      r.run_for(ms);
+      r.write("BCDR", r.mask("BCDR", "DPPU_DPD"));
+    }
+    CHECK(r.get("FNR", "RXDP") == 1);
+    CHECK(r.get("FNR", "RXDM") == 0);
+    r.write("ISTR", 0);
+    r.run_for(ms - us);
+    CHECK(r.get("ISTR", "ESOF") == 0);
+    r.run_for(3 * us);
+    CHECK(r.get("ISTR", "ESOF") == 1);
+  }
 }

@@ -62,6 +62,7 @@ struct usb_drd_state
   std::uint8_t                 armed{};
   bool                         suspended{};
   bool                         in_reset{};
+  bool                         resuming{};
   bool                         timing{};
   std::uint8_t                 missed{};
 
@@ -187,7 +188,7 @@ struct interrupt_pair
  * Frame timer: while BCDR.DPPU_DPD is set and CNTR.PDWN, USBRST and SUSPEN are clear, with a host
  * attached or not, ISTR.ESOF rises and FNR.LSOF counts, wrapping at 4, every 1 ms with no SOF.
  * SUSP rises at each ESOF that brings the count of missed frames to 3, the count wrapping at 4 and
- * starting again at a SOF, a bus reset, a resume and the timer start, so with no SOF it rises
+ * starting again at a SOF, a bus reset and the timer start, so with no SOF it rises
  * every 4 ms, as read on an STM32H573 with nothing attached and with a PC host before its bus
  * reset. Setting SUSPEN stops the timer and clears LSOF, as read on the part, RM0481 61.5.7. The
  * first ESOF comes 1 ms after the pull-up and each SOF moves the next one to 1 ms plus 1 us after
@@ -197,6 +198,14 @@ struct interrupt_pair
  * first ESOF time and the 1 us window are inferred.
  * Clearing DPPU_DPD stops the timer, and FN, LCK, LSOF and the ISTR flags keep their values, as
  * read on the part with a PC host.
+ *
+ * Host suspend and resume: a suspend the host starts while the frame timer runs leaves SUSP to the
+ * timer, which raises it first 3 ms after the last SOF, USB 2.0 7.1.7.6, then every 4 ms until the
+ * firmware sets SUSPEN or FSUSP. A resume starts the K state, which FNR.RXDP and RXDM read as 0
+ * and 1, the root resume of RM0481 Table 691 and RM0038 Table 102, until the first SOF after it.
+ * No SUSP rises for that time, as RM0481 61.6.2 ISTR.SUSP and RM0038 24.5.1 ISTR.SUSP disable the
+ * suspend check until the end of the resume sequence. The frame timer stops for it as well, so no
+ * ESOF rises, inferred. The first SOF starts the timer again.
  *
  * STM32L1, CubeMX IP `USB` `usb1_v1_2`, RM0038 section 24, through the l1_usb variant, with the
  * rules above that were measured on an STM32H573 applied as inferred: EPnR with STAT_TX, DTOG_TX,
@@ -239,7 +248,7 @@ struct interrupt_pair
  * - While `BCDR.DPPU_DPD` is set and `CNTR.SUSPEN` is clear, `ISTR.ESOF` rises and `FNR.LSOF`
  *   counts every 1 ms with no SOF, with a host attached or not. `SUSP` rises at each ESOF that
  *   brings the count of missed frames to 3, the count wrapping at 4 and starting again at a SOF, a
- *   bus reset, a resume and the timer start, so with no SOF it rises every 4 ms, as read on an
+ *   bus reset and the timer start, so with no SOF it rises every 4 ms, as read on an
  *   STM32H573 with nothing attached and with a PC host before its bus reset. Setting `SUSPEN` stops
  *   the count and clears `LSOF`, as read on the part. The first ESOF comes 1 ms after the pull-up
  *   and each SOF moves the next one to 1 ms plus 1 us after it, both inferred. A bus reset stops
@@ -249,6 +258,12 @@ struct interrupt_pair
  *   and the `ISTR` flags keep their values, as read on the part.
  * - A bus reset or a SOF while `CNTR.SUSPEN` is set raises `ISTR.WKUP` and clears `SUSPEN` and
  *   `SUSPRDY`, RM0481 61.5.7 and 61.6.2, the bus reset as read on an STM32H573 with a PC host.
+ * - A suspend the host starts while the frame timer runs raises `ISTR.SUSP` from the timer, 3 ms
+ *   after the last SOF, then every 4 ms until the firmware sets `SUSPEN`. A resume the host starts
+ *   shows the K state on `FNR.RXDP` and `FNR.RXDM`, 0 and 1, the root resume of RM0481 Table 691 in
+ *   61.5.7, until the first SOF after it. No `SUSP` rises for that time, as RM0481 61.6.2
+ *   `ISTR.SUSP` disables the suspend check until the end of the resume sequence. The frame timer
+ *   stops for it as well, so no `ESOF` rises, inferred.
  * - `FNR.LCK` sets at the second SOF after a bus reset, with `ISTR.RST_DCON` pending or cleared,
  *   and reads 0 while `ISTR.WKUP` is set, as measured on an STM32H573 with a PC host after a bus
  *   reset. After a resume it sets at the second SOF, RM0481 FNR.LCK, and reads 0 while `WKUP` is
@@ -305,6 +320,12 @@ struct interrupt_pair
  * - `FSUSP` and `LPMODE` keep what the firmware writes. While `FSUSP` is set the suspend timer
  *   stops. A bus reset, a SOF or a resume while `FSUSP` is set raises `WKUP` and clears `LPMODE`,
  *   and `FSUSP` stays set, RM0038 24.4.5.
+ * - A suspend the host starts while the frame timer runs raises `ISTR.SUSP` from the timer, 3 ms
+ *   after the last SOF, then every 4 ms until the firmware sets `FSUSP`. A resume the host starts
+ *   shows the K state on `FNR.RXDP` and `FNR.RXDM`, 0 and 1, the root resume of RM0038 Table 102
+ *   in 24.4.5, until the first SOF after it. No `SUSP` rises for that time, as RM0038 24.5.1
+ *   `ISTR.SUSP` disables the suspend check until the end of the resume sequence. The frame timer
+ *   stops for it as well, so no `ESOF` rises, inferred.
  * - `USB_LP` is any `ISTR` flag whose `CNTR` mask is set. `USB_HP` is a `CTR_RX` or `CTR_TX` of an
  *   isochronous or double-buffered bulk endpoint whatever `CNTR.CTRM` holds, inferred from RM0038
  *   24.3.1 and the endpoint interrupt condition of 24.5.2.
@@ -743,12 +764,14 @@ void usb_drd::time_frames()
   if(not pulled_up())
   {
     state_.in_reset = false;
+    state_.resuming = false;
   }
   auto const running = pull_up_enabled()
                    and get(regs_, power_down_) == 0
                    and get(regs_, core_reset_) == 0
                    and get(regs_, suspend_enable_) == 0
-                   and not state_.in_reset;
+                   and not state_.in_reset
+                   and not state_.resuming;
   if(running == state_.timing)
   {
     return;
@@ -782,8 +805,9 @@ void usb_drd::refresh()
 {
   time_frames();
   auto const attached = host() != nullptr;
-  update(regs_, line_plus_, attached and not pulled_up() ? 0u : 1u);
-  update(regs_, line_minus_, attached ? 0u : 1u);
+  auto const resume_k = state_.resuming;
+  update(regs_, line_plus_, resume_k or (attached and not pulled_up()) ? 0u : 1u);
+  update(regs_, line_minus_, resume_k or not attached ? 1u : 0u);
   std::optional<std::size_t> first;
   auto                       priority_pending = false;
   for(auto const priority : {true, false})
@@ -1172,6 +1196,7 @@ void usb_drd::bus_reset(vtime)
   state_.frames    = 0;
   state_.suspended = false;
   state_.in_reset  = true;
+  state_.resuming  = false;
   refresh();
 }
 
@@ -1229,6 +1254,7 @@ void usb_drd::start_of_frame(std::uint16_t frame, vtime at)
                     ? std::uint8_t{0}
                     : static_cast<std::uint8_t>(std::min(state_.frames + 1, 2));
   update(regs_, locked_, state_.frames >= 2 ? 1 : 0);
+  state_.resuming = false;
   time_frames();
   state_.missed    = 0;
   state_.suspended = false;
@@ -1436,7 +1462,7 @@ auto usb_drd::in(std::uint8_t address, std::uint8_t endpoint, vtime) -> usb::in_
 
 void usb_drd::suspend(vtime)
 {
-  if(pulled_up())
+  if(pulled_up() and not state_.timing)
   {
     enter_suspend();
   }
@@ -1479,6 +1505,7 @@ void usb_drd::resume(vtime)
     return;
   }
   state_.suspended = false;
+  state_.resuming  = true;
   state_.missed    = 0;
   if(variant_.hardware_suspend)
   {
