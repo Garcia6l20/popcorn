@@ -2833,7 +2833,8 @@ def test_a_suspended_read_raises_while_the_machine_runs(u575: popcorn.PartDescri
             await host.resume()
 
     asyncio.run(body())
-    assert host.suspended
+    asyncio.run(m.run(for_=ms(40)))
+    assert not host.suspended
 
 
 def test_a_snapshot_taken_while_suspended_restores_suspended_and_resumes(
