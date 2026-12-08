@@ -1,6 +1,7 @@
 #include "../support/inert_model.hpp"
 #include "dma.hpp"
 #include "dma_signal.hpp"
+#include "gpdma_live_cases.hpp"
 #include "stm32_fixture.hpp"
 
 #include <popcorn/core/errors.hpp>
@@ -926,4 +927,23 @@ TEST_CASE("a REQSEL rewritten after its old request was routed follows the new r
   spi3(f).tx.set(true);
   idle_for(f, std::chrono::microseconds{100});
   CHECK(bytes_at(f, destination + 8, 4) == expected(8, 4));
+}
+
+TEST_CASE("RM0456 18.8.9 LPDMA1: a CR write with EN = 0 is ignored on a live channel")
+{
+  auto f = machine();
+  gpdma_live::enable_clear_ignored_while_live({f, "LPDMA1", "LPDMA_C0", source, destination});
+}
+
+TEST_CASE("U575 board LPDMA1: a RESET on a live channel is kept and acts at the suspension")
+{
+  auto f = machine();
+  gpdma_live::reset_kept_on_live_channel({f, "LPDMA1", "LPDMA_C0", source, destination});
+}
+
+TEST_CASE("U575 board LPDMA1: SUSP with RESET in one write disables a live channel")
+{
+  auto f = machine();
+  gpdma_live::suspend_with_reset_disables_live_channel(
+      {f, "LPDMA1", "LPDMA_C0", source, destination});
 }

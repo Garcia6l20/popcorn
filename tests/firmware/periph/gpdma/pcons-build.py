@@ -12,6 +12,7 @@ add_ll_firmware(
         "linked",
         "error",
         "suspend",
+        "disable_live",
         "half",
         "destination",
         "two_d_hw_request",

@@ -36,6 +36,7 @@ void mem2mem(void);
 void linked(void);
 void error(void);
 void suspend(void);
+void disable_live(void);
 void half(void);
 void two_d_hw_request(void);
 void two_d_hw_request_brc1(void);
@@ -163,6 +164,25 @@ void suspend(void)
   {
   }
   LOG(same(source, destination, sizeof source));
+  DONE();
+}
+
+void disable_live(void)
+{
+  fill();
+  copy_channel0(sizeof source, (uint32_t)source);
+  LL_DMA_EnableChannel(GPDMA1, LL_DMA_CHANNEL_0);
+  LL_DMA_DisableChannel(GPDMA1, LL_DMA_CHANNEL_0);
+  for(uint32_t polls = 0; polls < 20 && LL_DMA_IsEnabledChannel(GPDMA1, LL_DMA_CHANNEL_0); ++polls)
+  {
+  }
+  LOG(LL_DMA_IsEnabledChannel(GPDMA1, LL_DMA_CHANNEL_0));
+  uint32_t const left = LL_DMA_GetBlkDataLength(GPDMA1, LL_DMA_CHANNEL_0);
+  LOG(left != 0);
+  for(volatile uint32_t wait = 0; wait < 2000; ++wait)
+  {
+  }
+  LOG(LL_DMA_GetBlkDataLength(GPDMA1, LL_DMA_CHANNEL_0) == left);
   DONE();
 }
 
