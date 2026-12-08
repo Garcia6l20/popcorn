@@ -165,7 +165,7 @@ times at the senders. Each receiver's line is cut over `[start + L, end + L)`.
   the receiver up to `start + L` only.
 - `line="idle"`, the default, keeps the line high, so the receiver sees nothing and IDLE
   follows. `line="break"` holds it low, so the receiver gets one break character with a framing
-  error.
+  error, and with CR3.DDRE 0 and DMAR 1 the DMA does not move it.
 - `tap.break_line()` opens a cut now and `tap.restore_line()` closes it. While the system runs,
   only a callback of the member `tap.owner` may call them, by default the member of the link's
   first end.

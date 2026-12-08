@@ -374,9 +374,12 @@ public:
    *        on hardware. With a parity configured, each data frame gets the receiver's parity bit
    *        as it arrives, in place of the MSB of its word, so it fails the parity check only
    *        when tagged uart_error::parity, which inverts that bit. uart_error::framing and
-   *        uart_error::noise raise the receiver's framing and noise errors with the frame's data.
-   *        A break reads as 0 with a framing error and holds the line one frame time plus 2 bit
-   *        times before the next frame. A frame finding the receiver full is dropped with its tag
+   *        uart_error::noise raise the receiver's framing and noise errors. A frame with an
+   *        error reaches RDR with its data, its flag and RXNE. With CR3.DMAR 1 and CR3.DDRE 0 it
+   *        sets its flag, leaves RXNE 0 and is not transferred by the DMA, and with DDRE 1 the
+   *        DMA request waits until every error flag is cleared. A break reads as 0 with a framing
+   *        error, as such a frame does, and holds the line one frame time plus 2 bit times before
+   *        the next frame. A frame finding the receiver full is dropped with its tag
    *        and raises an overrun. While ready_to_receive() is false the next frame waits, and
    *        starts when the firmware frees space.
    * @param frames Frames, with their tags.

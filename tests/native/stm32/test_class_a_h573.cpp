@@ -408,7 +408,9 @@ TEST_CASE("UART9 sets RXFF only in FIFO mode, with one character held")
   }
 }
 
-TEST_CASE("UART9 with DDRE 0 and DMAR 1 drops an errored byte on an STM32H573IIK3Q")
+TEST_CASE(
+    "UART9 with DDRE 0 and DMAR 1 drops an errored byte, as USART6 and LPUART1 do on an "
+    "STM32H573IIK3Q")
 {
   for(auto const& [ddre, dmar] : {
           std::pair{0u, 1u},

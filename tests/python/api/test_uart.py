@@ -997,6 +997,96 @@ def test_a_break_reaches_a_pty_as_a_zero_byte(u575: popcorn.PartDescription) -> 
         os.close(fd)
 
 
+def ring_machine(u575: popcorn.PartDescription, fifo: bool, **cr3: int) -> popcorn.Machine:
+    m = popcorn.Machine(u575, image=popcorn.Image.elf(PERIPH_USART_ELF))
+    m.reset()
+    stop = asyncio.run(m.run(until="main", budget=1_000_000))
+    assert stop.reason is popcorn.StopReason.ADDRESS, stop
+    m.reg.pc = m.sym("rx_dma_list")
+    stop = asyncio.run(m.run(budget=10_000_000))
+    assert stop.reason is popcorn.StopReason.USER, stop
+    usart = m.periph.USART2
+    usart.CR1_enabled.poke(FIFOEN=int(fifo))
+    if cr3:
+        usart.CR3.poke(**cr3)
+    return m
+
+
+def ring_bytes(m: popcorn.Machine) -> bytes:
+    return bytes(m.mem.read(m.sym("ring"), 16)).rstrip(b"\x00")
+
+
+@pytest.mark.parametrize("fifo", [False, True], ids=["fifo-off", "fifo-on"])
+@pytest.mark.parametrize(
+    ("error", "fields", "flag"),
+    [
+        (None, {}, ""),
+        (UartError.FRAMING, {}, "FE"),
+        (UartError.NOISE, {}, "NE"),
+        (UartError.PARITY, {"PCE": 1, "M0": 1}, "PE"),
+    ],
+    ids=["clean", "framing", "noise", "parity"],
+)
+def test_an_errored_byte_is_not_moved_to_the_dma_ring_with_ddre_0(
+    u575: popcorn.PartDescription,
+    fifo: bool,
+    error: UartError | None,
+    fields: dict[str, int],
+    flag: str,
+) -> None:
+    m = ring_machine(u575, fifo)
+    usart = m.periph.USART2
+    if fields:
+        usart.CR1_enabled.poke(**fields)
+    port = usart.port
+    asyncio.run(port.write(b"a"))
+    asyncio.run(port.write(b"X", error=error))
+    asyncio.run(port.write(b"c"))
+    asyncio.run(m.run(for_=ms(2)))
+    assert ring_bytes(m) == (b"aXc" if error is None else b"ac")
+    isr = usart.ISR_enabled
+    assert {name: getattr(isr, name) for name in ("FE", "NE", "PE")} == {
+        name: int(name == flag) for name in ("FE", "NE", "PE")
+    }
+    assert (isr.RXFNE, isr.ORE) == (0, 0)
+
+
+@pytest.mark.parametrize("fifo", [False, True], ids=["fifo-off", "fifo-on"])
+def test_an_errored_byte_waits_for_its_flag_to_clear_with_ddre_1(
+    u575: popcorn.PartDescription, fifo: bool
+) -> None:
+    m = ring_machine(u575, fifo, DDRE=1)
+    usart = m.periph.USART2
+    port = usart.port
+    asyncio.run(port.write(b"a"))
+    asyncio.run(port.write(b"X", error=UartError.FRAMING))
+    asyncio.run(port.write(b"c"))
+    asyncio.run(m.run(for_=ms(2)))
+    assert ring_bytes(m) == b"a"
+    assert (usart.ISR_enabled.FE, usart.ISR_enabled.RXFNE) == (1, 1)
+    usart.ICR.FECF = 1
+    asyncio.run(m.run(for_=ms(2)))
+    assert ring_bytes(m) == (b"aXc" if fifo else b"aX")
+    assert usart.ISR_enabled.FE == 0
+
+
+@pytest.mark.parametrize("fifo", [False, True], ids=["fifo-off", "fifo-on"])
+def test_a_poke_of_ddre_releases_the_masked_request(
+    u575: popcorn.PartDescription, fifo: bool
+) -> None:
+    m = ring_machine(u575, fifo, DDRE=1)
+    usart = m.periph.USART2
+    port = usart.port
+    asyncio.run(port.write(b"a"))
+    asyncio.run(port.write(b"X", error=UartError.FRAMING))
+    asyncio.run(port.write(b"c"))
+    asyncio.run(m.run(for_=ms(2)))
+    assert ring_bytes(m) == b"a"
+    usart.CR3.poke(DDRE=0)
+    asyncio.run(m.run(for_=ms(2)))
+    assert ring_bytes(m) == (b"aXc" if fifo else b"aX")
+
+
 BAUD_115200_FRAME_PS = 10 * 35 * 10**12 // 4_000_000
 
 

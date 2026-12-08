@@ -350,11 +350,23 @@ class UartStream:
         of a byte sent to a 7E1 receiver is replaced, and none sets PE unless tagged. With
         CR3.RTSE the bytes also wait for the firmware's RTS, see `set_cts`.
 
-        `error` tags every byte of this write: `UartError.FRAMING` sets ISR.FE and `NOISE`
-        ISR.NE with the byte's data, `PARITY` inverts its parity bit so ISR.PE rises, or logs
-        once and delivers the byte clean with CR1.PCE 0. The flag rises when the byte reaches
-        RDR, in FIFO mode behind the bytes ahead of it. A byte finding the RX FIFO full is
-        dropped with its tag and sets ORE. Write the bytes that need a tag separately.
+        `error` tags every byte of this write: `UartError.FRAMING` sets ISR.FE, `NOISE` ISR.NE,
+        and `PARITY` inverts the parity bit so ISR.PE rises, or logs once and delivers the byte
+        clean with CR1.PCE 0. With CR3.DMAR 1 and CR3.DDRE 0 the byte sets its flag, leaves
+        RXNE 0, raises no DMA request and is not transferred, so the next clean byte is,
+        RM0456 66.8.4. It holds an RX FIFO slot until it reaches RDR, where its flag rises.
+        With DMAR 0, or with DDRE 1, the byte reaches RDR with its data, its flag and RXNE,
+        and with DDRE 1 and DMAR 1 the DMA request waits until every error flag is cleared.
+        In FIFO mode the flag rises when the byte reaches RDR, behind the bytes ahead of it. A
+        byte finding the RX FIFO full is dropped with its tag and sets ORE and no flag. The
+        STM32L1 USART has no DDRE: the byte reaches DR with its flag and the DMA moves it,
+        RM0038 27.3.3. The drop, the mask and its release are measured on an STM32U575ZIT6Q,
+        an STM32H573IIK3Q and an STM32L476RG, the slot and the FIFO order of the flags on the
+        first two, which have the FIFO. With DDRE 1 an errored byte reaching RDR by a DMA read
+        while no error flag is set is moved although its flag rises, and the byte behind it
+        waits for the clear, measured on the STM32H573IIK3Q. That a request already raised is
+        the cause, and the other parts of each family, are inferred. Write the bytes that need
+        a tag separately.
 
         Raises:
             TypeError: `error` is neither a `UartError` nor None, at the call.
@@ -378,8 +390,9 @@ class UartStream:
     def write_break(self, *, at: VirtualTime | None = None) -> Pending[VirtualTime]:
         """Queue one break towards the firmware after the bytes already queued, posted as `write`
         is. It reads as a 0 byte with ISR.FE, as a break from a linked machine does, and holds
-        the line one frame time plus 2 bit times before the next byte. Await the result for the
-        virtual time it was queued at.
+        the line one frame time plus 2 bit times before the next byte. With CR3.DMAR 1 and
+        CR3.DDRE 0 it sets ISR.FE and is not transferred, as a tagged byte is, see `write`.
+        Await the result for the virtual time it was queued at.
 
         Raises:
             RuntimeError: Called from a handler or a model, or the UART is linked to another

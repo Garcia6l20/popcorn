@@ -97,7 +97,9 @@ class UartDevice(_core.UartDeviceBase):
     8 and 9 sixteenths with a majority vote, the model's sampler, so a frame in the same format
     reads back as sent and a frame in another baud, parity or stop length reads as the sampler
     gives, as for a frame from a linked machine: its bytes and flags are the model's sampler's
-    and inferred, no manual states the outcome of a baud mismatch.
+    and inferred, no manual states the outcome of a baud mismatch. A frame read with an error
+    follows the firmware's CR3.DDRE and DMAR as a tagged byte of `UartStream.write` does: with
+    DMAR 1 and DDRE 0 it sets its flag and is not transferred by the DMA.
     A `line` with the UART's word shape and frame time, to a picosecond, is no mismatch: it reads
     and arrives as no `line` does, the same bytes at the same stamps. The device hears
     the firmware's frames through the same sampler at its own bit times, the format read when the
@@ -470,6 +472,8 @@ class UartDevice(_core.UartDeviceBase):
         """Queue one break towards the firmware's receiver after the frames queued, at `at` or
         `now` when None, placed as `send` places a frame and held by RTS the same way. It reads as a
         0 byte with the framing error flag, and holds the line one frame time plus 2 bit times.
+        With CR3.DMAR 1 and CR3.DDRE 0 it sets the flag and the DMA does not transfer it, see
+        `UartStream.write`.
 
         Raises:
             TypeError: `at` is no `VirtualTime`.

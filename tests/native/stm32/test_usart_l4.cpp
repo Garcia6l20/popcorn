@@ -446,7 +446,8 @@ TEST_CASE("DDRE 0 and DMAR 1 on an STM32L476RG: DMA1 channel 6 skips an errored 
   CHECK(r.finish() == std::vector<std::uint32_t>{'a', 'e', 0, 0});
 }
 
-TEST_CASE("on an STM32L476RG with DDRE 0 and DMAR 1 an errored USART3 or LPUART1 byte is dropped")
+TEST_CASE(
+    "with DDRE 0 and DMAR 1 an errored USART2 or LPUART1 byte is dropped, as on an STM32L476RG")
 {
   constexpr std::uint32_t dmar = 1u << 6;
   constexpr std::uint32_t ddre = 1u << 13;
