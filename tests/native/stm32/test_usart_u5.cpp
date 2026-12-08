@@ -3072,17 +3072,18 @@ TEST_CASE("with RTSE in FIFO mode RTS drops only with the RX FIFO full")
     bytes.push_back(static_cast<std::uint16_t>('0' + value));
   }
   port.receive(bytes);
-  p->advance(7 * frame + frame / 2);
+  p->advance(8 * frame + frame / 2);
   CHECK(port.ready_to_receive());
-  p->advance(4 * frame);
+  CHECK((p->isr() & isr_rxff) == 0);
+  p->advance(frame);
   CHECK((p->isr() & isr_rxff) != 0);
   CHECK_FALSE(port.ready_to_receive());
-  CHECK(port.queued() == 2);
+  CHECK(port.queued() == 1);
   CHECK((p->isr() & isr_ore) == 0);
   CHECK(p->pop() == '0');
   CHECK(port.ready_to_receive());
   p->advance(4 * frame);
-  CHECK(port.queued() == 1);
+  CHECK(port.queued() == 0);
   std::vector<std::uint32_t> words;
   while((p->isr() & isr_rxfne) != 0)
   {
@@ -3092,6 +3093,126 @@ TEST_CASE("with RTSE in FIFO mode RTS drops only with the RX FIFO full")
   CHECK(words.size() == 9);
   CHECK(words.back() == '9');
   CHECK((p->isr() & isr_ore) == 0);
+}
+
+TEST_CASE(
+    "RTS drops at the ninth character in FIFO mode whatever RXFTCFG says, and at the first without")
+{
+  for(std::uint32_t const threshold : {1u, 4u})
+  {
+    CAPTURE(threshold);
+    auto const                 p     = flow_rig(cr3_rtse | (threshold << 25), cr1_fifoen);
+    auto&                      port  = p->t.r.port("USART1");
+    auto const                 frame = usart1_frame(*p);
+    std::vector<std::uint16_t> bytes;
+    for(std::uint16_t value = 0; value < 10; ++value)
+    {
+      bytes.push_back(static_cast<std::uint16_t>('0' + value));
+    }
+    port.receive(bytes);
+    p->advance(8 * frame + frame / 2);
+    CHECK((p->isr() & isr_rxfne) != 0);
+    CHECK(port.ready_to_receive());
+    p->advance(frame);
+    CHECK_FALSE(port.ready_to_receive());
+  }
+  auto const                       p     = flow_rig(cr3_rtse);
+  auto&                            port  = p->t.r.port("USART1");
+  auto const                       frame = usart1_frame(*p);
+  std::vector<std::uint16_t> const bytes{'a', 'b'};
+  port.receive(bytes);
+  p->advance(frame / 2);
+  CHECK(port.ready_to_receive());
+  p->advance(frame);
+  CHECK_FALSE(port.ready_to_receive());
+  CHECK(p->pop() == 'a');
+  CHECK(port.ready_to_receive());
+}
+
+TEST_CASE("the RX FIFO and RDR hold nine characters, RXFF rises at the ninth, ORE after the tenth")
+{
+  for(bool const with_fifo : {false, true})
+  {
+    CAPTURE(with_fifo);
+    auto const                 p     = flow_rig(0, with_fifo ? cr1_fifoen : 0);
+    auto&                      port  = p->t.r.port("USART1");
+    auto const                 frame = usart1_frame(*p);
+    auto const                 held  = with_fifo ? 9u : 1u;
+    std::vector<std::uint16_t> bytes;
+    for(std::uint16_t value = 0; value < 11; ++value)
+    {
+      bytes.push_back(static_cast<std::uint16_t>('0' + value));
+    }
+    port.receive(bytes);
+    p->advance((held - 1) * frame + frame / 2);
+    CHECK((p->isr() & isr_rxff) == 0);
+    CHECK((p->isr() & isr_ore) == 0);
+    p->advance(frame);
+    if(with_fifo)
+    {
+      CHECK((p->isr() & isr_rxff) != 0);
+    }
+    CHECK((p->isr() & isr_ore) == 0);
+    p->advance(frame);
+    CHECK((p->isr() & isr_ore) != 0);
+    p->advance((11 - held) * frame);
+    std::vector<std::uint32_t> words;
+    while((p->isr() & isr_rxfne) != 0)
+    {
+      words.push_back(p->pop());
+      p->advance(2 * frame);
+    }
+    CHECK(words.size() == held);
+    for(std::size_t index = 0; index < words.size(); ++index)
+    {
+      CHECK(words[index] == '0' + index);
+    }
+  }
+}
+
+TEST_CASE("RXFT with RXFTCFG 101 rises at eight characters and the ninth sets no ORE")
+{
+  auto const                 p     = flow_rig(5u << 25, cr1_fifoen);
+  auto&                      port  = p->t.r.port("USART1");
+  auto const                 frame = usart1_frame(*p);
+  std::vector<std::uint16_t> bytes;
+  for(std::uint16_t value = 0; value < 9; ++value)
+  {
+    bytes.push_back(static_cast<std::uint16_t>('0' + value));
+  }
+  port.receive(bytes);
+  p->advance(6 * frame + frame / 2);
+  CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") == 0);
+  p->advance(frame);
+  CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") == 0);
+  p->advance(frame);
+  CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") != 0);
+  CHECK((p->isr() & isr_rxff) == 0);
+  p->advance(frame);
+  CHECK((p->isr() & isr_rxff) != 0);
+  CHECK((p->isr() & isr_ore) == 0);
+}
+
+TEST_CASE("a frame starting at the end of the frame that fills the queue waits, FIFO on and off")
+{
+  for(bool const with_fifo : {false, true})
+  {
+    CAPTURE(with_fifo);
+    auto const                 p     = flow_rig(cr3_rtse, with_fifo ? cr1_fifoen : 0);
+    auto&                      port  = p->t.r.port("USART1");
+    auto const                 frame = usart1_frame(*p);
+    auto const                 held  = with_fifo ? 9u : 1u;
+    std::vector<std::uint16_t> bytes;
+    for(std::uint16_t value = 0; value < held + 1; ++value)
+    {
+      bytes.push_back(static_cast<std::uint16_t>('0' + value));
+    }
+    port.receive(bytes);
+    p->advance(held * frame + frame / 2);
+    CHECK(port.queued() == 1);
+    CHECK((p->isr() & isr_ore) == 0);
+    CHECK_FALSE(port.ready_to_receive());
+  }
 }
 
 TEST_CASE("without RTSE, or with DEM, a host frame meeting RDR full still overruns")

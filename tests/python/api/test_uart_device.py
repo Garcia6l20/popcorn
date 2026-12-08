@@ -1542,19 +1542,19 @@ def test_a_far_cts_stamp_after_a_reset_raises(row: Row) -> None:
     assert "64-bit picosecond range" in str(caught[0])
 
 
-def test_rts_falls_at_the_eighth_frame_with_the_fifo_on(row: Row) -> None:
+def test_rts_falls_at_the_ninth_frame_with_the_fifo_on(row: Row) -> None:
     if row.enable == "CR1":
         pytest.skip("this row has no RX FIFO")
 
-    def nine(device: FlowRecorder) -> None:
-        device.send(bytes(range(9)), at=device.now + us(1))
+    def ten(device: FlowRecorder) -> None:
+        device.send(bytes(range(10)), at=device.now + us(1))
 
     frame_ps = frame_time(row)
-    device = Opening(nine)
+    device = Opening(ten)
     m = asleep(row, {"USART1": [device]}, rtse=True)
     m.periph.USART1[row.enable].poke(FIFOEN=1)
-    asyncio.run(m.run(for_=ps(us(1).ps + 10 * frame_ps)))
-    assert device.edges == [(False, us(1).ps + 8 * frame_ps)]
+    asyncio.run(m.run(for_=ps(us(1).ps + 11 * frame_ps)))
+    assert device.edges == [(False, us(1).ps + 9 * frame_ps)]
 
 
 def held_rts(device: FlowRecorder) -> None:

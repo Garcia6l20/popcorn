@@ -46,7 +46,8 @@ constexpr std::uint32_t host_start    = 7;
 constexpr std::uint32_t attach_due    = 8;
 constexpr std::uint32_t rts_due       = 9;
 constexpr std::uint32_t abort_due     = 10;
-constexpr std::size_t   fifo_depth    = 8;
+constexpr std::size_t   tx_fifo_depth = 8;
+constexpr std::size_t   rx_fifo_depth = 9;
 
 /**
  * @brief Runs far-end hooks and keeps the first error, so the handler they belong to finishes its
@@ -349,7 +350,7 @@ struct lock
  *        Frames leave and arrive one frame time apart at the baud the kernel clock, PRESC and BRR
  *        give, read when each frame starts. A frame lasts its bit count times USARTDIV periods of
  *        the kernel clock divided by PRESC, one exact product rounded down to the picosecond.
- *        FIFO mode, 8 frames each way, or single registers.
+ *        FIFO mode, 8 frames out and 9 in, RDR plus 8, or single registers.
  *        TX frames reach the port's endpoint when their stop bit ends. RX frames the board queues
  *        arrive one frame time apart, an overrun drops the frame and sets ORE, IDLE follows one
  *        idle frame. With CR3.DMAT the `<instance>_tx_dma` request follows TXE, with CR3.DMAR the
@@ -532,6 +533,15 @@ struct lock
  *   the field no UE sentence, inferred.
  * - The lock applies to DMA writes as to CPU writes, the manuals name no initiator, inferred.
  * - IDLE is never gated on RXFNE, which RM0456 66.8.10 does.
+ * - The RX FIFO and RDR hold nine characters, RXFF sets at the ninth and ORE after the tenth,
+ *   RM0456 66.8.10. RTS reads not ready when the queue is full, the ninth character in FIFO mode
+ *   and the first without, whatever RXFTCFG says, and ready again after the first RDR read.
+ *   Measured on an STM32U575ZIT6Q (USART2 and LPUART1), an STM32H573IIK3Q (USART6 and LPUART1)
+ *   and, without FIFO, an STM32L476RG (USART3 and LPUART1), 2026-12-08. The other parts of the
+ *   families take the rule from the same manual text, inferred.
+ * - RTS rises at the end of the frame that fills the queue. On the boards it rises at the start
+ *   of the stop bit, 0.5 to 1.4 bit times earlier, so a `rts_changed` stamp is later than the
+ *   chip's by that much. Host frames that obey RTS wait before their start bit on both.
  * - BUSY does not follow frames from other machines.
  * - An aborted frame delivers nothing and holds the line until the abort. The chip would see a
  *   truncated frame and FE.
@@ -669,6 +679,8 @@ private:
   [[nodiscard]] auto cts_on() const -> bool;
   [[nodiscard]] auto rts_on() const -> bool;
   [[nodiscard]] auto fifo() const -> bool;
+  [[nodiscard]] auto tx_depth() const -> std::size_t;
+  [[nodiscard]] auto rx_depth() const -> std::size_t;
   [[nodiscard]] auto frame_ps() -> std::uint64_t;
   [[nodiscard]] auto word_bits() const -> std::uint32_t;
   [[nodiscard]] auto parity() const -> line_parity;
@@ -1394,6 +1406,16 @@ auto usart::enabled() const -> bool
   return get(regs_, enable_) != 0;
 }
 
+auto usart::tx_depth() const -> std::size_t
+{
+  return fifo() ? tx_fifo_depth : 1;
+}
+
+auto usart::rx_depth() const -> std::size_t
+{
+  return fifo() ? rx_fifo_depth : 1;
+}
+
 auto usart::fifo() const -> bool
 {
   return fifo_enable_ and get(regs_, *fifo_enable_) != 0;
@@ -1577,7 +1599,6 @@ auto usart::word_mask() const -> std::uint32_t
 void usart::flags()
 {
   note_rts(ctx_.clock.time().ps);
-  auto const                           depth = fifo() ? fifo_depth : 1;
   constexpr std::array<std::size_t, 6> eighths{1, 2, 4, 6, 7, 0};
   auto const                           tx_code = bit(tx_threshold_);
   auto const                           rx_code = bit(rx_threshold_);
@@ -1585,10 +1606,10 @@ void usart::flags()
   auto const rx_at = rx_code < eighths.size() ? (rx_code == 5 ? 8 : eighths[rx_code]) : 8;
   put(tx_threshold_flag_, fifo() and state_.tx_fifo.size() <= tx_at ? 1 : 0);
   put(rx_threshold_flag_, fifo() and state_.rx_fifo.size() >= rx_at ? 1 : 0);
-  update(regs_, tx_not_full_, state_.tx_fifo.size() < depth ? 1 : 0);
+  update(regs_, tx_not_full_, state_.tx_fifo.size() < tx_depth() ? 1 : 0);
   put(tx_empty_, state_.tx_fifo.empty() ? 1 : 0);
   update(regs_, rx_not_empty_, state_.rx_fifo.empty() ? 0 : 1);
-  put(rx_full_, state_.rx_fifo.size() >= depth ? 1 : 0);
+  put(rx_full_, state_.rx_fifo.size() >= rx_depth() ? 1 : 0);
   put(busy_, state_.receiving ? 1 : 0);
   put(tx_ack_, enabled() and get(regs_, transmit_) != 0 ? 1 : 0);
   put(rx_ack_, enabled() and get(regs_, receive_) != 0 ? 1 : 0);
@@ -1773,8 +1794,7 @@ void usart::plain_written(std::uint32_t, std::uint32_t)
 
 void usart::transmit_written(std::uint32_t, std::uint32_t now)
 {
-  auto const depth = fifo() ? fifo_depth : 1;
-  if(enabled() and get(regs_, transmit_) != 0 and state_.tx_fifo.size() < depth)
+  if(enabled() and get(regs_, transmit_) != 0 and state_.tx_fifo.size() < tx_depth())
   {
     state_.tx_fifo.push_back(static_cast<std::uint16_t>(now & word_mask()));
     if(not sci2_)
@@ -2250,12 +2270,11 @@ void usart::release_line(vtime at, std::uint32_t)
 
 void usart::deliver(rx_entry entry)
 {
-  auto const depth = fifo() ? fifo_depth : 1;
   if(not enabled() or get(regs_, receive_) == 0)
   {
     return;
   }
-  if(state_.rx_fifo.size() < depth)
+  if(state_.rx_fifo.size() < rx_depth())
   {
     state_.rx_fifo.push_back(entry);
     if(state_.rx_fifo.size() == 1)
@@ -2521,7 +2540,7 @@ void usart::resume_host()
 
 auto usart::rx_space() const -> bool
 {
-  return state_.rx_fifo.size() < (fifo() ? fifo_depth : 1);
+  return state_.rx_fifo.size() < rx_depth();
 }
 
 auto usart::ready_to_receive() const -> bool
