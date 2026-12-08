@@ -71,6 +71,7 @@ struct channel_fields
   field_ref          priority;
   field_ref          memory_to_memory;
   field_ref          count;
+  std::uint32_t      locked{};
   field_ref          global;
   field_ref          complete;
   field_ref          half;
@@ -110,7 +111,13 @@ enum class unsupported : std::uint8_t
  *        1, are aligned down to their item size, RM0038 11.4.5 and 11.4.6, and move by the item
  *        size under `PINC` and `MINC`. Writes to `CPARx` and `CMARx` while the channel runs reach
  *        the next enable or the next circular reload. `CNDTRx` takes writes only while `EN` is
- *        clear, RM0038 11.4.4, and counts down once per transfer. `HTIF` sets once per pass, when
+ *        clear, RM0038 11.4.4, and counts down once per transfer. On the STM32L1 the `CCRx`
+ *        fields take writes while the channel runs and apply from the next item, inferred, RM0038
+ *        11.4.3 locks none. On the STM32L4, RM0351 11.6.3, `MEM2MEM`, `PL`, `MSIZE`, `PSIZE`,
+ *        `MINC`, `PINC` and `DIR` ignore writes while `EN` is set and `CIRC` and the interrupt
+ *        enables take them, and a write that clears `EN` leaves the seven too, inferred. RM0351
+ *        11.4.7 refuses an `EN` write while `TEIFx` is set until
+ *        `CTEIFx` clears it. `HTIF` sets once per pass, when
  *        the items left are at most half the count latched at the enable, `TCIF` when they reach 0.
  *        Then a `CIRC` channel reloads the count and both addresses and runs on, any other keeps
  *        `EN` set and serves nothing until it is disabled and programmed again, RM0038 11.3.3. A
@@ -151,9 +158,9 @@ enum class unsupported : std::uint8_t
  * - `HTIFx` sets once per pass, when the items left are at most half the count latched at the
  *   enable. For an odd count the rounding is inferred.
  * - `CPARx` and `CMARx` take writes while the channel runs, and the running transfer keeps the
- *   addresses it latched at the enable until the next circular reload reads them again. `CCRx`
- *   fields take writes while the channel runs and apply from the next item, inferred. `CNDTRx`
- *   ignores writes while `EN` is set, RM0038 11.4.4.
+ *   addresses it latched at the enable until the next circular reload reads them again. On the
+ *   STM32L1 the `CCRx` fields take writes while the channel runs and apply from the next item,
+ *   inferred. `CNDTRx` ignores writes while `EN` is set, RM0038 11.4.4.
  * - A transfer error leaves the count and the current addresses at the failed item, inferred. A
  *   circular channel disabled mid-copy and enabled again with no `CNDTRx` write restarts from the
  *   count left at the disable, inferred.
@@ -173,7 +180,14 @@ enum class unsupported : std::uint8_t
  *
  * @group l4 rule
  * - STM32L4 DMA1 and DMA2, RM0351 section 11, follow the STM32L1 rules above, the inferred ones
- *   inferred on the STM32L4 too, with the APB windows of RM0351 Table 1 and `RCC_AHB1ENR`.
+ *   inferred on the STM32L4 too except the `CCRx` write rule below, with the APB windows of RM0351
+ *   Table 1 and `RCC_AHB1ENR`.
+ * - STM32L4: `MEM2MEM`, `PL`, `MSIZE`, `PSIZE`, `MINC`, `PINC` and `DIR` of `CCRx` ignore writes
+ *   while `EN` is set, RM0351 11.6.3. `CIRC`, `TEIE`, `HTIE` and `TCIE` take them, and so does a
+ *   write that sets `EN` together with the fields. A write that clears `EN` leaves the seven
+ *   fields as they were, inferred.
+ * - STM32L4: `EN` cannot be set while `TEIFx` is set, RM0351 11.4.7 and 11.6.3. 11.3.2 words it
+ *   as "until TEIFx is set", the model follows 11.4.7.
  * - STM32L4: `DMA_CSELR` routes each request of RM0351 Tables 46 and 47 to its channel while the
  *   channel's `CxS` holds the request's code. A request with another code reaches nothing. A signal
  *   the tables list on two channels, such as `SAI1_A` on DMA2 channels 1 and 6, reaches both. The
@@ -329,6 +343,13 @@ dma_l1l4::dma_l1l4(
     c.priority             = field(ccr, "PL");
     c.memory_to_memory     = field(ccr, "MEM2MEM");
     c.count                = field(std::format("CNDTR{}", n), "NDT");
+    c.locked               = c.memory_to_memory.mask()
+                           | c.priority.mask()
+                           | c.memory_size.mask()
+                           | c.peripheral_size.mask()
+                           | c.memory_increment.mask()
+                           | c.peripheral_increment.mask()
+                           | c.from_memory.mask();
     c.global               = field("ISR", std::format("GIF{}", n));
     c.complete             = field("ISR", std::format("TCIF{}", n));
     c.half                 = field("ISR", std::format("HTIF{}", n));
@@ -656,8 +677,22 @@ void dma_l1l4::interrupts(std::size_t ch)
 
 template <std::size_t Ch> void dma_l1l4::control_written(std::uint32_t old, std::uint32_t now)
 {
-  auto const& c = ch_[Ch];
-  if(c.enable.of(now) != 0 and c.enable.of(old) == 0)
+  auto const& c      = ch_[Ch];
+  auto const  was_on = c.enable.of(old) != 0;
+  if(variant_.config_locked and was_on)
+  {
+    now = (now & ~c.locked) | (old & c.locked);
+    regs_.poke(c.ccr.offset, now);
+  }
+  if(variant_.error_blocks_enable
+     and not was_on
+     and get(regs_, c.error) != 0
+     and c.enable.of(now) != 0)
+  {
+    now = c.enable.with(now, 0);
+    regs_.poke(c.ccr.offset, now);
+  }
+  if(c.enable.of(now) != 0 and not was_on)
   {
     start(Ch);
   }

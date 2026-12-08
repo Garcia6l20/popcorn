@@ -42,6 +42,15 @@ struct dma_l1l4_variant
   /** @brief Whether a firmware byte or halfword write to a register warns, and raises under
    *         strict_peripherals. */
   bool word_only = false;
+  /**
+   * @brief Whether `MEM2MEM`, `PL`, `MSIZE`, `PSIZE`, `MINC`, `PINC` and `DIR` of `CCRx` ignore
+   *        writes while `EN` is set, RM0351 11.6.3. `CIRC` and the interrupt enables stay writable.
+   */
+  bool config_locked = false;
+  /**
+   * @brief Whether `EN` cannot be set while the channel's `TEIFx` is set, RM0351 11.4.7.
+   */
+  bool error_blocks_enable = false;
 };
 
 /**
@@ -155,18 +164,22 @@ inline constexpr std::array<dma_l1l4_request, 49> l4_dma2_requests{
 /** @brief STM32L47x/L48x DMA1 and DMA2, RM0351 section 11: 7 channels each, `DMA_CSELR`, word
  *         access only to the registers. */
 inline constexpr dma_l1l4_variant l4_dma1{
-    .channels           = 7,
-    .requests           = l4_dma1_requests,
-    .apb_windows        = l4_apb_windows,
-    .selection_register = "CSELR",
-    .word_only          = true};
+    .channels            = 7,
+    .requests            = l4_dma1_requests,
+    .apb_windows         = l4_apb_windows,
+    .selection_register  = "CSELR",
+    .word_only           = true,
+    .config_locked       = true,
+    .error_blocks_enable = true};
 /** @brief STM32L47x/L48x DMA2, as DMA1 with its own table. */
 inline constexpr dma_l1l4_variant l4_dma2{
-    .channels           = 7,
-    .requests           = l4_dma2_requests,
-    .apb_windows        = l4_apb_windows,
-    .selection_register = "CSELR",
-    .word_only          = true};
+    .channels            = 7,
+    .requests            = l4_dma2_requests,
+    .apb_windows         = l4_apb_windows,
+    .selection_register  = "CSELR",
+    .word_only           = true,
+    .config_locked       = true,
+    .error_blocks_enable = true};
 
 /**
  * @brief Factory of the classic channel DMA model, RM0038 section 11.

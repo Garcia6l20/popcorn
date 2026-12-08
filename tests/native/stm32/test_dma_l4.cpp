@@ -609,3 +609,73 @@ TEST_CASE("a held request moves items a whole number of latencies apart at any c
     }
   }
 }
+
+namespace
+{
+constexpr std::uint32_t locked_ccr =
+    (1u << 14) | (3u << 12) | (3u << 10) | (3u << 8) | (1u << 7) | (1u << 6) | (1u << 4);
+constexpr std::uint32_t mem2mem  = 1u << 14;
+constexpr std::uint32_t circ_bit = 1u << 5;
+constexpr std::uint32_t teie     = 1u << 3;
+constexpr std::uint32_t htie     = 1u << 2;
+constexpr std::uint32_t tcie     = 1u << 1;
+constexpr address       bad_read = 0x6000'0000;
+}
+
+TEST_CASE(
+    "RM0351 11.6.3: MEM2MEM, PL, MSIZE, PSIZE, MINC, PINC and DIR ignore writes while EN is 1")
+{
+  auto const f = parked();
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    write(f, dma + ccr(1), word_sizes | en);
+    auto const kept = read(f, dma + ccr(1));
+    write(f, dma + ccr(1), en | locked_ccr);
+    CHECK(read(f, dma + ccr(1)) == kept);
+    write(f, dma + ccr(1), en | circ_bit | teie | htie | tcie);
+    CHECK(read(f, dma + ccr(1)) == (kept | circ_bit | teie | htie | tcie));
+    write(f, dma + ccr(1), kept & ~en);
+    write(f, dma + ccr(1), locked_ccr);
+    CHECK(read(f, dma + ccr(1)) == locked_ccr);
+  }
+}
+
+TEST_CASE("RM0351 11.6.3, inferred: a write that clears EN leaves the locked fields as they were")
+{
+  auto const f = parked();
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    write(f, dma + ccr(1), word_sizes | en);
+    auto const kept = read(f, dma + ccr(1));
+    write(f, dma + ccr(1), 0);
+    CHECK(read(f, dma + ccr(1)) == (kept & ~en));
+    write(f, dma + ccr(1), kept | locked_ccr);
+    write(f, dma + ccr(1), locked_ccr);
+    CHECK(read(f, dma + ccr(1)) == locked_ccr);
+  }
+}
+
+TEST_CASE("RM0351 11.4.7: EN cannot be set while TEIFx is set and takes effect once it is cleared")
+{
+  auto const f = parked();
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    write(f, dma + 0x10 + 20 * 0, bad_read);
+    write(f, dma + 0x14 + 20 * 0, target);
+    write(f, dma + cndtr(1), 1);
+    write(f, dma + ccr(1), mem2mem | word_sizes | en);
+    idle_to(f, now_ps(f) + 4 * latency_ps);
+    REQUIRE((read(f, dma + isr) & (1u << 3)) != 0);
+    REQUIRE((read(f, dma + ccr(1)) & en) == 0);
+    write(f, dma + ccr(1), mem2mem | word_sizes | en);
+    CHECK((read(f, dma + ccr(1)) & en) == 0);
+    CHECK(read(f, dma + ccr(1)) == (mem2mem | word_sizes));
+    write(f, dma + ifcr, 1u << 3);
+    CHECK((read(f, dma + isr) & (1u << 3)) == 0);
+    write(f, dma + ccr(1), mem2mem | word_sizes | en);
+    CHECK((read(f, dma + ccr(1)) & en) != 0);
+  }
+}
