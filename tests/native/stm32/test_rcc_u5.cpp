@@ -2259,3 +2259,386 @@ TEST_CASE("a refused strict VOS write leaves BOOSTEN at its old value")
   CHECK(f.field("PWR", "PWR_VOSR", "BOOSTEN") == 0);
   CHECK(vos_field(f) == 3);
 }
+
+namespace
+{
+constexpr std::array<char, 3> output_letters{'P', 'Q', 'R'};
+
+struct divider_codes
+{
+  std::uint32_t p{1};
+  std::uint32_t q{1};
+  std::uint32_t r{1};
+
+  [[nodiscard]] auto of(std::size_t output) const -> std::uint32_t
+  {
+    return output == 0 ? p : output == 1 ? q : r;
+  }
+};
+
+auto messages_with(std::vector<core::log_record> const& logged, std::string_view text)
+    -> std::ptrdiff_t
+{
+  return std::ranges::count_if(
+      logged, [&](core::log_record const& record) { return record.message.contains(text); });
+}
+
+void configure_pll(
+    stm32_fixture const& f,
+    unsigned             pll,
+    std::uint32_t        n,
+    divider_codes        codes,
+    std::uint32_t        enables)
+{
+  auto const config    = std::format("RCC_PLL{}CFGR", pll);
+  auto const dividers  = std::format("RCC_PLL{}DIVR", pll);
+  auto       word      = bit_of(config, std::format("PLL{}SRC", pll));
+  auto       divisions = (n - 1) * bit_of(dividers, std::format("PLL{}N", pll));
+  for(std::size_t output = 0; output < output_letters.size(); ++output)
+  {
+    divisions |=
+        codes.of(output) * bit_of(dividers, std::format("PLL{}{}", pll, output_letters[output]));
+    if(enables >> output & 1u)
+    {
+      word |= bit_of(config, std::format("PLL{}{}EN", pll, output_letters[output]));
+    }
+  }
+  write(f, config, word);
+  write(f, dividers, divisions);
+}
+
+auto output_bits(unsigned pll, std::uint32_t outputs) -> std::uint32_t
+{
+  auto const config = std::format("RCC_PLL{}CFGR", pll);
+  auto       bits   = std::uint32_t{};
+  for(std::size_t output = 0; output < output_letters.size(); ++output)
+  {
+    if(outputs >> output & 1u)
+    {
+      bits |= bit_of(config, std::format("PLL{}{}EN", pll, output_letters[output]));
+    }
+  }
+  return bits;
+}
+
+void write_refusing(stm32_fixture const& f, std::string_view reg, std::uint32_t value, bool refused)
+{
+  if(not refused)
+  {
+    write(f, reg, value);
+    return;
+  }
+  auto&      regs = f.target->peripheral("RCC");
+  auto const at   = offset_of(reg);
+  CHECK_THROWS_AS(
+      static_cast<void>(f.target->model("RCC")->on_write(
+          regs, at, 4, regs.peek(at), value, {.pc = 0, .now = icount{0}})),
+      popcorn::model_error);
+  CHECK_THROWS_AS(
+      static_cast<void>(f.target->mem().write(regs.description().base + at, 4, value)),
+      popcorn::model_error);
+}
+
+void check_outputs(
+    stm32_fixture const& f,
+    unsigned             pll,
+    std::uint64_t        vco,
+    divider_codes        codes,
+    std::uint32_t        running)
+{
+  for(std::size_t output = 0; output < output_letters.size(); ++output)
+  {
+    auto const name = std::format("pll{}_{}", pll, static_cast<char>(output_letters[output] + 32));
+    CAPTURE(name);
+    CHECK(probe(f).hz(name) == (running >> output & 1u ? vco / (codes.of(output) + 1) : 0));
+  }
+}
+
+struct early_leg
+{
+  std::string_view title;
+  unsigned         pll;
+  std::uint32_t    n;
+  divider_codes    codes;
+  std::uint32_t    enables;
+  bool             reserved;
+  bool             limits;
+  bool             without_pwr;
+};
+
+void run_early(early_leg const& one, bool strict)
+{
+  CAPTURE(one.title);
+  CAPTURE(strict);
+  auto options = strict_options(strict);
+  if(one.without_pwr)
+  {
+    options.models.insert_or_assign(
+        "PWR",
+        [](periph::model_context& ctx, popcorn::peripheral_desc const&)
+            -> std::shared_ptr<periph::model> { return std::make_shared<listener>(ctx); });
+  }
+  auto                          f = idle_fixture(std::move(options));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  if(not one.without_pwr)
+  {
+    set_range(f, 3);
+  }
+  configure_pll(f, one.pll, one.n, one.codes, one.enables);
+  CHECK(logged.empty());
+  auto const on      = std::format("PLL{}ON", one.pll);
+  auto const ready   = std::format("PLL{}RDY", one.pll);
+  auto const cr      = peek(f, "RCC_CR") | bit_of("RCC_CR", on);
+  auto const refused = strict and (one.reserved or one.limits);
+  auto const legal_n = refused ? 40u : one.n;
+  write_refusing(f, "RCC_CR", cr, refused);
+  if(refused)
+  {
+    CHECK(f.field("RCC", "RCC_CR", on) == 0);
+    configure_pll(f, one.pll, legal_n, {.p = 1, .q = 1, .r = 1}, one.enables);
+    write(f, "RCC_CR", cr);
+  }
+  idle_until(f, std::chrono::microseconds{150});
+  CHECK(f.field("RCC", "RCC_CR", ready) == 1);
+  CHECK(messages_with(logged, "reserved divider") == (one.reserved ? 1 : 0));
+  CHECK(messages_with(logged, "outside its limits") == (one.limits ? 1 : 0));
+  CHECK(logged.size() == (one.reserved or one.limits ? 1u : 0u));
+  check_outputs(f, one.pll, 4 * mhz * legal_n, refused ? divider_codes{} : one.codes, one.enables);
+}
+
+enum class verdict
+{
+  accepted,
+  reserved,
+  limit,
+};
+
+struct late_leg
+{
+  std::string_view title;
+  unsigned         pll;
+  std::uint32_t    n;
+  divider_codes    codes;
+  std::uint32_t    raised;
+  std::uint32_t    vos;
+  verdict          expect;
+  bool             ready_first;
+};
+
+void run_late(late_leg const& one, bool strict)
+{
+  CAPTURE(one.title);
+  CAPTURE(strict);
+  auto                          f = idle_fixture(strict_options(strict));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  set_range(f, one.vos);
+  configure_pll(f, one.pll, one.n, one.codes, 0);
+  auto const on     = std::format("PLL{}ON", one.pll);
+  auto const ready  = std::format("PLL{}RDY", one.pll);
+  auto const config = std::format("RCC_PLL{}CFGR", one.pll);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", on));
+  if(one.ready_first)
+  {
+    idle_until(f, std::chrono::microseconds{150});
+  }
+  REQUIRE(f.field("RCC", "RCC_CR", ready) == (one.ready_first ? 1u : 0u));
+  auto const before  = peek(f, config);
+  auto const bits    = output_bits(one.pll, one.raised);
+  auto const refused = strict and one.expect != verdict::accepted;
+  write_refusing(f, config, before | bits, refused);
+  CHECK(peek(f, config) == (refused ? before : (before | bits)));
+  CHECK(f.field("RCC", "RCC_CR", on) == 1);
+  idle_until(f, std::chrono::microseconds{150});
+  CHECK(f.field("RCC", "RCC_CR", ready) == 1);
+  CHECK(messages_with(logged, "reserved divider") == (one.expect == verdict::reserved ? 1 : 0));
+  CHECK(messages_with(logged, "outside its limits") == (one.expect == verdict::limit ? 1 : 0));
+  CHECK(logged.size() == (one.expect == verdict::accepted ? 0u : 1u));
+  check_outputs(f, one.pll, 4 * mhz * one.n, one.codes, refused ? 0 : one.raised);
+}
+}
+
+TEST_CASE(
+    "RM0456 11.8.12: PLL1R takes the division by 1 and the even divisions, another one enabled "
+    "at PLL1ON warns once and the PLL still locks")
+{
+  constexpr divider_codes none{};
+  constexpr auto          ren = 4u;
+  constexpr std::array    legs{
+      early_leg{"PLL1R /1",                    1, 40, {1, 1, 0},   ren, false, false, false},
+      early_leg{"PLL1R /2, the reset code",    1, 40, none,        ren, false, false, false},
+      early_leg{"PLL1R /4",                    1, 40, {1, 1, 3},   ren, false, false, false},
+      early_leg{"PLL1R /6",                    1, 40, {1, 1, 5},   ren, false, false, false},
+      early_leg{"PLL1R /128",                  1, 40, {1, 1, 127}, ren, false, false, false},
+      early_leg{"PLL1R /3",                    1, 40, {1, 1, 2},   ren, true,  false, false},
+      early_leg{"PLL1R /5",                    1, 40, {1, 1, 4},   ren, true,  false, false},
+      early_leg{"PLL1R /7",                    1, 40, {1, 1, 6},   ren, true,  false, false},
+      early_leg{"PLL1R /127",                  1, 40, {1, 1, 126}, ren, true,  false, false},
+      early_leg{"PLL1R /3 with PLL1REN clear", 1, 40, {1, 1, 2},   0,   false, false, false},
+      early_leg{"PLL1P and PLL1Q /3",          1, 40, {2, 2, 1},   3,   false, false, false},
+      early_leg{"PLL2R /3",                    2, 40, {1, 1, 2},   ren, false, false, false},
+      early_leg{"PLL3R /3",                    3, 40, {1, 1, 2},   ren, false, false, false},
+      early_leg{"PLL1R /3 and a 96 MHz VCO",   1, 24, {1, 1, 2},   ren, true,  true,  false},
+      early_leg{"PLL1R /3 with no PWR model",  1, 40, {1, 1, 2},   ren, true,  false, true },
+  };
+  for(auto const& one : legs)
+  {
+    run_early(one, false);
+    run_early(one, true);
+  }
+}
+
+TEST_CASE("a PLL1 restarted with a reserved PLL1R divider warns once and runs at VCO / divider")
+{
+  auto                          f = idle_fixture(strict_options(false));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  set_range(f, 3);
+  configure_pll(f, 1, 40, {1, 1, 2}, 4);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  write(f, "RCC_CR", peek(f, "RCC_CR") & ~bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  CHECK(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  CHECK(messages_with(logged, "reserved divider") == 1);
+  CHECK(probe(f).hz("pll1_r") == 160 * mhz / 3);
+}
+
+TEST_CASE("An output enable raised while the PLL runs is checked like the one at PLLxON")
+{
+  constexpr std::array legs{
+      late_leg{"PLL1R /3 raised late",               1, 40,  {1, 1, 2}, 4, 3, verdict::reserved, true },
+      late_leg{"PLL1R /1 raised late",               1, 40,  {1, 1, 0}, 4, 3, verdict::accepted, true },
+      late_leg{"PLL1R /2 raised late",               1, 40,  {1, 1, 1}, 4, 3, verdict::accepted, true },
+      late_leg{"PLL1R /4 raised late",               1, 40,  {1, 1, 3}, 4, 3, verdict::accepted, true },
+      late_leg{"PLL1R /2 raised late over 208 MHz",  1, 105, {1, 1, 1}, 4, 3, verdict::limit,    true },
+      late_leg{"PLL1P and PLL1Q /3 raised late",     1, 40,  {2, 2, 1}, 3, 3, verdict::accepted, true },
+      late_leg{
+               "PLL1P and PLL1R /3 raised together", 1, 40,  {1, 1, 2}, 5, 3, verdict::reserved, true },
+      late_leg{"PLL2P /3 raised late",               2, 40,  {2, 1, 1}, 1, 3, verdict::accepted, true },
+      late_leg{"PLL3R /3 raised late",               3, 40,  {1, 1, 2}, 4, 3, verdict::accepted, true },
+      late_leg{"PLL2P /2 raised late, range 3",      2, 40,  {1, 1, 1}, 1, 1, verdict::limit,    true },
+      late_leg{"PLL2P /4 raised late, range 3",      2, 40,  {3, 1, 1}, 1, 1, verdict::accepted, true },
+      late_leg{"PLL1R /3 raised before PLL1RDY",     1, 40,  {1, 1, 2}, 4, 3, verdict::reserved, false},
+  };
+  for(auto const& one : legs)
+  {
+    run_late(one, false);
+    run_late(one, true);
+  }
+}
+
+TEST_CASE("a late output enable after the PLL warned at PLL1ON adds no warning")
+{
+  auto                          f = idle_fixture(strict_options(false));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  set_range(f, 3);
+  configure_pll(f, 1, 24, {1, 1, 2}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(logged.size() == 1);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | bit_of("RCC_PLL1CFGR", "PLL1REN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 1);
+  CHECK(logged.size() == 1);
+}
+
+TEST_CASE("a strict refusal of a late output enable leaves the PLL usable")
+{
+  auto                          f = idle_fixture(strict_options(true));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  set_range(f, 3);
+  configure_pll(f, 1, 40, {1, 1, 2}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  auto const config = peek(f, "RCC_PLL1CFGR");
+  write_refusing(f, "RCC_PLL1CFGR", config | bit_of("RCC_PLL1CFGR", "PLL1REN"), true);
+  REQUIRE(peek(f, "RCC_PLL1CFGR") == config);
+  write(f, "RCC_CR", peek(f, "RCC_CR") & ~bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  configure_pll(f, 1, 40, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | bit_of("RCC_PLL1CFGR", "PLL1REN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 1);
+  CHECK(probe(f).hz("pll1_r") == 80 * mhz);
+  CHECK(logged.size() == 1);
+}
+
+TEST_CASE("an output enable already set or cleared while the PLL runs is not checked again")
+{
+  auto f = idle_fixture(strict_options(true));
+  set_range(f, 3);
+  configure_pll(f, 1, 105, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  auto const enable = bit_of("RCC_PLL1CFGR", "PLL1PEN");
+  f.target->peripheral("RCC").poke(offset_of("RCC_PLL1CFGR"), peek(f, "RCC_PLL1CFGR") | enable);
+  CHECK_NOTHROW(write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR")));
+  CHECK_NOTHROW(write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") & ~enable));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
+  write_refusing(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | enable, true);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
+}
+
+TEST_CASE("an output enable raised with a held field changed is checked with the held field")
+{
+  for(auto const strict : {false, true})
+  {
+    CAPTURE(strict);
+    auto                          f = idle_fixture(strict_options(strict));
+    std::vector<core::log_record> logged;
+    auto const                    sink =
+        f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+    set_range(f, 3);
+    configure_pll(f, 1, 40, {1, 1, 1}, 0);
+    write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+    idle_until(f, std::chrono::microseconds{150});
+    REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+    write(
+        f, "RCC_PLL1CFGR",
+        peek(f, "RCC_PLL1CFGR")
+            | bit_of("RCC_PLL1CFGR", "PLL1REN")
+            | 3u * bit_of("RCC_PLL1CFGR", "PLL1M"));
+    CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 1);
+    CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1M") == 0);
+    CHECK(logged.empty());
+  }
+}
+
+TEST_CASE("a write to RCC_PLL1CFGR that only forces the SYSCLK enable raises no output check")
+{
+  for(auto const strict : {false, true})
+  {
+    CAPTURE(strict);
+    auto                          f = idle_fixture(strict_options(strict));
+    std::vector<core::log_record> logged;
+    auto const                    sink =
+        f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+    set_range(f, 3);
+    configure_pll(f, 1, 32, {1, 1, 6}, 0);
+    write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+    idle_until(f, std::chrono::microseconds{150});
+    REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+    write(f, "RCC_CFGR1", 3u * bit_of("RCC_CFGR1", "SW"));
+    REQUIRE(f.field("RCC", "RCC_CFGR1", "SWS") == 3);
+    REQUIRE(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 0);
+    auto const before = logged.size();
+    CHECK_NOTHROW(
+        write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | bit_of("RCC_PLL1CFGR", "PLL1FRACEN")));
+    CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 1);
+    CHECK(messages_with(logged, "reserved divider") == 0);
+    CHECK(logged.size() == before);
+  }
+}

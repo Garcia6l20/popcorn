@@ -295,9 +295,9 @@ template <typename Signal> struct bus_gate
  *        the hardware ignores: a clear of the ON bit of the SYSCLK source and of the PLL1 input
  *        while PLL1 drives SYSCLK, on the STM32H5 of the PLL1 input while PLL1ON stays set after
  *        the write, RM0481 11.8.1, a write of `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output
- *        dividers while the PLL is on or ready, on the STM32H5 of PLL1PEN, PLL1QEN and PLL1REN too,
- *        RM0481 11.8.7, and a clear of the PLL1 output enable that feeds SYSCLK while it does. The
- *        STM32U5 `PLL1MBOOST` divides the PLL1 input clock for the PWR booster countdown, see
+ *        dividers while the PLL is on or ready, and a clear of the PLL1 output enable that feeds
+ *        SYSCLK while it does. The STM32U5 `PLL1MBOOST` divides the PLL1 input clock for the PWR
+ *        booster countdown, see
  * `PWR_VOSR.BOOSTRDY`, and stores the value. A selected SYSCLK source that runs at 0 Hz, such as a
  *        PLL1 output whose enable is clear, leaves the core clock at its rate and logs one warning
  *        per machine life. A started IWDG keeps the LSI on until the next reset, RM0456 section
@@ -472,11 +472,10 @@ template <typename Signal> struct bus_gate
  *   on the STM32U5 and the STM32H5 alike: a clear of the ON bit of the SYSCLK source and of the
  *   PLL1 input while PLL1 drives SYSCLK, on the STM32H5 a clear of HSEON, HSION or CSION while that
  *   oscillator feeds PLL1 and the same write leaves PLL1ON set, RM0481 11.8.1, a write of
- *   `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output dividers while the PLL is on or ready, on
- *   the STM32H5 of PLL1PEN, PLL1QEN and PLL1REN too, RM0481 11.8.7, and a clear of the PLL1 output
- *   enable that feeds SYSCLK. The STM32U5 `PLL1MBOOST` divides the PLL1 input clock for the PWR
- * booster countdown and changes nothing else. ST's CMSIS `SystemInit` run with PLL1 as SYSCLK logs
- * nothing.
+ *   `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output dividers while the PLL is on or ready,
+ *   and a clear of the PLL1 output enable that feeds SYSCLK. The STM32U5 `PLL1MBOOST` divides the
+ *   PLL1 input clock for the PWR booster countdown and changes nothing else. ST's CMSIS
+ *   `SystemInit` run with PLL1 as SYSCLK logs nothing.
  * - A switch to a SYSCLK source that runs at 0 Hz, such as a PLL1 output whose enable is clear,
  *   keeps the core clock at its last rate and logs one `model_warning` per machine.
  * - A PLL loads `PLLxFRACN` as its fraction when `PLLxON` sets with `PLLxFRACEN` 1, and runs in
@@ -496,18 +495,25 @@ template <typename Signal> struct bus_gate
  * range, 0, takes a reference clock of 2 to 16 MHz, a VCO of 128 to 560 MHz and outputs up to 250,
  * 200, 150 and 100 MHz in VOS0 to VOS3. The medium range, 1, takes 1 to 2 MHz, 150 to 420 MHz and
  * outputs up to 210, 210, 160 and 88 MHz. VOS3 is the range after a reset, RM0481 10.5.2.
+ * - STM32U5 `PLL1R` takes the division by 1 and the even divisions, RM0456 11.8.12. STM32H5 `PLL1P`
+ *   takes the even divisions only, RM0481 11.8.10. A PLL that starts with such an output enabled
+ *   and another division is logged and refused like a limits violation, in the same single
+ *   warning. The PLL still locks and the output runs at VCO / divider, measured 2026-12-08 on an
+ *   STM32U575ZIT6Q for `PLL1R` codes 2, 4 and 6 and on an STM32H573IIK3Q for `PLL1P` codes 0, 2,
+ *   4 and 6. A disabled output is not checked. An output enable that goes from 0 to 1 while the
+ *   PLL is on or ready runs the same checks.
  * - A PLL enabled outside its limits logs one model warning per PLL per machine life, naming the
- *   numbers, and the PLL still locks. Under `strict_peripherals` the write that sets `PLLxON`
- *   raises `model_error` and `PLLxON` reads 0. A firmware VOS write that lowers the range under a
- *   running PLL is checked against the range it selects and logs the same warning at the write.
- *   RM0456 10.5.4 reduces the system frequency before VOS is lowered, and the RM0481 10.5 example
- *   disables the PLL before VOS3. Under `strict_peripherals` the PWR write raises
- *   `model_error` and the register keeps its whole word, an inferred response, the manuals do not
- *   say what silicon does when VOS is lowered under a PLL above the limits. A `PLLxON` write
- *   between a lowering VOS write and the new range applying is checked against the lower
- *   performance of the two ranges, inferred. The outputs and dividers read are those of the
- *   `PLLxON` write and of the range change. The manuals say the PLL output is not guaranteed
- *   outside the limits and do not say `PLLxRDY` stays low, inferred.
+ *   numbers, and the PLL still locks. Under `strict_peripherals` the write that sets `PLLxON` or
+ *   an output enable of a running PLL raises `model_error` and the register keeps its old word.
+ *   A firmware VOS write that lowers the range under a running PLL is checked against the range it
+ *   selects and logs the same warning at the write. RM0456 10.5.4 reduces the system frequency
+ *   before VOS is lowered, and the RM0481 10.5 example disables the PLL before VOS3. Under
+ *   `strict_peripherals` the PWR write raises `model_error` and the register keeps its whole word,
+ *   an inferred response, the manuals do not say what silicon does when VOS is lowered under a PLL
+ *   above the limits. A `PLLxON` write between a lowering VOS write and the new range applying is
+ *   checked against the lower performance of the two ranges, inferred. The outputs and dividers
+ *   read are those of the `PLLxON` write and of the range change. The manuals say the PLL output is
+ *   not guaranteed outside the limits and do not say `PLLxRDY` stays low, inferred.
  *
  * @group h5 rule "STM32H5 HSIDIV"
  * - STM32H5: `RCC_CR.HSIDIV` keeps its value while PLL1 drives SYSCLK from HSI and takes a write in
@@ -531,6 +537,10 @@ template <typename Signal> struct bus_gate
  *   /1 and /4 to /1, where it reads 0 and HAL takes `HSI_VALUE` either way.
  *
  * @group h5 deviation "Differs from RM0481"
+ * - RM0481 11.8.7 allows a write of `PLL1PEN`, `PLL1QEN` and `PLL1REN` only while PLL1 is off. An
+ *   STM32H573IIK3Q takes the write while PLL1 runs and the output works, a set and a clear alike,
+ *   measured 2026-12-08. The model takes it and a clear stops the output. `PLL1SRC`, `PLL1RGE`,
+ *   `DIVM1`, `PLL1N` and the three dividers stay held while PLL1 runs.
  * - RM0481 RCC_CR HSIDIVF says the new division ratio reaches `hsi_ck` when the flag sets. An
  *   STM32H573 takes the new rate at the `HSIDIVF` clear, a few cycles after the store, measured
  *   2026-11-17. The model applies the new HSI rate at the clear.
@@ -741,6 +751,9 @@ private:
   [[nodiscard]] auto enable_field(std::string_view name) const -> field_ref;
   [[nodiscard]] auto read(rcc_role role) const -> std::uint32_t;
   [[nodiscard]] auto pll_violations(std::size_t pll, std::uint32_t level) const -> std::string;
+  [[nodiscard]] auto pll_reserved(std::size_t pll) const -> std::string;
+  [[nodiscard]] auto pll_refusal(std::size_t pll) const -> std::string;
+  void               check_output_enable(std::size_t pll, std::uint32_t old, std::uint32_t now);
   [[nodiscard]] auto worst_level() const -> std::optional<std::uint32_t>;
   void               check_pll_enable(
       std::string_view reg,
@@ -1609,6 +1622,64 @@ auto rcc_model<Traits>::pll_violations(std::size_t pll, [[maybe_unused]] std::ui
 }
 
 template <typename Traits>
+auto rcc_model<Traits>::pll_reserved(std::size_t pll) const -> std::string
+{
+  auto const& fields = pll_[pll];
+  auto const& node   = Traits::pll_nodes[pll];
+  std::string text;
+  for(std::size_t output = 0; output < node.outputs; ++output)
+  {
+    auto const& enable  = fields.output_enable[output];
+    auto const  divider = node.output_decode[output](get(regs_, fields.divider[output]));
+    if(not node.output_allowed[output]
+       or node.output_allowed[output](divider)
+       or (enable and get(regs_, *enable) == 0))
+    {
+      continue;
+    }
+    text +=
+        (text.empty() ? "" : ", ") + std::format("{} divides by {}", node.divider[output], divider);
+  }
+  return text;
+}
+
+template <typename Traits> auto rcc_model<Traits>::pll_refusal(std::size_t pll) const -> std::string
+{
+  auto const level = worst_level();
+  auto       text  = level ? pll_violations(pll, *level) : std::string{};
+  if(auto const reserved = pll_reserved(pll); not reserved.empty())
+  {
+    text = text.empty() ? std::format("PLL{} is on with a reserved divider: {}", pll + 1, reserved)
+                        : std::format("{}, reserved divider: {}", text, reserved);
+  }
+  return text;
+}
+
+template <typename Traits>
+void rcc_model<Traits>::check_output_enable(std::size_t pll, std::uint32_t old, std::uint32_t now)
+{
+  auto const& fields = pll_[pll];
+  auto const  raised = std::ranges::any_of(fields.output_enable, [&](auto const& enable) {
+    return enable and enable->of(old) == 0 and enable->of(now) != 0;
+  });
+  if(not raised or not locked(pll))
+  {
+    return;
+  }
+  auto text = pll_refusal(pll);
+  if(text.empty())
+  {
+    return;
+  }
+  if(this->ctx_.strict_peripherals)
+  {
+    regs_.poke(fields.src.offset, old);
+  }
+  this->warn_once_or_refuse(
+      pll_range_logged_[pll], Traits::pll_nodes[pll].config, fields.src.offset, std::move(text));
+}
+
+template <typename Traits>
 void rcc_model<Traits>::check_pll_enable(
     std::string_view reg,
     std::uint32_t    word,
@@ -1625,9 +1696,8 @@ void rcc_model<Traits>::check_pll_enable(
     {
       continue;
     }
-    auto const level = worst_level();
-    auto const pll   = at - std::to_underlying(source::pll1);
-    auto       text  = level ? pll_violations(pll, *level) : std::string{};
+    auto const pll  = at - std::to_underlying(source::pll1);
+    auto       text = pll_refusal(pll);
     if(text.empty())
     {
       continue;
@@ -1790,23 +1860,15 @@ void rcc_model<Traits>::pll_config_written(std::uint32_t old, std::uint32_t now)
         now = fields.divider[output].with(now, fields.divider[output].of(old));
       }
     }
-    if constexpr(Traits::pll_nodes[Pll].outputs_held_while_on)
-    {
-      for(auto const& kept : fields.output_enable)
-      {
-        if(kept)
-        {
-          now = kept->with(now, kept->of(old));
-        }
-      }
-    }
   }
+  auto const written     = now;
   auto const drives_core = Pll == 0 and (in_use() >> std::to_underlying(source::pll1) & 1u) != 0;
   if(auto const& enable = fields.output_enable[system_output]; drives_core and enable)
   {
     now = enable->with(now, 1);
   }
   regs_.poke(fields.src.offset, now);
+  check_output_enable(Pll, old, written);
   if(fields.fracen and fields.fracen->of(old) == 0 and fields.fracen->of(now) != 0)
   {
     load_fraction(Pll);
