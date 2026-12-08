@@ -162,6 +162,14 @@ private:
  */
 [[= py::doc{"Load an Intel HEX file."}]] auto load_hex(std::string const& path) -> image;
 
+/**
+ * @brief The demangled text of a symbol name, as `symbol::demangled` holds it.
+ * @param name Symbol name.
+ * @return The text, empty when @p name is not a mangled C++ name or the demangler refuses it.
+ */
+[[= py::doc{"Demangled text of a symbol name, empty when it is not a mangled C++ name."}]] auto
+    demangle(std::string const& name) -> std::string;
+
 /** @brief One distinct macro definition of a file and the compile units that end with it. */
 struct[[= py::rename{"MacroEntry"}]] macro_entry_info
 {

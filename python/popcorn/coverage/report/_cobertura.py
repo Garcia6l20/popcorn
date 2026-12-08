@@ -18,6 +18,7 @@ from popcorn.coverage.report._model import (
     Totals,
     display_name,
 )
+from popcorn.coverage.report._names import merge_aliases, split_signature
 
 
 def _version() -> str:
@@ -57,8 +58,11 @@ def _class(file: LcovFile, filename: str) -> ElementTree.Element:
     _rates(element, file.totals())
     element.set("complexity", "0")
     methods = ElementTree.SubElement(element, "methods")
-    for function in file.functions:
-        method = ElementTree.SubElement(methods, "method", name=_clean(function.name), signature="")
+    for function, text in merge_aliases(file.functions):
+        name, signature = (function.name, "") if text == function.name else split_signature(text)
+        method = ElementTree.SubElement(
+            methods, "method", name=_clean(name), signature=_clean(signature)
+        )
         method.set("line-rate", "1.0" if function.hits else "0.0")
         method.set("branch-rate", "0.0")
         lines = ElementTree.SubElement(method, "lines")

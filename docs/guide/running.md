@@ -65,10 +65,12 @@ several functions share, such as the three `app::scale` overloads, raises a `Sym
   a function or a linker symbol such as `_sdata`, raises a `SymbolError`.
 - A symbol the demangler refuses has no demangled text and is found by its ELF name only.
 - `Location.symbol` of a stop, a fault message, the unwinder, a profile report and a trace call
-  record show the demangled text. `Symbol.name`, the keys of `Machine.symbols` and the names in a
-  coverage file stay the ELF name. `m.sym(stop.location.symbol)` names the symbol, or raises with
+  record show the demangled text. `m.sym(stop.location.symbol)` names the symbol, or raises with
   every candidate when several share the text, such as `D0` and `D1` or two anonymous-namespace
-  functions of one name.
+  functions of one name. `Symbol.name` and the keys of `Machine.symbols` stay the ELF name. The
+  lcov file and the terminal and html reports name a function by its ELF name. The gcovr JSON adds
+  the demangled text and the Cobertura xml names a function by it, see
+  [gcovr reports](testing.md#gcovr-reports).
 
 ## Run for a time
 

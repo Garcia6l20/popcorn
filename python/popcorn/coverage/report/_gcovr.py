@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +16,13 @@ from popcorn.coverage.report._model import (
     LcovReport,
     display_name,
 )
+from popcorn.coverage.report._names import merge_aliases
 
 GCOVR_FORMAT_VERSION = "0.15"
 
 
-def _spans(file: LcovFile) -> list[tuple[int, int, str]]:
-    ordered = sorted(file.functions, key=lambda function: function.start)
+def _spans(file: LcovFile, functions: Sequence[FunctionRecord]) -> list[tuple[int, int, str]]:
+    ordered = sorted(functions, key=lambda function: function.start)
     starts = [function.start for function in ordered]
     last = max(file.lines, default=0)
     spans: list[tuple[int, int, str]] = []
@@ -34,19 +36,19 @@ def _spans(file: LcovFile) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _line_names(file: LcovFile) -> dict[int, str]:
+def _line_names(file: LcovFile, functions: Sequence[FunctionRecord]) -> dict[int, str]:
     numbers = sorted(file.lines)
     names: dict[int, str] = {}
-    for start, end, name in _spans(file):
+    for start, end, name in _spans(file, functions):
         for number in numbers[bisect_left(numbers, start) : bisect_right(numbers, end)]:
             names[number] = name
     return names
 
 
-def _function(function: FunctionRecord) -> dict[str, Any]:
+def _function(function: FunctionRecord, text: str) -> dict[str, Any]:
     return {
         "name": function.name,
-        "demangled_name": function.name,
+        "demangled_name": text,
         "lineno": function.start,
         "execution_count": function.hits,
     }
@@ -74,7 +76,8 @@ def _branches(file: LcovFile, path: str) -> dict[int, list[dict[str, Any]]]:
 
 
 def _file(file: LcovFile, path: str) -> dict[str, Any]:
-    names = _line_names(file)
+    merged = merge_aliases(file.functions)
+    names = _line_names(file, [function for function, _ in merged])
     branches = _branches(file, path)
     lines: list[dict[str, Any]] = []
     for number in sorted(file.lines):
@@ -89,7 +92,7 @@ def _file(file: LcovFile, path: str) -> dict[str, Any]:
     return {
         "file": path,
         "lines": lines,
-        "functions": [_function(function) for function in file.functions],
+        "functions": [_function(function, text) for function, text in merged],
     }
 
 

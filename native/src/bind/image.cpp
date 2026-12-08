@@ -126,6 +126,11 @@ auto load_hex(std::string const& path) -> image
   return released([&] { return popcorn::image::load_hex(path); });
 }
 
+auto demangle(std::string const& name) -> std::string
+{
+  return popcorn::image::demangle(name);
+}
+
 macro_index_handle::macro_index_handle(popcorn::image::macro_index index) : index_{std::move(index)}
 {}
 
