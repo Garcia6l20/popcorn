@@ -2661,3 +2661,33 @@ TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP and a bad setting raises US
   auto f = idle_machine();
   gpdma_live::enable_with_suspend_and_a_bad_setting({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
 }
+
+TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP and BNDT 0 loads the first item at the resume")
+{
+  auto f = idle_machine();
+  gpdma_live::enable_with_suspend_loads_the_first_item_at_the_resume(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to}, node);
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with a user setting error")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_ends_with_a_user_setting_error(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to}, node);
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a RESET ends an enable with SUSP that waits for its first item")
+{
+  auto f = idle_machine();
+  gpdma_live::a_reset_ends_the_pending_first_item(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to}, node);
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a stored SUSP cleared with the enable loads each list item once")
+{
+  auto f = idle_machine();
+  gpdma_live::a_stored_suspend_cleared_with_the_enable_loads_each_item_once(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to}, node);
+}
