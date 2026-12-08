@@ -295,11 +295,11 @@ template <typename Signal> struct bus_gate
  *        the hardware ignores: a clear of the ON bit of the SYSCLK source and of the PLL1 input
  *        while PLL1 drives SYSCLK, on the STM32H5 of the PLL1 input while PLL1ON stays set after
  *        the write, RM0481 11.8.1, a write of `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output
- *        dividers while the PLL is on or ready, and a clear of the PLL1 output enable that feeds
- *        SYSCLK while it does. The STM32U5 `PLL1MBOOST` divides the PLL1 input clock for the PWR
- *        booster countdown, see
- * `PWR_VOSR.BOOSTRDY`, and stores the value. A selected SYSCLK source that runs at 0 Hz, such as a
- *        PLL1 output whose enable is clear, leaves the core clock at its rate and logs one warning
+ *        dividers while the PLL is on or ready, and on the STM32U5 and STM32L4 a clear of the PLL1
+ *        output enable that feeds SYSCLK while it does. The STM32U5 `PLL1MBOOST` divides the PLL1
+ *        input clock for the PWR booster countdown, see `PWR_VOSR.BOOSTRDY`, and stores the value.
+ *        A selected SYSCLK source that runs at 0 Hz, such as a PLL1 output whose enable is clear,
+ *        leaves the core clock at its rate and logs one warning
  *        per machine life. A started IWDG keeps the LSI on until the next reset, RM0456 section
  *        11.4.16. FLASH programming or erase runs HSI16 for the FLASH interface, RM0456 sections
  *        7.3.6 and 7.3.7, and `HSIRDY` and the HSI16 clock of the tree follow `HSION` alone, RM0456
@@ -473,9 +473,9 @@ template <typename Signal> struct bus_gate
  *   PLL1 input while PLL1 drives SYSCLK, on the STM32H5 a clear of HSEON, HSION or CSION while that
  *   oscillator feeds PLL1 and the same write leaves PLL1ON set, RM0481 11.8.1, a write of
  *   `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output dividers while the PLL is on or ready,
- *   and a clear of the PLL1 output enable that feeds SYSCLK. The STM32U5 `PLL1MBOOST` divides the
- *   PLL1 input clock for the PWR booster countdown and changes nothing else. ST's CMSIS
- *   `SystemInit` run with PLL1 as SYSCLK logs nothing.
+ *   and on the STM32U5 and STM32L4 a clear of the PLL1 output enable that feeds SYSCLK. The STM32U5
+ *   `PLL1MBOOST` divides the PLL1 input clock for the PWR booster countdown and changes nothing
+ *   else. ST's CMSIS `SystemInit` run with PLL1 as SYSCLK logs nothing.
  * - A switch to a SYSCLK source that runs at 0 Hz, such as a PLL1 output whose enable is clear,
  *   keeps the core clock at its last rate and logs one `model_warning` per machine.
  * - A PLL loads `PLLxFRACN` as its fraction when `PLLxON` sets with `PLLxFRACEN` 1, and runs in
@@ -537,6 +537,11 @@ template <typename Signal> struct bus_gate
  *   /1 and /4 to /1, where it reads 0 and HAL takes `HSI_VALUE` either way.
  *
  * @group h5 deviation "Differs from RM0481"
+ * - ES0565 2.2.27: the PLL1P output that feeds SYSCLK is not protected, a `PLL1PEN` clear while
+ *   PLL1P is SYSCLK stops it and the chip deadlocks, measured 2026-12-08 on an STM32H573IIK3Q
+ *   revision X. The erratum says the protection acts on `PLL1QEN`, a `PLL1QEN` clear lands there,
+ *   measured. The model lands the `PLL1PEN` clear, logs one warning, keeps the core clock at its
+ *   rate and raises under `strict_peripherals` with the old word kept.
  * - RM0481 11.8.7 allows a write of `PLL1PEN`, `PLL1QEN` and `PLL1REN` only while PLL1 is off. An
  *   STM32H573IIK3Q takes the write while PLL1 runs and the output works, a set and a clear alike,
  *   measured 2026-12-08. The model takes it and a clear stops the output. `PLL1SRC`, `PLL1RGE`,
@@ -676,6 +681,17 @@ class rcc_model final : public dispatch_model<rcc_model<Traits>, rcc_state<Trait
   }();
   static_assert(system_output < max_pll_outputs, "a PLL1 output feeds SYSCLK");
 
+  static constexpr bool enable_guarded = [] {
+    if constexpr(requires { Traits::sysclk_enable_guarded; })
+    {
+      return Traits::sysclk_enable_guarded;
+    }
+    else
+    {
+      return true;
+    }
+  }();
+
   using base::apply_crosses;
   using base::bind;
   using base::crosses_from;
@@ -754,6 +770,7 @@ private:
   [[nodiscard]] auto pll_reserved(std::size_t pll) const -> std::string;
   [[nodiscard]] auto pll_refusal(std::size_t pll) const -> std::string;
   void               check_output_enable(std::size_t pll, std::uint32_t old, std::uint32_t now);
+  void               check_own_clock(std::uint32_t old);
   [[nodiscard]] auto worst_level() const -> std::optional<std::uint32_t>;
   void               check_pll_enable(
       std::string_view reg,
@@ -1679,6 +1696,26 @@ void rcc_model<Traits>::check_output_enable(std::size_t pll, std::uint32_t old, 
       pll_range_logged_[pll], Traits::pll_nodes[pll].config, fields.src.offset, std::move(text));
 }
 
+template <typename Traits> void rcc_model<Traits>::check_own_clock(std::uint32_t old)
+{
+  auto const& own = pll_[0].output_enable[system_output];
+  if(not own or own->of(old) == 0 or get(regs_, *own) != 0)
+  {
+    return;
+  }
+  auto const offset = pll_[0].src.offset;
+  if(this->ctx_.strict_peripherals)
+  {
+    regs_.poke(offset, old);
+  }
+  this->warn_once_or_refuse(
+      core_stop_logged_, Traits::pll_nodes[0].config, offset,
+      std::format(
+          "{} cleared while PLL1 drives SYSCLK, the core clock stays at {} Hz, a chip deadlocks, "
+          "ES0565 2.2.27",
+          Traits::pll_nodes[0].output_enable[system_output], ctx_.clock.core_hz()));
+}
+
 template <typename Traits>
 void rcc_model<Traits>::check_pll_enable(
     std::string_view reg,
@@ -1863,12 +1900,22 @@ void rcc_model<Traits>::pll_config_written(std::uint32_t old, std::uint32_t now)
   }
   auto const written     = now;
   auto const drives_core = Pll == 0 and (in_use() >> std::to_underlying(source::pll1) & 1u) != 0;
-  if(auto const& enable = fields.output_enable[system_output]; drives_core and enable)
+  if constexpr(enable_guarded)
   {
-    now = enable->with(now, 1);
+    if(auto const& enable = fields.output_enable[system_output]; drives_core and enable)
+    {
+      now = enable->with(now, 1);
+    }
   }
   regs_.poke(fields.src.offset, now);
   check_output_enable(Pll, old, written);
+  if constexpr(Pll == 0 and not enable_guarded)
+  {
+    if(drives_core)
+    {
+      check_own_clock(old);
+    }
+  }
   if(fields.fracen and fields.fracen->of(old) == 0 and fields.fracen->of(now) != 0)
   {
     load_fraction(Pll);

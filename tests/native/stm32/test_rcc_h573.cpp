@@ -995,7 +995,7 @@ TEST_CASE("RM0481 11.8.1: one RCC_CR write clears HSEON and PLL1ON of a PLL1 off
   CHECK(clocks.hz("pll1_q") == 0);
 }
 
-TEST_CASE("RM0481 11.8.1: PLL1 driving SYSCLK keeps its configuration, with no log record")
+TEST_CASE("RM0481 11.8.1: PLL1 driving SYSCLK holds its configuration, with no log record")
 {
   stm32_fixture f{h573(), "h573_rcc_ll", with_listener()};
   REQUIRE(f.run_to_stop().reason == stop_reason::user);
@@ -1007,9 +1007,7 @@ TEST_CASE("RM0481 11.8.1: PLL1 driving SYSCLK keeps its configuration, with no l
   write(
       f, "RCC_PLL1CFGR",
       peek(f, "RCC_PLL1CFGR")
-          & ~(3u * lsb_of("RCC_PLL1CFGR", "PLL1SRC")
-              | 63u * lsb_of("RCC_PLL1CFGR", "DIVM1")
-              | lsb_of("RCC_PLL1CFGR", "PLL1PEN")));
+          & ~(3u * lsb_of("RCC_PLL1CFGR", "PLL1SRC") | 63u * lsb_of("RCC_PLL1CFGR", "DIVM1")));
   write(f, "RCC_PLL1DIVR", 0);
   CHECK(f.field("RCC", "RCC_CR", "PLL1ON") == 1);
   CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1SRC") == 1);
@@ -2146,4 +2144,96 @@ TEST_CASE("an H5 output enable already set or cleared while the PLL runs is not 
   CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
   write_refusing(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | enable, true);
   CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
+}
+
+namespace
+{
+auto booted_on_pll1(core::machine_options options) -> stm32_fixture
+{
+  stm32_fixture f{h573(), "h573_rcc_ll", std::move(options)};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  REQUIRE(f.field("RCC", "RCC_CFGR1", "SWS") == 3);
+  REQUIRE(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 1);
+  REQUIRE(f.field("RCC", "RCC_PLL1CFGR", "PLL1QEN") == 0);
+  f.set("pc", popcorn::testing::sym("h573_rcc_ll", "idle"));
+  return f;
+}
+}
+
+TEST_CASE("ES0565 2.2.27 H573: a PLL1PEN clear while PLL1P is SYSCLK lands with one warning")
+{
+  auto                          f = booted_on_pll1(with_listener());
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") & ~lsb_of("RCC_PLL1CFGR", "PLL1PEN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
+  REQUIRE(logged.size() == 1);
+  CHECK(logged.front().kind == core::log_kind::model_warning);
+  CHECK(logged.front().message.contains("PLL1PEN"));
+  CHECK(logged.front().message.contains("ES0565 2.2.27"));
+  CHECK(probe(f).hz("sysclk") == 0);
+  CHECK(f.target->virtual_clock().core_hz() == 250 * mhz);
+  CHECK(f.field("RCC", "RCC_CFGR1", "SWS") == 3);
+  auto const before = f.target->virtual_clock().time().ps;
+  idle_until(f, std::chrono::microseconds{10});
+  CHECK(f.target->virtual_clock().time().ps > before);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") & ~lsb_of("RCC_PLL1CFGR", "PLL1PEN"));
+  write(f, "RCC_CFGR1", 3u * lsb_of("RCC_CFGR1", "SW"));
+  CHECK(logged.size() == 1);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | lsb_of("RCC_PLL1CFGR", "PLL1PEN"));
+  CHECK(probe(f).hz("sysclk") == 250 * mhz);
+  CHECK(f.target->virtual_clock().core_hz() == 250 * mhz);
+  CHECK(logged.size() == 1);
+}
+
+TEST_CASE("ES0565 2.2.27 H573, strict: a PLL1PEN clear while PLL1P is SYSCLK raises, word kept")
+{
+  auto                          f = booted_on_pll1(strict_options(true));
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  auto const word   = (peek(f, "RCC_PLL1CFGR") & ~lsb_of("RCC_PLL1CFGR", "PLL1PEN"))
+                    | lsb_of("RCC_PLL1CFGR", "PLL1QEN");
+  auto const before = peek(f, "RCC_PLL1CFGR");
+  write_refusing(f, "RCC_PLL1CFGR", word, true);
+  CHECK(peek(f, "RCC_PLL1CFGR") == before);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 1);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1QEN") == 0);
+  CHECK(probe(f).hz("sysclk") == 250 * mhz);
+  CHECK(probe(f).hz("pll1_q") == 0);
+  CHECK(f.target->virtual_clock().core_hz() == 250 * mhz);
+  CHECK(logged.size() == 1);
+}
+
+TEST_CASE(
+    "ES0565 2.2.27 H573 board: PLL1QEN takes both writes while PLL1P is SYSCLK, no log record")
+{
+  auto                          f = booted_on_pll1(with_listener());
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | lsb_of("RCC_PLL1CFGR", "PLL1QEN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1QEN") == 1);
+  CHECK(probe(f).hz("pll1_q") > 0);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") & ~lsb_of("RCC_PLL1CFGR", "PLL1QEN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1QEN") == 0);
+  CHECK(probe(f).hz("pll1_q") == 0);
+  CHECK(probe(f).hz("sysclk") == 250 * mhz);
+  CHECK(logged.empty());
+}
+
+TEST_CASE("ES0565 2.2.27 H573: a PLL1PEN clear with SYSCLK off PLL1P lands with no log record")
+{
+  auto                          f = booted_on_pll1(with_listener());
+  std::vector<core::log_record> logged;
+  auto const                    sink =
+      f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+  write(f, "RCC_CFGR1", 0);
+  idle_until(f, std::chrono::microseconds{10});
+  REQUIRE(f.field("RCC", "RCC_CFGR1", "SWS") != 3);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") & ~lsb_of("RCC_PLL1CFGR", "PLL1PEN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1PEN") == 0);
+  CHECK(probe(f).hz("pll1_p") == 0);
+  CHECK(logged.empty());
 }

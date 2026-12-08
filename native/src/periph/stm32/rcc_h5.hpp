@@ -433,6 +433,9 @@ struct h5_rcc
   using source = h5::source;
   using signal = h5::signal;
 
+  /** @brief Whether the PLL1 enable that feeds SYSCLK is protected while PLL1 drives it. */
+  static constexpr bool sysclk_enable_guarded = false;
+
   static constexpr lsi_range lsi_limits         = h5::lsi_limits;
   static constexpr bool      msi_standby_ranges = false;
   static constexpr bool      hsi_divider        = true;
