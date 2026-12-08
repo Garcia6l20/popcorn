@@ -336,10 +336,12 @@ struct transfer_cache
  *        it: ST's disable, `__HAL_DMA_DISABLE` and `LL_DMA_DisableChannel`, which `HAL_DMA_Init`
  *        and `HAL_DMA_DeInit` follow by polling EN. `SUSP` written to a disabled channel is
  *        stored. EN written while SUSP is set, in one write or two, gives EN 1, SUSP 1, `SUSPF`
- *        1 and `IDLEF` 1 at once and moves no data. A channel started with `BNDT` 0 loads its
- *        first item before it suspends, and a bad setting still raises `USEF`, which ends a kept
- *        RESET too, inferred. A disabled channel keeps no RESET, so a poke that clears EN drops
- *        it. `SUSPF` clears through `CxFCR` only: a reset
+ *        1 and `IDLEF` 1 at once and moves no data. A channel started with `BNDT` 0 and a valid
+ *        first list item loads that item when SUSP clears, `BR1` stays 0 until then. A bad
+ *        setting raises `USEF` at the enable, EN clears and SUSP stays set, and a user setting
+ *        error ends a kept RESET too, measured on GPDMA1 of an STM32U575ZIT6Q and an
+ *        STM32H573IIK3Q and inferred for LPDMA1. A disabled channel keeps no RESET, so a poke
+ *        that clears EN drops it. `SUSPF` clears through `CxFCR` only: a reset
  *        channel enables again with it set, and its `SUSPIE` interrupt stays raised until the
  *        firmware clears the flag. The manual leaves open whether a RESET written to a live
  *        channel is kept, what a reset does to `SUSPF`, and what an enable with SUSP set does.
@@ -370,9 +372,10 @@ struct transfer_cache
  *   ends or errors. `SUSPF` stays set after a reset. `SUSP` with `RESET` disables a live
  *   channel. `SUSP` is stored on a disabled channel and an enable with SUSP set suspends at once
  *   with `SUSPF` and `IDLEF` 1. The manuals leave these open, measured on an STM32U575ZIT6Q and
- *   an STM32H573IIK3Q with a valid block. A channel started with `BNDT` 0 loads its first item
- *   before it suspends and a bad setting still raises `USEF`, inferred. A user setting error ends
- *   a kept RESET too, inferred.
+ *   an STM32H573IIK3Q. A channel started with `BNDT` 0 and a valid first list item loads that
+ *   item when `SUSP` clears. A bad setting raises `USEF` at the enable, `EN` clears and `SUSP`
+ *   stays set. A user setting error ends a kept RESET too. These three are measured on GPDMA1
+ *   and inferred for LPDMA1.
  * - `CxLBAR`, `CxTR1`, `CxTR2`, `CxBR1`, `CxSAR`, `CxDAR`, `CxTR3`, `CxBR2`, `CxLLR` and `PRIO`,
  *   `LAP`, `LSM` of `CxCR` ignore writes while EN is 1, live or suspended, RM0456 17.8.6 to
  *   17.8.19, 18.8.6 to 18.8.15, RM0481 16.8.6 to 16.8.19, measured on an STM32U575ZIT6Q and an
@@ -1064,6 +1067,10 @@ void gpdma::start(std::size_t ch)
   {
     warn_once(ch, unsupported::link_step);
   }
+  if(get(regs_, c.bytes) == 0 and get(regs_, c.suspend) != 0)
+  {
+    return;
+  }
   update(regs_, c.idle, 0);
   cache_[ch] = {};
   if(get(regs_, c.bytes) == 0)
@@ -1506,8 +1513,15 @@ template <std::size_t Ch> void gpdma::control_written(std::uint32_t old, std::ui
   }
   else if(was_suspended and not is_suspended and is_on)
   {
-    update(regs_, c.idle, 0);
-    schedule(Ch, ctx_.clock.time().ps);
+    if(get(regs_, c.bytes) == 0)
+    {
+      start(Ch);
+    }
+    else
+    {
+      update(regs_, c.idle, 0);
+      schedule(Ch, ctx_.clock.time().ps);
+    }
   }
   if(is_on and not live)
   {

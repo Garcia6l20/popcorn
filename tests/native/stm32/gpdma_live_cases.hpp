@@ -144,6 +144,11 @@ public:
     return static_cast<std::uint32_t>(from_);
   }
 
+  [[nodiscard]] auto to() const -> std::uint32_t
+  {
+    return static_cast<std::uint32_t>(to_);
+  }
+
   void run_to_end() const
   {
     for(int step = 0; step < 400 and field("CR", "EN") == 1; ++step)
@@ -562,5 +567,126 @@ inline void enable_with_suspend_and_a_bad_setting(rig const& r)
   r.write("CR", r.bit("CR", "EN") | r.bit("CR", "SUSP"));
   CHECK(r.field("SR", "USEF") == 1);
   CHECK(r.field("CR", "EN") == 0);
+  CHECK(r.field("CR", "SUSP") == 1);
+  CHECK(r.field("SR", "SUSPF") == 0);
+  CHECK(r.field("SR", "IDLEF") == 1);
+  r.run_us(50);
+  CHECK(r.field("CR", "SUSP") == 1);
+  CHECK(r.field("SR", "SUSPF") == 0);
+  r.write("CR", 0);
+  CHECK(r.word("CR") == 0);
+}
+
+inline void
+    place_list_item(rig const& r, popcorn::address node, std::uint32_t bytes, std::uint32_t link)
+{
+  REQUIRE(r.machine().mem().write(node, 4, bytes).has_value());
+  REQUIRE(r.machine().mem().write(node + 4, 4, link).has_value());
+}
+
+inline void program_list(rig const& r, popcorn::address node, std::uint32_t bytes)
+{
+  r.write("TR1", r.bit("TR1", "SINC") | r.bit("TR1", "DINC"));
+  r.write("TR2", r.bit("TR2", "SWREQ") | 2u * r.bit("TR2", "TCEM"));
+  r.write("BR1", bytes);
+  r.write("SAR", static_cast<std::uint32_t>(r.from()));
+  r.write("DAR", static_cast<std::uint32_t>(r.to()));
+  r.write("LBAR", static_cast<std::uint32_t>(node) & 0xffff'0000u);
+  r.write(
+      "LLR",
+      r.bit("LLR", "UB1") | r.bit("LLR", "ULL") | (static_cast<std::uint32_t>(node) & 0xfffcu));
+}
+
+inline void
+    enable_with_suspend_loads_the_first_item_at_the_resume(rig const& r, popcorn::address node)
+{
+  place_list_item(r, node, 64, 0);
+  program_list(r, node, 0);
+  r.write("CR", r.bit("CR", "EN") | r.bit("CR", "SUSP"));
+  for(auto const waited : {0u, 40u, 400u})
+  {
+    CAPTURE(waited);
+    r.run_us(waited);
+    CHECK(r.field("CR", "EN") == 1);
+    CHECK(r.field("CR", "SUSP") == 1);
+    CHECK(r.field("SR", "SUSPF") == 1);
+    CHECK(r.field("SR", "IDLEF") == 1);
+    CHECK(r.field("SR", "TCF") == 0);
+    CHECK(r.word("BR1") == 0);
+    CHECK(r.word("LLR") != 0);
+    CHECK_FALSE(r.moves());
+  }
+  r.write("CR", r.bit("CR", "EN"));
+  r.run_us(2);
+  CHECK(r.field("SR", "TCF") == 1);
+  r.run_to_end();
+  CHECK(r.field("CR", "EN") == 0);
+  CHECK(r.field("SR", "IDLEF") == 1);
+  CHECK(r.progress() == r.from() + 64);
+}
+
+inline void a_reset_ends_the_pending_first_item(rig const& r, popcorn::address node)
+{
+  place_list_item(r, node, 64, 0);
+  program_list(r, node, 0);
+  r.write("CR", r.bit("CR", "EN") | r.bit("CR", "SUSP"));
+  REQUIRE(r.field("SR", "SUSPF") == 1);
+  r.write("CR", r.word("CR") | r.bit("CR", "RESET"));
+  CHECK(r.field("CR", "EN") == 0);
+  CHECK(r.field("CR", "SUSP") == 0);
+  CHECK(r.field("SR", "IDLEF") == 1);
+  r.run_us(50);
+  CHECK(r.field("SR", "TCF") == 0);
+  CHECK(r.word("BR1") == 0);
+  r.write("FCR", r.bit("FCR", "SUSPF"));
+  r.write("CR", r.bit("CR", "EN"));
+  r.run_us(2);
+  CHECK(r.field("SR", "TCF") == 1);
+  r.run_to_end();
+  CHECK(r.field("CR", "EN") == 0);
+  CHECK(r.progress() == r.from() + 64);
+}
+
+inline void a_stored_suspend_cleared_with_the_enable_loads_each_item_once(
+    rig const&       r,
+    popcorn::address node)
+{
+  auto const second = static_cast<std::uint32_t>(node) + 0x20;
+  auto const link   = r.bit("LLR", "UB1") | r.bit("LLR", "ULL") | (second & 0xfffcu);
+  place_list_item(r, node, 64, link);
+  place_list_item(r, node + 0x20, 64, 0);
+  r.write("CR", r.bit("CR", "SUSP"));
+  program_list(r, node, 0);
+  r.write("CR", r.bit("CR", "EN"));
+  CHECK(r.field("CR", "SUSP") == 0);
+  CHECK((r.word("LLR") & 0xfffcu) == (second & 0xfffcu));
+  r.run_us(2);
+  CHECK(r.field("SR", "TCF") == 1);
+  r.run_to_end();
+  CHECK(r.field("CR", "EN") == 0);
+  CHECK(r.progress() == r.from() + 128);
+}
+
+inline void kept_reset_ends_with_a_user_setting_error(rig const& r, popcorn::address node)
+{
+  place_list_item(r, node, 0, 0);
+  r.program(16);
+  r.write("LBAR", static_cast<std::uint32_t>(node) & 0xffff'0000u);
+  r.write(
+      "LLR",
+      r.bit("LLR", "UB1") | r.bit("LLR", "ULL") | (static_cast<std::uint32_t>(node) & 0xfffcu));
+  r.write("CR", r.bit("CR", "EN"));
+  r.write("CR", r.bit("CR", "EN") | r.bit("CR", "RESET"));
+  r.run_to_end();
+  REQUIRE(r.field("SR", "USEF") == 1);
+  REQUIRE(r.field("CR", "EN") == 0);
+  r.write("FCR", r.bit("FCR", "USEF"));
+  r.write("LLR", 0);
+  r.start();
+  r.suspend();
+  CHECK(r.field("CR", "EN") == 1);
+  CHECK(r.field("CR", "SUSP") == 1);
+  CHECK(r.field("SR", "SUSPF") == 1);
+  CHECK(r.field("SR", "IDLEF") == 1);
 }
 }

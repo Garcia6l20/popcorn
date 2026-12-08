@@ -198,6 +198,8 @@ using field_decode = auto (*)(std::uint32_t code) -> std::uint64_t;
 
 constexpr std::size_t max_pll_outputs = 3;
 
+using divider_check = auto (*)(std::uint64_t divider) -> bool;
+
 template <typename Signal> struct pll_node
 {
   std::string_view                              config;
@@ -216,12 +218,12 @@ template <typename Signal> struct pll_node
   field_decode                                  m_decode;
   field_decode                                  n_decode;
   std::array<field_decode, max_pll_outputs>     output_decode;
-  /** @brief Whether the output enables keep their value while the PLL is on or ready. */
-  bool outputs_held_while_on{};
   /** @brief Register of the output enables, `config` when empty. */
   std::string_view enables{};
   /** @brief Field of `config` selecting the VCO range, empty when the PLL has one table. */
   std::string_view vcosel{};
+  /** @brief Per output, whether a decoded divider is allowed, null when every code is. */
+  std::array<divider_check, max_pll_outputs> output_allowed{};
 };
 
 /** @brief Limits of a PLL at one VCORE performance level, in Hz. */
@@ -253,6 +255,16 @@ constexpr auto plus_one(std::uint32_t code) -> std::uint64_t
 constexpr auto direct(std::uint32_t code) -> std::uint64_t
 {
   return code;
+}
+
+constexpr auto one_or_even(std::uint64_t divider) -> bool
+{
+  return divider == 1 or divider % 2 == 0;
+}
+
+constexpr auto even_only(std::uint64_t divider) -> bool
+{
+  return divider % 2 == 0;
 }
 
 struct secured_group

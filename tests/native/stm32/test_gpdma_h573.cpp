@@ -38,6 +38,7 @@ using popcorn::testing::sym;
 constexpr std::string_view firmware  = "h573_rcc_ll";
 constexpr popcorn::address source    = 0x2001'0000;
 constexpr popcorn::address target    = 0x2001'4000;
+constexpr popcorn::address node      = 0x2001'8000;
 constexpr std::uint64_t    ps_per_ms = 1'000'000'000;
 constexpr std::uint32_t    spi4_tx   = 48;
 
@@ -513,4 +514,39 @@ TEST_CASE("RM0481 16.8.9 GPDMA1: the locked registers take writes while EN is 0"
   auto f = machine();
   gpdma_live::locked_registers_take_writes_while_disabled(
       {f, "GPDMA1", "GPDMA_C6", source, target});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP and a bad setting raises USEF")
+{
+  auto f = machine();
+  gpdma_live::enable_with_suspend_and_a_bad_setting({f, "GPDMA1", "GPDMA_C0", source, target});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP and BNDT 0 loads the first item at the resume")
+{
+  auto f = machine();
+  gpdma_live::enable_with_suspend_loads_the_first_item_at_the_resume(
+      {f, "GPDMA1", "GPDMA_C0", source, target}, node);
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with a user setting error")
+{
+  auto f = machine();
+  gpdma_live::kept_reset_ends_with_a_user_setting_error(
+      {f, "GPDMA1", "GPDMA_C0", source, target}, node);
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a RESET ends an enable with SUSP that waits for its first item")
+{
+  auto f = machine();
+  gpdma_live::a_reset_ends_the_pending_first_item({f, "GPDMA1", "GPDMA_C0", source, target}, node);
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a stored SUSP cleared with the enable loads each list item once")
+{
+  auto f = machine();
+  gpdma_live::a_stored_suspend_cleared_with_the_enable_loads_each_item_once(
+      {f, "GPDMA1", "GPDMA_C0", source, target}, node);
 }
