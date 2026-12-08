@@ -2,6 +2,7 @@
 #include "../support/inert_model.hpp"
 #include "dma.hpp"
 #include "dma_data.hpp"
+#include "gpdma_live_cases.hpp"
 #include "stm32_fixture.hpp"
 
 #include <popcorn/core/machine.hpp>
@@ -104,6 +105,11 @@ TEST_CASE("a read of unmapped memory is a data transfer error, not a CPU fault")
 TEST_CASE("a suspended copy stops part way and completes after resume")
 {
   CHECK(run_log("suspend") == std::vector<std::uint32_t>{0, 1});
+}
+
+TEST_CASE("LL_DMA_DisableChannel on a live channel stops it and clears EN, as HAL_DMA_Init polls")
+{
+  CHECK(run_log("disable_live") == std::vector<std::uint32_t>{0, 1, 1});
 }
 
 TEST_CASE("a three-item linked list copies every item with one complete event each")
@@ -2095,7 +2101,7 @@ TEST_CASE("a frozen 2D channel held between two bursts of a block resumes with t
       dynamic_cast<popcorn::periph::stm32::dma_controller*>(f.target->model("GPDMA1"));
   REQUIRE(controller != nullptr);
   start_two_d(f, copy);
-  put(f, 12, "CR", 0);
+  put(f, 12, "CR", bit("GPDMA_C12CR", "SUSP") | bit("GPDMA_C12CR", "RESET"));
   put(f, 12, "TR2", request * bit("GPDMA_C12TR2", "REQSEL"));
   put(f, 12, "CR", bit("GPDMA_C12CR", "EN"));
   controller->on_request(request, true);
@@ -2426,7 +2432,7 @@ TEST_CASE("the first burst after a request stall is due one latency after the re
       dynamic_cast<popcorn::periph::stm32::dma_controller*>(f.target->model("GPDMA1"));
   REQUIRE(controller != nullptr);
   start_two_d(f, {.tr1 = halfwords() | 3u * bit("GPDMA_C12TR1", "SBL_1"), .tcem = 0, .br1 = 40});
-  put(f, 12, "CR", 0);
+  put(f, 12, "CR", bit("GPDMA_C12CR", "SUSP") | bit("GPDMA_C12CR", "RESET"));
   put(f, 12, "TR2", request * bit("GPDMA_C12TR2", "REQSEL"));
   put(f, 12, "CR", bit("GPDMA_C12CR", "EN"));
   controller->on_request(request, true);
@@ -2483,4 +2489,175 @@ TEST_CASE(
   REQUIRE(f.field("GPDMA1", "GPDMA_C12CR", "EN") == 0);
   CHECK(left > 0);
   CHECK(peek(f, 12, "DAR") == copy_to + 20);
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: a CR write with EN = 0 is ignored on a live channel")
+{
+  auto f = idle_machine();
+  gpdma_live::enable_clear_ignored_while_live({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a RESET on a live channel is kept and acts at the suspension")
+{
+  auto f = idle_machine();
+  gpdma_live::reset_kept_on_live_channel({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET survives later CR writes without RESET")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_survives_later_writes({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with the transfer completion")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_ends_with_the_transfer({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with a data transfer error")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_ends_with_a_data_error({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with an update link error")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_ends_with_a_link_error({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET survives a snapshot")
+{
+  auto f = idle_machine();
+  gpdma_live::kept_reset_survives_a_snapshot({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: SUSP with RESET in one write disables a live channel")
+{
+  auto f = idle_machine();
+  gpdma_live::suspend_with_reset_disables_live_channel(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: SUSP then RESET aborts a channel and leaves SUSPF set")
+{
+  auto f = idle_machine();
+  gpdma_live::reset_after_suspend_aborts({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: RESET written alone to a suspended channel disables it")
+{
+  auto f = idle_machine();
+  gpdma_live::reset_alone_on_suspended_channel({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: RESET is effective on a suspended channel with SUSPF cleared")
+{
+  auto f = idle_machine();
+  gpdma_live::reset_after_suspend_flag_cleared({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: the next enable after a RESET runs with SUSPF set")
+{
+  auto f = idle_machine();
+  gpdma_live::next_enable_runs_with_suspf_set({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: the SUSPF interrupt stays after a RESET until cleared")
+{
+  auto f = idle_machine();
+  gpdma_live::suspension_interrupt_stays_until_cleared(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: SUSPF cleared then RESET aborts a channel, as Abort_IT does")
+{
+  auto f = idle_machine();
+  gpdma_live::abort_from_the_suspension_interrupt({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE(
+    "RM0456 17.8.9 GPDMA1: EN = 0 is ignored on a suspended channel and a write of 0 resumes it")
+{
+  auto f = idle_machine();
+  gpdma_live::suspended_enable_clear_ignored({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: SUSP is stored on a disabled channel, EN with SUSP suspends")
+{
+  auto f = idle_machine();
+  gpdma_live::suspend_stored_on_disabled_channel({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP in one write suspends, a RESET then disables")
+{
+  auto f = idle_machine();
+  gpdma_live::enable_with_suspend_in_one_write({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: RESET with EN on a disabled channel leaves it disabled and idle")
+{
+  auto f = idle_machine();
+  gpdma_live::reset_on_disabled_channel({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: a CR write without EN leaves a disabled channel disabled")
+{
+  auto f = idle_machine();
+  gpdma_live::interrupt_enable_write_keeps_disabled_channel_off(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with a peripheral reset")
+{
+  auto                  f = idle_machine();
+  gpdma_live::rig const r{f, "GPDMA1", "GPDMA_C0", copy_from, copy_to};
+  r.start();
+  r.write("CR", r.word("CR") | r.bit("CR", "RESET"));
+  rcc_reset_pulse(f, "RCC_AHB1RSTR", "GPDMA1RST");
+  r.start();
+  r.suspend();
+  CHECK(r.field("CR", "EN") == 1);
+  CHECK(r.field("CR", "SUSP") == 1);
+}
+
+TEST_CASE(
+    "RM0456 17.8.9 GPDMA1: LBAR, TR1, TR2, BR1, SAR, DAR, TR3, BR2, LLR and PRIO, LAP, LSM ignore "
+    "writes while EN is 1")
+{
+  auto f = idle_machine();
+  gpdma_live::locked_registers_ignore_writes_while_enabled(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: the locked registers take writes while EN is 0")
+{
+  auto f = idle_machine();
+  gpdma_live::locked_registers_take_writes_while_disabled(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: reprogramming after EN = 0 leaves the old transfer running")
+{
+  auto f = idle_machine();
+  gpdma_live::reprogramming_a_live_channel_leaves_the_old_transfer_running(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: a poke that disables the channel ends a kept RESET")
+{
+  auto f = idle_machine();
+  gpdma_live::a_poke_that_disables_the_channel_ends_a_kept_reset(
+      {f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: EN with SUSP and a bad setting raises USEF")
+{
+  auto f = idle_machine();
+  gpdma_live::enable_with_suspend_and_a_bad_setting({f, "GPDMA1", "GPDMA_C0", copy_from, copy_to});
 }

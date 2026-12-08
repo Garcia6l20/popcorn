@@ -1130,3 +1130,21 @@ TEST_CASE("an L1 DMA takes a firmware byte write to CNDTR1 with no warning, unde
   CHECK(read(f, dma1 + cndtr(1)) == 0x12u);
   CHECK(logs.records.empty());
 }
+
+TEST_CASE("RM0038 11.4.3: CCRx fields take writes while EN is 1 and EN can be set with TEIFx set")
+{
+  auto const f = parked(l152re(), firmware);
+  program(f, dma1, 1, en | (2u << 8) | (2u << 10), from, to, 4);
+  auto const kept = read(f, dma1 + ccr(1));
+  write(f, dma1 + ccr(1), kept | pinc | minc | (3u << 12));
+  CHECK(read(f, dma1 + ccr(1)) == (kept | pinc | minc | (3u << 12)));
+  write(f, dma1 + ccr(1), 0);
+  write(f, dma1 + cpar(2), 0x6000'0000);
+  write(f, dma1 + cmar(2), to);
+  write(f, dma1 + cndtr(2), 1);
+  write(f, dma1 + ccr(2), (1u << 14) | (2u << 8) | (2u << 10) | en);
+  idle_to(f, now_ps(f) + 4 * latency_ps);
+  REQUIRE((read(f, dma1 + isr) & (1u << 7)) != 0);
+  write(f, dma1 + ccr(2), (1u << 14) | (2u << 8) | (2u << 10) | en);
+  CHECK((read(f, dma1 + ccr(2)) & en) != 0);
+}

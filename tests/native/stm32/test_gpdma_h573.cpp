@@ -1,5 +1,6 @@
 #include "../support/inert_model.hpp"
 #include "dma_signal.hpp"
+#include "gpdma_live_cases.hpp"
 #include "stm32_fixture.hpp"
 
 #include <popcorn/core/machine.hpp>
@@ -477,4 +478,39 @@ TEST_CASE(
   {
     CHECK(early_bytes[index] == source_byte(index));
   }
+}
+
+TEST_CASE("RM0481 16.8.9 GPDMA1: a CR write with EN = 0 is ignored on a live channel")
+{
+  auto f = machine();
+  gpdma_live::enable_clear_ignored_while_live({f, "GPDMA1", "GPDMA_C0", source, target});
+}
+
+TEST_CASE(
+    "U575 and H573 boards GPDMA1: a RESET on a live channel is kept and acts at the suspension")
+{
+  auto f = machine();
+  gpdma_live::reset_kept_on_live_channel({f, "GPDMA1", "GPDMA_C0", source, target});
+}
+
+TEST_CASE("U575 and H573 boards GPDMA1: SUSP with RESET in one write disables a live channel")
+{
+  auto f = machine();
+  gpdma_live::suspend_with_reset_disables_live_channel({f, "GPDMA1", "GPDMA_C0", source, target});
+}
+
+TEST_CASE(
+    "RM0481 16.8.9 GPDMA1: LBAR, TR1, TR2, BR1, SAR, DAR, TR3, BR2, LLR and PRIO, LAP, LSM ignore "
+    "writes while EN is 1")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_ignore_writes_while_enabled(
+      {f, "GPDMA1", "GPDMA_C6", source, target});
+}
+
+TEST_CASE("RM0481 16.8.9 GPDMA1: the locked registers take writes while EN is 0")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_take_writes_while_disabled(
+      {f, "GPDMA1", "GPDMA_C6", source, target});
 }
