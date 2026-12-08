@@ -431,6 +431,67 @@ TEST_CASE("RM0351 11.6.7: DMA1 channel 6 at CSELR code 2 takes each USART2 word 
   CHECK(r.finish() == std::vector<std::uint32_t>{'a', 'd', 0, 0});
 }
 
+TEST_CASE("DDRE 0 and DMAR 1 on an STM32L476RG: DMA1 channel 6 skips an errored USART2 byte")
+{
+  rig r{"dma_rx"};
+  r.idle_to(r.now_ps() + 1'000'000'000);
+  std::array<periph::host_frame, 5> frames{
+      {{.data = 'a'},
+       {.data = 'b', .error = periph::uart_error::framing},
+       {.data = 'c'},
+       {.data = 'd'},
+       {.data = 'e'}}
+  };
+  r.port("USART2").receive_frames(frames);
+  CHECK(r.finish() == std::vector<std::uint32_t>{'a', 'e', 0, 0});
+}
+
+TEST_CASE("on an STM32L476RG with DDRE 0 and DMAR 1 an errored USART3 or LPUART1 byte is dropped")
+{
+  constexpr std::uint32_t dmar = 1u << 6;
+  constexpr std::uint32_t ddre = 1u << 13;
+  constexpr std::uint32_t fe   = 1u << 1;
+  struct unit
+  {
+    std::string_view name;
+    address          base;
+    address          enable_reg;
+    std::uint32_t    enable_bit;
+    std::uint32_t    brr_value;
+    std::uint64_t    frame;
+  };
+  for(auto const& one : {
+          unit{"USART2",  usart2,  apb1enr1, 1u << 17, pclk1_brr, pclk1_frame},
+          unit{
+               "LPUART1", lpuart1, apb1enr2, 1u << 0,  0x300,
+               10 * ps_per_second * 0x300 / (256 * msi_hz)                   }
+  })
+  {
+    for(auto const control3 : {dmar, 0u, dmar | ddre})
+    {
+      CAPTURE(one.name);
+      CAPTURE(control3);
+      rig r{"idle"};
+      r.write(one.enable_reg, r.read(one.enable_reg) | one.enable_bit);
+      r.write(one.base + cr1, 0);
+      r.write(one.base + brr, one.brr_value);
+      r.write(one.base + cr3, control3);
+      r.write(one.base + cr1, ue | re);
+      std::array<periph::host_frame, 2> frames{
+          {{.data = 0x55, .error = periph::uart_error::framing}, {.data = 'c'}}
+      };
+      r.port(one.name).receive_frames(frames);
+      r.idle_to(r.now_ps() + one.frame + one.frame / 2);
+      auto const delivered = control3 != dmar;
+      CHECK((r.read(one.base + isr) & fe) == fe);
+      CHECK(((r.read(one.base + isr) & rxne) != 0) == delivered);
+      r.idle_to(r.now_ps() + one.frame);
+      CHECK((r.read(one.base + isr) & rxne) != 0);
+      CHECK(r.read(one.base + 0x24) == (delivered ? 0x55u : 'c'));
+    }
+  }
+}
+
 TEST_CASE(
     "RM0351 40.8.8: frames left unread set ORE and IDLE, ICR clears both, RDR keeps the first")
 {

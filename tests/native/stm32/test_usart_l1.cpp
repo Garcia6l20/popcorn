@@ -724,6 +724,26 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("RM0038 27.3.3: an errored byte with DMAR 1 reaches DR and RXNE, there is no DDRE")
+{
+  constexpr std::uint32_t fe = 1u << 1;
+  rig                     r{"main"};
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB2ENR", "USART1EN"}
+  });
+  r.f->set("pc", sym(firmware, "idle"));
+  r.write(usart1 + 0x08, 18);
+  r.write(usart1 + cr3, dmar);
+  r.write(usart1 + cr1, ue | re);
+  std::array<periph::host_frame, 1> frames{{{.data = 0x31, .error = periph::uart_error::framing}}};
+  auto const                        t0 = r.now_ps();
+  r.queue(frames);
+  r.idle_to(t0 + frame + 1'000'000);
+  CHECK((r.read(usart1 + sr) & (rxne | fe)) == (rxne | fe));
+  CHECK(r.cpu_read(usart1 + dr) == 0x31);
+}
+
 TEST_CASE("RM0038 27.6.1: an SR read then a DR read clears PE, FE and NF and keeps TC")
 {
   constexpr std::uint32_t pce = 1u << 10;

@@ -201,6 +201,12 @@ struct usart_variant
    *        Without it ADD changes only with UE 0, RM0456 66.8.3 and 67.7.3, RM0481 56.8.3.
    */
   bool add_open_with_receiver_off = false;
+  /**
+   * @brief The peripheral has `CR3.DDRE`: with DDRE 0 and DMAR 1 a byte received with a framing,
+   *        parity or noise error sets its flag and is not moved, RM0456 66.8.4. The STM32L1 has
+   *        no DDRE, the DMA moves an errored byte, RM0038 27.3.3.
+   */
+  bool dma_disable_on_error = true;
 };
 
 /** @brief STM32U5 USART and UART, RM0456 66.8. */
@@ -228,7 +234,8 @@ inline constexpr usart_variant l1_usart{
     .break_stop_half_bits = 2,
     .names                = sci2_names,
     .break_keeps_tc_low   = true,
-    .break_ignores_cts    = true};
+    .break_ignores_cts    = true,
+    .dma_disable_on_error = false};
 /** @brief STM32L1 UART4 and UART5: the L1 USART with no flow control, RM0038 Table 157. */
 inline constexpr usart_variant l1_uart{
     .mode_views           = false,
@@ -237,7 +244,8 @@ inline constexpr usart_variant l1_uart{
     .kernel_buses         = l1_apb_windows,
     .break_stop_half_bits = 2,
     .flow_control         = false,
-    .names                = sci2_names};
+    .names                = sci2_names,
+    .dma_disable_on_error = false};
 /**
  * @brief STM32L4 USART1 to USART3, UART4 and UART5, RM0351 40.8: one `CR1` and one `ISR`, the
  *        sci3 registers with one data register each way and no PRESC. Every instance has flow

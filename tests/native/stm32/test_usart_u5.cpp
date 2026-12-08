@@ -4728,3 +4728,1124 @@ TEST_CASE("RM0456 67.7: the LPUART of the STM32U535 and STM32U545 binds the regi
     CHECK(row->variant == (views ? "u535_u545_lpuart" : "u5_lpuart"));
   }
 }
+
+namespace
+{
+constexpr std::uint32_t cr3_dmar = 1u << 6;
+constexpr std::uint32_t cr3_ddre = 1u << 13;
+
+struct error_case
+{
+  uart_error    error{};
+  line_config   config{};
+  std::uint32_t flag{};
+};
+
+constexpr line_config even9{.bits = 9, .parity = periph::line_parity::even};
+
+constexpr std::array<error_case, 3> error_cases{
+    {{uart_error::framing, {}, isr_fe},
+     {uart_error::noise, {}, isr_ne},
+     {uart_error::parity, even9, isr_pe}}
+};
+
+auto ddre_rig(line_config config, std::uint32_t cr3, std::uint32_t extra = 0)
+    -> std::unique_ptr<parity_rig>
+{
+  auto p = std::make_unique<parity_rig>(config, 35, extra);
+  p->t.cpu("USART1", "CR1_enabled", 0);
+  p->t.cpu("USART1", "CR3", cr3);
+  p->t.cpu("USART1", "CR1_enabled", cr1_of(config) | extra);
+  return p;
+}
+
+auto word_of(error_case const& one, std::uint16_t data) -> std::uint32_t
+{
+  auto const word = expected_word(data, one.config);
+  return one.error == uart_error::parity ? word ^ 0x100u : word;
+}
+
+void after(parity_rig const& p, std::uint64_t frame, std::uint64_t halves)
+{
+  p.advance(halves * frame / 2 + frame / 20);
+}
+
+struct dma_rig
+{
+  rig r{"rx_dma_list"};
+
+  dma_rig(bool fifo, bool ddre)
+  {
+    REQUIRE(r.f->run_to_stop().reason == stop_reason::user);
+    r.f->target->hold_core(true);
+    field("CR1_enabled", "FIFOEN", fifo ? 1u : 0u);
+    field("CR3", "DDRE", ddre ? 1u : 0u);
+  }
+
+  void field(std::string_view reg, std::string_view name, std::uint32_t value) const
+  {
+    auto const& regs  = r.f->target->peripheral("USART2");
+    auto const  found = popcorn::find_register(regs.description(), reg);
+    REQUIRE(found != nullptr);
+    auto const bits = std::ranges::find(found->fields, name, &popcorn::field_desc::name);
+    REQUIRE(bits != found->fields.end());
+    auto const mask = ((std::uint32_t{1} << bits->width) - 1u) << bits->lsb;
+    auto const word = (regs.peek(found->offset) & ~mask) | ((value << bits->lsb) & mask);
+    REQUIRE(r.f->target->mem().write(regs.description().base + found->offset, 4, word).has_value());
+  }
+
+  void write(std::string_view reg, std::uint32_t value) const
+  {
+    REQUIRE(r.f->target->mem().write(address_of(*r.f, "USART2", reg), 4, value).has_value());
+  }
+
+  void send(std::vector<host_frame> frames) const
+  {
+    r.port("USART2").receive_frames(frames);
+  }
+
+  void run(std::uint64_t halves) const
+  {
+    run_for(*r.f, halves * frame_115200 / 2 + frame_115200 / 20);
+  }
+
+  void freeze(bool on) const
+  {
+    r.f->target->hold_core(false);
+    popcorn::testing::set_debug_freeze(*r.f, "DBG_GPDMA3_STOP", on);
+    r.f->target->hold_core(true);
+  }
+
+  [[nodiscard]] auto cpu_read() const -> std::uint32_t
+  {
+    auto* const probe = r.f->model_of<bus_probe>("DAC1");
+    REQUIRE(probe != nullptr);
+    auto const word =
+        probe->context.services.read(address_of(*r.f, "USART2", "RDR"), 4, popcorn::initiator::cpu);
+    REQUIRE(word.has_value());
+    return static_cast<std::uint32_t>(*word);
+  }
+
+  [[nodiscard]] auto isr(std::string_view name) const -> std::uint32_t
+  {
+    return usart_isr(*r.f, "USART2", name);
+  }
+
+  [[nodiscard]] auto moved() const -> std::uint32_t
+  {
+    return 16u - r.f->field("GPDMA1", "GPDMA_C3BR1", "BNDT");
+  }
+
+  [[nodiscard]] auto ring(std::size_t count) const -> std::vector<std::uint32_t>
+  {
+    auto all = ring_bytes(*r.f);
+    all.resize(count);
+    return all;
+  }
+};
+
+}
+
+TEST_CASE("with DDRE 0 and DMAR 1 an errored byte sets its flag at the frame end and is dropped")
+{
+  for(auto const fifo : {false, true})
+  {
+    for(auto const& one : error_cases)
+    {
+      CAPTURE(fifo);
+      CAPTURE(one.error);
+      auto const                      p = ddre_rig(one.config, cr3_dmar, fifo ? cr1_fifoen : 0u);
+      auto const                      frame = usart1_frame(*p);
+      std::array<host_frame, 3> const frames{
+          {{.data = 'B', .error = one.error}, {.data = 'C'}, {.data = 'D'}}
+      };
+      p->tagged(frames);
+      after(*p, frame, 3);
+      CHECK((p->isr() & isr_errors) == one.flag);
+      CHECK((p->isr() & isr_rxfne) == 0);
+      CHECK((p->isr() & isr_ore) == 0);
+      CHECK(p->rdr() == 0);
+      after(*p, frame, 2);
+      CHECK((p->isr() & isr_rxfne) != 0);
+      CHECK((p->isr() & isr_ore) == 0);
+      CHECK(p->rdr() == expected_word('C', one.config));
+    }
+    auto const                      p     = ddre_rig({}, cr3_dmar, fifo ? cr1_fifoen : 0u);
+    auto const                      frame = usart1_frame(*p);
+    std::array<host_frame, 2> const control{
+        {{.data = 'B'}, {.data = 'C'}}
+    };
+    p->tagged(control);
+    after(*p, frame, 3);
+    CHECK((p->isr() & isr_rxfne) != 0);
+    CHECK(p->rdr() == 'B');
+  }
+}
+
+TEST_CASE("with DDRE 0 and DMAR 1 a break sets FE at its stop sample and is dropped")
+{
+  for(auto const fifo : {false, true})
+  {
+    CAPTURE(fifo);
+    auto const                      p     = ddre_rig({}, cr3_dmar, fifo ? cr1_fifoen : 0u);
+    auto const                      frame = usart1_frame(*p);
+    std::array<host_frame, 2> const frames{
+        {{.kind = frame_kind::brk}, {.data = 'C'}}
+    };
+    p->tagged(frames);
+    after(*p, frame, 3);
+    CHECK((p->isr() & isr_errors) == isr_fe);
+    CHECK((p->isr() & isr_rxfne) == 0);
+    after(*p, frame, 8);
+    CHECK(p->rdr() == 'C');
+  }
+}
+
+TEST_CASE("with DMAR 0 an errored byte is delivered with its flag and RXNE, DDRE 0 and 1")
+{
+  for(auto const ddre : {false, true})
+  {
+    for(auto const fifo : {false, true})
+    {
+      for(auto const& one : error_cases)
+      {
+        CAPTURE(ddre);
+        CAPTURE(fifo);
+        CAPTURE(one.error);
+        auto const p     = ddre_rig(one.config, ddre ? cr3_ddre : 0u, fifo ? cr1_fifoen : 0u);
+        auto const frame = usart1_frame(*p);
+        std::array<host_frame, 1> const frames{{{.data = 'B', .error = one.error}}};
+        p->tagged(frames);
+        after(*p, frame, 3);
+        CHECK((p->isr() & isr_errors) == one.flag);
+        CHECK((p->isr() & isr_rxfne) != 0);
+        CHECK(p->rdr() == word_of(one, 'B'));
+      }
+      auto const p     = ddre_rig({}, ddre ? cr3_ddre : 0u, fifo ? cr1_fifoen : 0u);
+      auto const frame = usart1_frame(*p);
+      std::array<host_frame, 1> const frames{{{.kind = frame_kind::brk}}};
+      p->tagged(frames);
+      after(*p, frame, 3);
+      CHECK((p->isr() & isr_errors) == isr_fe);
+      CHECK((p->isr() & isr_rxfne) != 0);
+      CHECK(p->rdr() == 0);
+    }
+  }
+}
+
+TEST_CASE("with DDRE 1 and DMAR 1 an errored byte is delivered, in a queue it reads in order")
+{
+  for(auto const& one : error_cases)
+  {
+    CAPTURE(one.error);
+    auto const                      off   = ddre_rig(one.config, cr3_dmar | cr3_ddre);
+    auto const                      frame = usart1_frame(*off);
+    std::array<host_frame, 2> const two{
+        {{.data = 'B', .error = one.error}, {.data = 'C'}}
+    };
+    off->tagged(two);
+    after(*off, frame, 5);
+    CHECK((off->isr() & isr_errors) == one.flag);
+    CHECK((off->isr() & isr_rxfne) != 0);
+    CHECK((off->isr() & isr_ore) != 0);
+    CHECK(off->rdr() == word_of(one, 'B'));
+
+    auto const                      on = ddre_rig(one.config, cr3_dmar | cr3_ddre, cr1_fifoen);
+    std::array<host_frame, 3> const three{
+        {{.data = 'B', .error = one.error}, {.data = 'C'}, {.data = 'D'}}
+    };
+    on->tagged(three);
+    after(*on, frame, 8);
+    CHECK((on->isr() & isr_errors) == one.flag);
+    CHECK((on->isr() & isr_ore) == 0);
+    CHECK(on->pop() == word_of(one, 'B'));
+    CHECK(on->pop() == expected_word('C', one.config));
+    CHECK(on->pop() == expected_word('D', one.config));
+  }
+}
+
+TEST_CASE("a dropped byte holds a FIFO slot for RXFF and RTS and sets its flag at the head")
+{
+  for(auto const clean : {7u, 8u})
+  {
+    CAPTURE(clean);
+    auto const              p     = ddre_rig({}, cr3_dmar | cr3_rtse, cr1_fifoen);
+    auto&                   port  = p->t.r.port("USART1");
+    auto const              frame = usart1_frame(*p);
+    std::vector<host_frame> frames;
+    for(std::uint16_t index = 0; index < clean; ++index)
+    {
+      frames.push_back({.data = static_cast<std::uint16_t>('a' + index)});
+    }
+    frames.push_back({.data = 'E', .error = uart_error::framing});
+    p->tagged(frames);
+    after(*p, frame, 2 * clean + 3);
+    CHECK((p->isr() & isr_fe) == 0);
+    CHECK((p->isr() & isr_ore) == 0);
+    CHECK(((p->isr() & isr_rxff) != 0) == (clean == 8));
+    CHECK(port.ready_to_receive() == (clean == 7));
+    for(std::uint16_t index = 0; index + 1u < clean; ++index)
+    {
+      CHECK(p->pop() == 'a' + index);
+      CHECK((p->isr() & isr_fe) == 0);
+    }
+    CHECK(p->pop() == 'a' + (clean - 1));
+    CHECK((p->isr() & isr_fe) != 0);
+    CHECK((p->isr() & isr_rxfne) == 0);
+    CHECK((p->isr() & isr_rxff) == 0);
+    CHECK(port.ready_to_receive());
+  }
+}
+
+TEST_CASE("a queued errored byte raises its flag when it reaches RDR, dropped or not")
+{
+  for(auto const dmar : {false, true})
+  {
+    for(auto const ddre : {false, true})
+    {
+      CAPTURE(dmar);
+      CAPTURE(ddre);
+      auto const p     = ddre_rig({}, (dmar ? cr3_dmar : 0u) | (ddre ? cr3_ddre : 0u), cr1_fifoen);
+      auto const frame = usart1_frame(*p);
+      std::array<host_frame, 4> const frames{
+          {{.data = 'A'},
+           {.data = 'B'},
+           {.data = 'E', .error = uart_error::framing},
+           {.data = 'C'}}
+      };
+      p->tagged(frames);
+      after(*p, frame, 9);
+      CHECK((p->isr() & isr_errors) == 0);
+      CHECK(p->pop() == 'A');
+      CHECK((p->isr() & isr_errors) == 0);
+      CHECK(p->pop() == 'B');
+      CHECK((p->isr() & isr_fe) != 0);
+      if(dmar and not ddre)
+      {
+        CHECK(p->rdr() == 'C');
+        CHECK(p->pop() == 'C');
+        CHECK((p->isr() & isr_rxfne) == 0);
+      }
+      else
+      {
+        CHECK(p->pop() == 'E');
+        CHECK(p->pop() == 'C');
+        CHECK((p->isr() & isr_rxfne) == 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("a frame finding the receiver full sets ORE and no flag, dropped or not")
+{
+  for(auto const ddre : {false, true})
+  {
+    CAPTURE(ddre);
+    for(auto const& one : error_cases)
+    {
+      CAPTURE(one.error);
+      auto const                      cr3   = cr3_dmar | (ddre ? cr3_ddre : 0u);
+      auto const                      off   = ddre_rig(one.config, cr3);
+      auto const                      frame = usart1_frame(*off);
+      std::array<host_frame, 2> const lost{
+          {{.data = 'A'}, {.data = 'B', .error = one.error}}
+      };
+      off->tagged(lost);
+      after(*off, frame, 5);
+      CHECK((off->isr() & isr_ore) != 0);
+      CHECK((off->isr() & isr_errors) == 0);
+      CHECK(off->rdr() == expected_word('A', one.config));
+
+      auto const              on = ddre_rig(one.config, cr3, cr1_fifoen);
+      std::vector<host_frame> nine;
+      for(std::uint16_t index = 0; index < 9; ++index)
+      {
+        nine.push_back({.data = static_cast<std::uint16_t>('a' + index)});
+      }
+      nine.push_back({.data = 'E', .error = one.error});
+      on->tagged(nine);
+      after(*on, frame, 24);
+      CHECK((on->isr() & isr_ore) != 0);
+      CHECK((on->isr() & isr_errors) == 0);
+      CHECK((on->isr() & isr_rxff) != 0);
+      for(std::uint16_t index = 0; index < 9; ++index)
+      {
+        CHECK(on->pop() == expected_word(static_cast<std::uint16_t>('a' + index), one.config));
+      }
+      CHECK((on->isr() & isr_rxfne) == 0);
+    }
+  }
+}
+
+TEST_CASE("eight clean bytes, a dropped byte and a clean one overrun, the flag follows the head")
+{
+  for(auto const ddre : {false, true})
+  {
+    CAPTURE(ddre);
+    auto const              p     = ddre_rig({}, cr3_dmar | (ddre ? cr3_ddre : 0u), cr1_fifoen);
+    auto const              frame = usart1_frame(*p);
+    std::vector<host_frame> frames;
+    for(std::uint16_t index = 0; index < 8; ++index)
+    {
+      frames.push_back({.data = static_cast<std::uint16_t>('a' + index)});
+    }
+    frames.push_back({.data = 'E', .error = uart_error::framing});
+    frames.push_back({.data = 'C'});
+    p->tagged(frames);
+    after(*p, frame, 24);
+    CHECK((p->isr() & isr_rxff) != 0);
+    CHECK((p->isr() & isr_ore) != 0);
+    CHECK((p->isr() & isr_fe) == 0);
+    for(std::uint16_t index = 0; index < 8; ++index)
+    {
+      CHECK(p->pop() == 'a' + index);
+    }
+    CHECK((p->isr() & isr_fe) != 0);
+    CHECK(((p->isr() & isr_rxfne) != 0) == ddre);
+  }
+}
+
+TEST_CASE("IDLE sets after a dropped byte though RXNE never rose")
+{
+  auto const p     = ddre_rig({}, cr3_dmar);
+  auto const frame = usart1_frame(*p);
+  p->t.cpu("USART1", "ICR", icr_idlecf);
+  std::array<host_frame, 1> const frames{{{.data = 'E', .error = uart_error::framing}}};
+  p->tagged(frames);
+  after(*p, frame, 5);
+  CHECK((p->isr() & isr_rxfne) == 0);
+  CHECK((p->isr() & isr_fe) != 0);
+  CHECK((p->isr() & isr_idle) != 0);
+}
+
+TEST_CASE(
+    "every receive source drops an errored byte with DDRE 0 and DMAR 1 and delivers it with DMAR 0")
+{
+  periph::line_format const slow{.baud = 57'600};
+  auto const                noisy = [] {
+    parity_rig a{{}, 39};
+    a.send(0x55);
+    REQUIRE(a.box->posts.size() == 1);
+    return a.box->posts[0].frame;
+  }();
+  struct source
+  {
+    std::string                                           name;
+    std::function<void(parity_rig const&, std::uint64_t)> feed;
+    std::uint32_t                                         flag;
+  };
+  std::vector<source> const sources{
+      {"sampled host frame",
+       [&](parity_rig const& p, std::uint64_t) {
+         std::array<host_frame, 1> const one{{{.data = 0x00, .line = slow}}};
+         p.tagged(one);
+         p.advance(10 * periph::frame_ps_of(slow));
+       },                             isr_fe         },
+      {"linked frame sampled with noise",
+       [&](parity_rig const& p, std::uint64_t) { p.linked(noisy); }, isr_fe | isr_ne},
+      {"held line",
+       [&](parity_rig const& p, std::uint64_t frame) {
+         auto const from = p.now() + 10 * us_ps;
+         p.t.r.port("USART1").hold_line(vtime{from}, 1);
+         p.t.r.port("USART1").release_line(vtime{from + 3 * frame}, 1);
+         p.advance(10 * us_ps + 3 * frame + 2 * frame);
+       },                             isr_fe         },
+  };
+  for(auto const& one : sources)
+  {
+    for(auto const dmar : {false, true})
+    {
+      CAPTURE(one.name);
+      CAPTURE(dmar);
+      auto const p = ddre_rig({}, dmar ? cr3_dmar : 0u);
+      one.feed(*p, usart1_frame(*p));
+      CHECK((p->isr() & isr_errors) == one.flag);
+      CHECK(((p->isr() & isr_rxfne) != 0) == not dmar);
+      CHECK(((p->isr() & isr_ore) != 0) == false);
+    }
+  }
+}
+
+TEST_CASE("a queue with a dropped byte survives a snapshot and 100 restores")
+{
+  auto const                      p     = ddre_rig({}, cr3_dmar, cr1_fifoen);
+  auto const                      frame = usart1_frame(*p);
+  std::array<host_frame, 4> const frames{
+      {{.data = 'A'}, {.data = 'B'}, {.data = 'E', .error = uart_error::framing}, {.data = 'C'}}
+  };
+  p->tagged(frames);
+  after(*p, frame, 9);
+  auto const                 saved = p->t.r.f->target->snapshot();
+  std::vector<rx_view> const expected{
+      {.word = 'A', .errors = 0     },
+      {.word = 'B', .errors = 0     },
+      {.word = 'C', .errors = isr_fe}
+  };
+  CHECK(drain_rx(*p) == expected);
+  p->t.r.f->target->restore(saved);
+  CHECK(drain_rx(*p) == expected);
+
+  for(int index = 0; index < 100; ++index)
+  {
+    p->t.r.f->target->restore(saved);
+    CHECK(drain_rx(*p) == expected);
+  }
+}
+
+TEST_CASE("a description without CR3.DDRE throws config_error naming the field")
+{
+  auto desc   = u575();
+  auto erased = std::size_t{0};
+  for(auto& unit : desc.peripherals)
+  {
+    if(not(unit.name.starts_with("USART")
+           or unit.name.starts_with("UART")
+           or unit.name.starts_with("LPUART")))
+    {
+      continue;
+    }
+    for(auto& reg : unit.registers)
+    {
+      if(reg.name == "CR3")
+      {
+        erased += std::erase_if(
+            reg.fields, [](popcorn::field_desc const& one) { return one.name == "DDRE"; });
+      }
+    }
+  }
+  REQUIRE(erased >= 5);
+  stm32::board board{};
+  auto         options = popcorn::testing::stm32_options();
+  options.models       = stm32::factories(board, desc);
+  CHECK_THROWS_WITH_AS(
+      stm32_fixture(desc, "usart_ll", std::move(options)), doctest::Contains("DDRE"),
+      popcorn::config_error);
+}
+
+TEST_CASE("with DDRE 0 and DMAR 1 a GPDMA ring skips an errored byte and takes the next ones")
+{
+  for(auto const fifo : {false, true})
+  {
+    for(auto const error : {uart_error::framing, uart_error::noise})
+    {
+      CAPTURE(fifo);
+      CAPTURE(error);
+      dma_rig d{fifo, false};
+      d.send({
+          {.data = 0x41},
+          {.data = 0x55, .error = error},
+          {.data = 0x43},
+          {.data = 0x44}
+      });
+      d.run(9);
+      CHECK(d.ring(4) == std::vector<std::uint32_t>{0x41, 0x43, 0x44, 0});
+      CHECK(d.moved() == 3);
+      CHECK(d.isr("RXFNE") == 0);
+      CHECK(d.isr("ORE") == 0);
+      CHECK((d.isr("FE") | d.isr("NE")) == 1);
+    }
+    dma_rig control{fifo, false};
+    control.send({{.data = 0x41}, {.data = 0x55}, {.data = 0x43}, {.data = 0x44}});
+    control.run(9);
+    CHECK(control.ring(4) == std::vector<std::uint32_t>{0x41, 0x55, 0x43, 0x44});
+  }
+}
+
+TEST_CASE("with DDRE 1 the DMA request waits for the flag, the clear then moves the byte")
+{
+  struct release
+  {
+    char const* name;
+  };
+  dma_rig d{false, true};
+  d.send({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(7);
+  CHECK(d.ring(3) == std::vector<std::uint32_t>{0x41, 0, 0});
+  CHECK(d.moved() == 1);
+  CHECK(d.isr("RXFNE") == 1);
+  CHECK(d.isr("FE") == 1);
+  CHECK(d.isr("ORE") == 1);
+  d.write("ICR", icr_errors);
+  d.run(1);
+  CHECK(d.ring(3) == std::vector<std::uint32_t>{0x41, 0x55, 0});
+  CHECK(d.isr("RXFNE") == 0);
+  d.send({{.data = 0x44}});
+  d.run(3);
+  CHECK(d.ring(3) == std::vector<std::uint32_t>{0x41, 0x55, 0x44});
+}
+
+TEST_CASE("with DDRE 1 a CPU read before the clear consumes the byte, a flush discards it")
+{
+  for(auto const flush : {false, true})
+  {
+    CAPTURE(flush);
+    dma_rig d{false, true};
+    d.send({
+        {.data = 0x41},
+        {.data = 0x55, .error = uart_error::framing}
+    });
+    d.run(5);
+    REQUIRE(d.moved() == 1);
+    REQUIRE(d.isr("RXFNE") == 1);
+    if(flush)
+    {
+      d.write("RQR", rqr_rxfrq);
+    }
+    else
+    {
+      CHECK(d.cpu_read() == 0x55);
+    }
+    d.write("ICR", icr_errors);
+    d.run(2);
+    CHECK(d.moved() == 1);
+    CHECK(d.ring(2) == std::vector<std::uint32_t>{0x41, 0});
+  }
+}
+
+TEST_CASE("with DDRE 1 DMAR 0 across the clear keeps the byte until DMAR returns")
+{
+  dma_rig d{false, true};
+  d.send({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing}
+  });
+  d.run(5);
+  REQUIRE(d.moved() == 1);
+  d.field("CR3", "DMAR", 0);
+  d.write("ICR", icr_errors);
+  d.run(2);
+  CHECK(d.moved() == 1);
+  CHECK(d.isr("RXFNE") == 1);
+  d.field("CR3", "DMAR", 1);
+  d.run(1);
+  CHECK(d.ring(2) == std::vector<std::uint32_t>{0x41, 0x55});
+}
+
+TEST_CASE("a byte received with DMAR 0 moves when DMAR rises with DDRE 0, and waits with DDRE 1")
+{
+  for(auto const ddre : {false, true})
+  {
+    CAPTURE(ddre);
+    dma_rig d{false, ddre};
+    d.field("CR3", "DMAR", 0);
+    d.send({
+        {.data = 0x55, .error = uart_error::framing}
+    });
+    d.run(3);
+    CHECK(d.isr("RXFNE") == 1);
+    CHECK(d.isr("FE") == 1);
+    CHECK(d.moved() == 0);
+    d.field("CR3", "DMAR", 1);
+    d.run(1);
+    CHECK(d.moved() == (ddre ? 0u : 1u));
+    CHECK(d.isr("FE") == 1);
+    if(ddre)
+    {
+      d.write("ICR", icr_errors);
+      d.run(1);
+      CHECK(d.moved() == 1);
+    }
+  }
+}
+
+TEST_CASE("a queued DDRE 0 dropped byte is skipped at the head and the byte behind it moves")
+{
+  dma_rig d{true, false};
+  d.freeze(true);
+  d.send({
+      {.data = 0x41},
+      {.data = 0x42},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(9);
+  CHECK(d.moved() == 0);
+  CHECK(d.isr("FE") == 0);
+  d.freeze(false);
+  d.run(3);
+  CHECK(d.ring(4) == std::vector<std::uint32_t>{0x41, 0x42, 0x43, 0});
+  CHECK(d.isr("FE") == 1);
+  CHECK(d.isr("RXFNE") == 0);
+}
+
+TEST_CASE(
+    "with DDRE 1 an errored byte reaching the head by a DMA read is moved, the next is masked")
+{
+  dma_rig d{true, true};
+  d.freeze(true);
+  d.send({
+      {.data = 0x41},
+      {.data = 0x42},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(9);
+  CHECK(d.moved() == 0);
+  d.freeze(false);
+  d.run(3);
+  CHECK(d.ring(4) == std::vector<std::uint32_t>{0x41, 0x42, 0x55, 0});
+  CHECK(d.isr("FE") == 1);
+  CHECK(d.isr("RXFNE") == 1);
+  d.write("ICR", icr_errors);
+  d.run(1);
+  CHECK(d.ring(4) == std::vector<std::uint32_t>{0x41, 0x42, 0x55, 0x43});
+}
+
+TEST_CASE("a poke of ISR or CR3 refreshes the DMA request without a write handler")
+{
+  auto const poke = [](dma_rig const& d, std::string_view reg, std::string_view name,
+                       std::uint32_t value) {
+    auto&      unit  = d.r.f->target->peripheral("USART2");
+    auto const found = popcorn::find_register(unit.description(), reg);
+    REQUIRE(found != nullptr);
+    auto const bits = std::ranges::find(found->fields, name, &popcorn::field_desc::name);
+    REQUIRE(bits != found->fields.end());
+    auto const mask = ((std::uint32_t{1} << bits->width) - 1u) << bits->lsb;
+    unit.poke(found->offset, (unit.peek(found->offset) & ~mask) | ((value << bits->lsb) & mask));
+    auto* const owner = d.r.f->target->model("USART2");
+    REQUIRE(owner != nullptr);
+    owner->on_poked(found->offset);
+  };
+  for(auto const clears_flag : {true, false})
+  {
+    CAPTURE(clears_flag);
+    dma_rig d{false, true};
+    d.send({
+        {.data = 0x55, .error = uart_error::framing}
+    });
+    d.run(3);
+    REQUIRE(d.moved() == 0);
+    REQUIRE(d.isr("FE") == 1);
+    if(clears_flag)
+    {
+      poke(d, "ISR_enabled", "FE", 0);
+    }
+    else
+    {
+      poke(d, "CR3", "DDRE", 0);
+    }
+    run_for(*d.r.f, frame_115200 / 4);
+    CHECK(d.moved() == 1);
+    CHECK(d.ring(1) == std::vector<std::uint32_t>{0x55});
+  }
+}
+
+TEST_CASE("RXFT counts a queued dropped byte, RXFRQ or UE 0 then 1 discards it without its flag")
+{
+  for(auto const flush : {true, false})
+  {
+    CAPTURE(flush);
+    auto const                      p     = ddre_rig({}, cr3_dmar | (1u << 25), cr1_fifoen);
+    auto const                      frame = usart1_frame(*p);
+    std::array<host_frame, 2> const frames{
+        {{.data = 'A'}, {.data = 'E', .error = uart_error::framing}}
+    };
+    p->tagged(frames);
+    after(*p, frame, 1);
+    CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") == 0);
+    after(*p, frame, 3);
+    CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") == 1);
+    if(flush)
+    {
+      p->t.cpu("USART1", "RQR", rqr_rxfrq);
+    }
+    else
+    {
+      p->t.cpu("USART1", "CR1_enabled", 0);
+      p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_fifoen);
+    }
+    CHECK((p->isr() & isr_rxfne) == 0);
+    CHECK((p->isr() & isr_errors) == 0);
+    CHECK(p->t.r.f->field("USART1", "ISR_enabled", "RXFT") == 0);
+  }
+}
+
+TEST_CASE("a byte received with DMAR 0 behind older bytes is delivered when DMAR rises before it")
+{
+  auto const                      p     = ddre_rig({}, 0, cr1_fifoen);
+  auto const                      frame = usart1_frame(*p);
+  std::array<host_frame, 2> const frames{
+      {{.data = 'A'}, {.data = 'E', .error = uart_error::framing}}
+  };
+  p->tagged(frames);
+  after(*p, frame, 5);
+  p->t.cpu("USART1", "CR3", cr3_dmar);
+  CHECK(p->pop() == 'A');
+  CHECK((p->isr() & isr_fe) != 0);
+  CHECK((p->isr() & isr_rxfne) != 0);
+  CHECK(p->rdr() == 'E');
+}
+
+TEST_CASE("consecutive dropped bytes behind an older one raise their flags together at the head")
+{
+  auto const                      p     = ddre_rig({}, cr3_dmar, cr1_fifoen);
+  auto const                      frame = usart1_frame(*p);
+  std::array<host_frame, 4> const frames{
+      {{.data = 'A'},
+       {.data = 'E', .error = uart_error::framing},
+       {.data = 'F', .error = uart_error::noise},
+       {.data = 'C'}}
+  };
+  p->tagged(frames);
+  after(*p, frame, 9);
+  CHECK((p->isr() & isr_errors) == 0);
+  CHECK(p->pop() == 'A');
+  CHECK((p->isr() & isr_errors) == (isr_fe | isr_ne));
+  CHECK(p->rdr() == 'C');
+}
+
+TEST_CASE("each of FE, NE and PE alone masks the DDRE 1 request, a poke clearing it releases it")
+{
+  for(std::string_view const flag : {"FE", "NE", "PE"})
+  {
+    CAPTURE(flag);
+    dma_rig d{false, true};
+    d.freeze(true);
+    d.send({{.data = 0x41}});
+    d.run(3);
+    REQUIRE(d.isr("RXFNE") == 1);
+    auto const poke = [&](std::uint32_t value) {
+      auto&      unit  = d.r.f->target->peripheral("USART2");
+      auto const found = popcorn::find_register(unit.description(), "ISR_enabled");
+      REQUIRE(found != nullptr);
+      auto const bits = std::ranges::find(found->fields, flag, &popcorn::field_desc::name);
+      REQUIRE(bits != found->fields.end());
+      unit.poke(
+          found->offset, (unit.peek(found->offset) & ~(1u << bits->lsb)) | (value << bits->lsb));
+      d.r.f->target->model("USART2")->on_poked(found->offset);
+    };
+    poke(1);
+    d.freeze(false);
+    d.run(3);
+    CHECK(d.moved() == 0);
+    poke(0);
+    d.run(2);
+    CHECK(d.moved() == 1);
+  }
+}
+
+TEST_CASE("a DMA grant survives a snapshot taken between the read that raised it and the next")
+{
+  dma_rig d{true, true};
+  d.freeze(true);
+  d.send({
+      {.data = 0x41},
+      {.data = 0x42},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(9);
+  d.freeze(false);
+  auto const stopped = d.r.f->run_to_stop(
+      {.max_instructions = icount{1'000'000}, .stop_when = [&] { return d.moved() == 2; }});
+  REQUIRE(stopped.reason == stop_reason::user);
+  auto const saved = d.r.f->target->snapshot();
+  d.r.f->target->restore(saved);
+  d.write("ICR", 0);
+  d.run(3);
+  CHECK(d.ring(4) == std::vector<std::uint32_t>{0x41, 0x42, 0x55, 0});
+  CHECK(d.isr("FE") == 1);
+  CHECK(d.isr("RXFNE") == 1);
+}
+
+TEST_CASE("inferred: a CPU read that brings an errored byte to RDR grants no DMA read")
+{
+  dma_rig d{true, true};
+  d.freeze(true);
+  d.send({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(7);
+  REQUIRE(d.cpu_read() == 0x41);
+  d.freeze(false);
+  d.run(3);
+  CHECK(d.moved() == 0);
+  CHECK(d.isr("FE") == 1);
+  d.write("ICR", icr_errors);
+  d.run(3);
+  CHECK(d.ring(2) == std::vector<std::uint32_t>{0x55, 0x43});
+}
+
+TEST_CASE(
+    "LPUART1 drops an errored byte with DDRE 0 and DMAR 1, delivers it otherwise, FIFO off and on")
+{
+  struct mode
+  {
+    std::uint32_t cr3{};
+    bool          delivered{};
+  };
+  for(auto const fifo : {false, true})
+  {
+    for(auto const& [cr3, delivered] : {
+            mode{cr3_dmar,            false},
+            mode{0u,                  true },
+            mode{cr3_dmar | cr3_ddre, true }
+    })
+    {
+      CAPTURE(fifo);
+      CAPTURE(cr3);
+      locked_rig t;
+      t.cpu("LPUART1", "CR1", 0);
+      t.cpu("LPUART1", "BRR", lpuart_brr);
+      t.cpu("LPUART1", "CR3", cr3);
+      t.cpu("LPUART1", "CR1", lpuart_cr1 | (fifo ? cr1_fifoen : 0u));
+      auto const                      frame = frame_of(*t.r.f, "LPUART1", 4'000'000, true);
+      auto const                      stop  = [&](std::uint64_t ps) { run_for(*t.r.f, ps); };
+      std::array<host_frame, 2> const frames{
+          {{.data = 0x55, .error = uart_error::framing}, {.data = 'C'}}
+      };
+      t.r.port("LPUART1").receive_frames(frames);
+      stop(frame + frame / 2);
+      CHECK((t.read("LPUART1", "ISR") & isr_fe) != 0);
+      CHECK(((t.read("LPUART1", "ISR") & isr_rxfne) != 0) == delivered);
+      CHECK((t.read("LPUART1", "ISR") & isr_ore) == 0);
+      stop(frame);
+      CHECK(lpuart_pop(t) == (delivered ? 0x55u : 'C'));
+    }
+  }
+}
+
+namespace
+{
+constexpr std::uint32_t icr_fecf = 1u << 1;
+constexpr std::uint32_t icr_necf = 1u << 2;
+
+auto grant_rig(std::vector<host_frame> frames) -> std::unique_ptr<dma_rig>
+{
+  auto d = std::make_unique<dma_rig>(true, true);
+  d->freeze(true);
+  auto const halves = 2 * frames.size() + 1;
+  d->send(std::move(frames));
+  d->run(halves);
+  d->freeze(false);
+  auto const stopped = d->r.f->run_to_stop(
+      {.max_instructions = icount{1'000'000}, .stop_when = [&] { return d->moved() == 1; }});
+  REQUIRE(stopped.reason == stop_reason::user);
+  d->freeze(true);
+  return d;
+}
+
+auto grant_rig() -> std::unique_ptr<dma_rig>
+{
+  return grant_rig({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+}
+
+auto gpdma_at(dma_rig const& d, std::string_view name) -> std::uint64_t
+{
+  return address_of(*d.r.f, "GPDMA1", name);
+}
+
+void end_channel(dma_rig const& d)
+{
+  auto const at = gpdma_at(d, "GPDMA_C3CR");
+  auto const cr = d.r.f->target->mem().read(at, 4);
+  REQUIRE(cr.has_value());
+  REQUIRE(d.r.f->target->mem().write(at, 4, *cr | 0x6u).has_value());
+}
+
+void rearm(dma_rig const& d, std::uint32_t bytes)
+{
+  auto       mem = d.r.f->target->mem();
+  auto const cr  = gpdma_at(d, "GPDMA_C3CR");
+  end_channel(d);
+  REQUIRE(mem.write(gpdma_at(d, "GPDMA_C3LLR"), 4, 0).has_value());
+  REQUIRE(mem.write(gpdma_at(d, "GPDMA_C3BR1"), 4, bytes).has_value());
+  REQUIRE(
+      mem.write(gpdma_at(d, "GPDMA_C3SAR"), 4, address_of(*d.r.f, "USART2", "RDR")).has_value());
+  REQUIRE(mem.write(gpdma_at(d, "GPDMA_C3DAR"), 4, sym("usart_ll", "ring") + 1).has_value());
+  REQUIRE(mem.write(cr, 4, 1).has_value());
+}
+}
+
+TEST_CASE(
+    "a channel serving the request again, after a channel reset, moves the errored byte at RDR")
+{
+  auto const d = grant_rig();
+  REQUIRE(d->moved() == 1);
+  CHECK(d->isr("FE") == 1);
+  d->run(5);
+  CHECK(d->moved() == 1);
+  rearm(*d, 8);
+  d->freeze(false);
+  d->run(3);
+  CHECK(d->ring(3) == std::vector<std::uint32_t>{0x41, 0x55, 0});
+  CHECK(d->isr("FE") == 1);
+  d->write("ICR", icr_fecf);
+  d->run(3);
+  CHECK(d->ring(3) == std::vector<std::uint32_t>{0x41, 0x55, 0x43});
+  CHECK(d->isr("FE") == 0);
+}
+
+namespace
+{
+void errored_in_a_row(uart_error error, std::string_view flag, std::uint32_t clear, bool rearmed)
+{
+  auto const d = grant_rig({
+      {.data = 0x41},
+      {.data = 0x55, .error = error},
+      {.data = 0x55, .error = error},
+      {.data = 0x55, .error = error},
+      {.data = 0x43}
+  });
+  if(rearmed)
+  {
+    rearm(*d, 8);
+  }
+  d->freeze(false);
+  d->run(3);
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0, 0, 0});
+  CHECK(d->isr(flag) == 1);
+  d->write("ICR", clear);
+  d->run(3);
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0});
+  CHECK(d->isr(flag) == 1);
+  CHECK(d->isr("RXFNE") == 1);
+  d->write("ICR", clear);
+  d->run(3);
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0x43});
+  CHECK(d->isr(flag) == 0);
+  CHECK(d->isr("RXFNE") == 0);
+  d->send({{.data = 0x44}});
+  d->run(3);
+  CHECK(d->ring(6) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0x43, 0x44});
+}
+}
+
+TEST_CASE("errored bytes in a row move one, then two, then the clean byte behind them")
+{
+  for(auto const rearmed : {false, true})
+  {
+    CAPTURE(rearmed);
+    errored_in_a_row(uart_error::framing, "FE", icr_fecf, rearmed);
+  }
+}
+
+TEST_CASE("inferred: noise errored bytes in a row move as framing errored ones do")
+{
+  errored_in_a_row(uart_error::noise, "NE", icr_necf, false);
+}
+
+TEST_CASE("inferred: an error flag of another kind masks the byte behind the one that cleared")
+{
+  auto const d = grant_rig({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x56, .error = uart_error::noise},
+      {.data = 0x43}
+  });
+  d->freeze(false);
+  d->run(3);
+  CHECK(d->ring(4) == std::vector<std::uint32_t>{0x41, 0x55, 0, 0});
+  CHECK(d->isr("FE") == 1);
+  CHECK(d->isr("NE") == 1);
+  d->write("ICR", icr_fecf);
+  d->run(3);
+  CHECK(d->ring(4) == std::vector<std::uint32_t>{0x41, 0x55, 0, 0});
+  d->write("ICR", icr_necf);
+  d->run(3);
+  CHECK(d->ring(4) == std::vector<std::uint32_t>{0x41, 0x55, 0x56, 0x43});
+}
+
+TEST_CASE("UE 0 or an RCC reset or RXFRQ ends a DMA grant and discards a queued dropped byte")
+{
+  enum class way
+  {
+    ue_off,
+    rcc_reset,
+    flush
+  };
+  for(auto const how : {way::ue_off, way::rcc_reset, way::flush})
+  {
+    CAPTURE(static_cast<int>(how));
+    auto const d    = grant_rig();
+    auto const regs = [&](std::string_view name) {
+      auto const& unit  = d->r.f->target->peripheral("USART2");
+      auto const  found = popcorn::find_register(unit.description(), name);
+      REQUIRE(found != nullptr);
+      return unit.peek(found->offset);
+    };
+    auto const cr1 = regs("CR1_enabled");
+    auto const cr3 = regs("CR3");
+    auto const brr = regs("BRR");
+    d->field("CR3", "DDRE", 0);
+    d->send({
+        {.data = 0x56, .error = uart_error::noise}
+    });
+    d->run(3);
+    REQUIRE(d->moved() == 1);
+    CHECK(d->isr("NE") == 0);
+    if(how == way::ue_off)
+    {
+      d->write("CR1_enabled", cr1 & ~1u);
+    }
+    else if(how == way::rcc_reset)
+    {
+      popcorn::testing::rcc_reset_pulse(*d->r.f, "RCC_APB1RSTR1", "USART2RST");
+    }
+    else
+    {
+      d->write("RQR", rqr_rxfrq);
+    }
+    CHECK(d->isr("NE") == 0);
+    CHECK(d->isr("RXFNE") == 0);
+    if(how == way::rcc_reset)
+    {
+      d->write("CR1_enabled", cr1);
+      d->write("BRR", brr);
+    }
+    d->write("CR3", cr3);
+    if(how == way::ue_off)
+    {
+      d->write("CR1_enabled", cr1);
+    }
+    d->write("ICR", icr_errors);
+    d->freeze(false);
+    d->send({
+        {.data = 0x57, .error = uart_error::framing}
+    });
+    d->run(5);
+    CHECK(d->isr("FE") == 1);
+    CHECK(d->isr("RXFNE") == 1);
+    CHECK(d->moved() == 1);
+  }
+}
+
+TEST_CASE("a channel that ends after eight bytes leaves an errored byte at RDR, a dropped one gone")
+{
+  for(auto const ddre : {false, true})
+  {
+    CAPTURE(ddre);
+    dma_rig d{true, ddre};
+    d.freeze(true);
+    std::vector<host_frame> frames;
+    for(std::uint16_t index = 0; index < 8; ++index)
+    {
+      frames.push_back({.data = static_cast<std::uint16_t>(0x41 + index)});
+    }
+    frames.push_back({.data = 0x55, .error = uart_error::framing});
+    frames.push_back({.data = 0x43});
+    d.send(frames);
+    d.run(23);
+    d.freeze(false);
+    auto const stopped = d.r.f->run_to_stop(
+        {.max_instructions = icount{1'000'000}, .stop_when = [&] { return d.moved() == 8; }});
+    REQUIRE(stopped.reason == stop_reason::user);
+    end_channel(d);
+    d.run(5);
+    CHECK(d.moved() == 8);
+    CHECK(d.isr("FE") == 1);
+    CHECK(d.isr("ORE") == 1);
+    CHECK(d.isr("RXFNE") == (ddre ? 1u : 0u));
+    CHECK(d.ring(8) == std::vector<std::uint32_t>{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48});
+  }
+}
