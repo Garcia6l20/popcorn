@@ -48,6 +48,8 @@ struct[[= py::rename{"SymbolInfo"}]] symbol_info
   [[= py::readonly]] bool function{};
   /** @brief Whether the symbol has global binding. */
   [[= py::readonly]] bool is_global{};
+  /** @brief The C++ name with its parameters, empty for a name that is not mangled C++. */
+  [[= py::readonly]] std::string demangled{};
 };
 
 /** @brief Source position of an address, owning its text. */
@@ -102,13 +104,26 @@ public:
       -> std::vector<symbol_info>;
 
   /**
-   * @brief Looks a symbol up by exact name.
+   * @brief Looks a symbol up by exact name, demangled text or qualified name.
    * @param name Symbol name.
    * @throws symbol_error when none or several match.
    */
   [[= py::doc{
-      "Symbol of that exact name, SymbolError with close matches when absent."}]] [[nodiscard]] auto
+      "Symbol of that exact name, demangled text or qualified name, SymbolError with close matches "
+      "when absent or with every match when ambiguous."}]] [[nodiscard]] auto
       lookup(std::string const& name) const -> symbol_info;
+
+  /**
+   * @brief Looks a symbol up by one form of its name.
+   * @param name Name to match.
+   * @param tier 0 for the exact name, 1 for the demangled text, 2 for the qualified name.
+   * @return The symbol, empty when none matches.
+   * @throws symbol_error when several match.
+   */
+  [[= py::doc{
+      "Symbol matching `name` in one tier, 0 exact, 1 demangled text, 2 qualified name, None when "
+      "none does, SymbolError when several do."}]] [[nodiscard]] auto
+      find(std::string const& name, int tier) const -> std::optional<symbol_info>;
 
   /**
    * @brief Locates an address in this image alone.
@@ -146,6 +161,14 @@ private:
  * @throws image_error when the file is malformed.
  */
 [[= py::doc{"Load an Intel HEX file."}]] auto load_hex(std::string const& path) -> image;
+
+/**
+ * @brief The demangled text of a symbol name, as `symbol::demangled` holds it.
+ * @param name Symbol name.
+ * @return The text, empty when @p name is not a mangled C++ name or the demangler refuses it.
+ */
+[[= py::doc{"Demangled text of a symbol name, empty when it is not a mangled C++ name."}]] auto
+    demangle(std::string const& name) -> std::string;
 
 /** @brief One distinct macro definition of a file and the compile units that end with it. */
 struct[[= py::rename{"MacroEntry"}]] macro_entry_info

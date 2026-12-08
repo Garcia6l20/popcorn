@@ -47,12 +47,15 @@ auto extent(image::image const& source, image::symbol const& found) -> std::uint
 
 auto range_of(std::span<image::image const> images, std::string const& name) -> address_range
 {
-  for(auto const& source : images)
+  for(auto const tier :
+      {image::lookup_tier::exact, image::lookup_tier::demangled, image::lookup_tier::qualified})
   {
-    if(std::ranges::contains(source.symbols, name, &image::symbol::name))
+    for(auto const& source : images)
     {
-      auto const& found = source.lookup(name);
-      return {.name = name, .start = found.value, .size = extent(source, found)};
+      if(auto const* found = source.find(name, tier))
+      {
+        return {.name = name, .start = found->value, .size = extent(source, *found)};
+      }
     }
   }
   if(not images.empty())

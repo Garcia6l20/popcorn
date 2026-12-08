@@ -11,6 +11,7 @@
 
 #include <unicorn/unicorn.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -73,6 +74,24 @@ TEST_CASE("a poll of an unmodelled status register stops as a spin naming it")
   CHECK(stopped.detail.contains("fields READY"));
   auto const executed = f.target->virtual_clock().now().value - before.value;
   CHECK(executed == 4 + 3 * 1004);
+}
+
+TEST_CASE("a spin in a C++ function names its demangled text")
+{
+  auto       f      = booted(1000);
+  auto       loaded = popcorn::testing::elf("spin");
+  auto const named  = std::ranges::find(
+      loaded.symbols, std::string_view{"wait_ready"}, &popcorn::image::symbol::name);
+  REQUIRE(named != loaded.symbols.end());
+  named->demangled = "app::wait_ready()";
+  f.target->load(loaded);
+  f.target->reset();
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  start(f, "wait_ready");
+  auto const stopped = f.run_to_stop(long_request());
+  CHECK(stopped.reason == stop_reason::spin);
+  CAPTURE(stopped.detail);
+  CHECK(stopped.detail.contains("in app::wait_ready()"));
 }
 
 TEST_CASE("a delay loop makes progress and never stops as a spin")

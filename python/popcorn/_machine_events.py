@@ -254,7 +254,10 @@ def stack_access(machine: Machine) -> tuple[Read32, Functions]:
             return None
 
     functions = Functions(
-        (s.name, s.value, s.size) for image in machine.images for s in image.symbols if s.function
+        (s.display_name, s.value, s.size)
+        for image in machine.images
+        for s in image.symbols
+        if s.function
     )
     return read32, functions
 
@@ -367,7 +370,8 @@ class Reached:
     exact too: a probe at the target, `Machine.probe`, sees the arrival at the instruction, also
     one executed once in the middle of a slice, and the stop is the end of that slice, a USER
     stop. There a target equal to the current pc counts at its next execution, where a parked
-    wait continues as `run(until=)` does.
+    wait continues as `run(until=)` does. A target name takes the forms `Machine.sym`
+    documents.
     """
 
     target: int | str | Symbol

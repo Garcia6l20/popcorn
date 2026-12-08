@@ -36,6 +36,17 @@ struct segment
   friend auto operator==(segment const&, segment const&) -> bool = default;
 };
 
+/** @brief Form of the name a symbol is looked up by, in the order lookup tries them. */
+enum class lookup_tier
+{
+  /** @brief The exact ELF name, `symbol::name`. */
+  exact,
+  /** @brief The demangled text, `symbol::demangled`. */
+  demangled,
+  /** @brief The scope and name without parameters, `app::counter::bump`. */
+  qualified,
+};
+
 /** @brief Kind of a symbol. */
 enum class[[= reflex::derive{reflex::Format}]] symbol_kind
 {
@@ -58,6 +69,19 @@ struct symbol
   /** @brief Whether the symbol has global binding. lookup() prefers the global one of several
    * symbols sharing a name. */
   bool global{};
+  /** @brief The C++ name with its parameters, `app::counter::bump(unsigned long)`, without the
+   * `.lto_priv.N` and `.localalias` suffixes of the link and with any other clone suffix as
+   * ` [clone .isra.0]`. Empty when `name` is not a mangled C++ name, when the demangler refuses it,
+   * when the name has more than 4096 bytes, and for the symbols past the first 16 MiB of demangled
+   * text of an image, in symbol table order. Such a symbol is found by its raw name only and
+   * display_name() returns `name`. A hand-built image sets the field itself. */
+  std::string demangled{};
+
+  /** @brief The text to show for the symbol: `demangled`, or `name` when it is empty. */
+  [[nodiscard]] auto display_name() const noexcept -> std::string const&
+  {
+    return demangled.empty() ? name : demangled;
+  }
 
   /** @brief Member-wise equality. */
   friend auto operator==(symbol const&, symbol const&) -> bool = default;
@@ -133,19 +157,36 @@ struct POPCORN_API image
   std::uint16_t elf_machine{};
 
   /**
-   * @brief Looks a symbol up by exact name.
-   * @param name Symbol name.
+   * @brief Looks a symbol up by name: tries the exact name, then the demangled text, then the
+   *        qualified name without parameters, see find().
+   * @param name ELF name, demangled text or qualified name.
    * @return The symbol.
-   * @throws symbol_error when no symbol has that name, with the closest names, or when
-   * several symbols have it and none is the single global one, with every match.
+   * @throws symbol_error when no symbol matches, with the closest names, or when several do, with
+   * every match, `ambiguous()` true.
    */
   [[nodiscard]] auto lookup(std::string_view name) const -> symbol const&;
+
+  /**
+   * @brief Looks a symbol up by one form of its name.
+   * @param name Name to match.
+   * @param tier Form of the name: the exact ELF name, the demangled text, or the qualified name
+   *        without parameters. Of the exact name, one global symbol out of several of that name
+   *        is the match. Of the other two, symbols at one address with one demangled text, such
+   *        as the `C1` and `C2` constructors, are one match and the global one, then the smaller
+   *        raw name, represents them.
+   * @return The symbol, null when none matches.
+   * @throws symbol_error with `ambiguous()` true when several symbols match, naming each by its
+   * demangled text when unique among them, else its raw name, else the raw name with its address
+   * as `name@0x08000040`.
+   */
+  [[nodiscard]] auto find(std::string_view name, lookup_tier tier) const -> symbol const*;
 
   /**
    * @brief Locates an address: the function or object containing it, and the line of the row
    *        with the greatest address not above @p addr, as addr2line does.
    * @param addr Guest address.
-   * @return The location, symbol and file empty when unknown. Its views point into this image.
+   * @return The location, symbol and file empty when unknown. The symbol is the demangled text of
+   * a C++ symbol. Its views point into this image.
    */
   [[nodiscard]] auto locate(address addr) const -> location;
 
@@ -161,6 +202,15 @@ struct POPCORN_API image
  * @throws image_error when the file is not a loadable ELF32 for a supported machine.
  */
 POPCORN_API auto load_elf(std::filesystem::path const& file) -> image;
+
+/**
+ * @brief The C++ name of a mangled symbol name, as symbol::demangled holds it.
+ * @param raw A symbol name, with its clone suffixes.
+ * @return The name with its parameters. A suffix the demangler rejects, as on a data symbol, is cut
+ *         before demangling and shows as ` [clone .x]`. The `.lto_priv.N` and `.localalias` groups
+ *         are removed. Empty unless @p raw starts `_Z`, has at most 4096 bytes and demangles.
+ */
+POPCORN_API auto demangle(std::string_view raw) -> std::string;
 
 /** @brief One distinct macro definition and the compile units whose program ends with it. */
 struct macro_entry

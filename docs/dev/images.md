@@ -9,7 +9,9 @@ that turns addresses into source positions. The type is `image` in
 
 - Segments in address order. An ELF segment is a `PT_LOAD` segment, a bin or HEX file gives
   blocks. A segment has a size in memory at least its byte count, and the rest is zero-filled.
-- Symbols in address order, with the Thumb bit cleared for a function.
+- Symbols in address order, with the Thumb bit cleared for a function. A mangled C++ name also
+  carries `demangled`, its text with parameters, set when the file loads. It is empty when the name
+  is not a mangled C++ name or the demangler refuses it, and `display_name()` then gives `name`.
 - The source file table and the line table, ordered by address. They are empty without debug
   information.
 - The functions of the debug information, each with its code range and declaration line.

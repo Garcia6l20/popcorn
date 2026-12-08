@@ -59,7 +59,9 @@ class Names:
     Functions come from the function symbols of the loaded and symbols-only images, as the call
     stack tracker reads them. Symbols with one start and one size, weak handlers aliased to one
     default handler for example, make one function named by the first of them in image and
-    symbol order, with the count of the others: `ADC1_IRQHandler (+80 aliases)`. Exceptions 1
+    symbol order, with the count of the others: `ADC1_IRQHandler (+80 aliases)`. A C++ function
+    is named by its demangled text, and aliases that read alike, such as the `C1` and `C2`
+    constructors at one address, are one name with no count. Exceptions 1
     to 15 have their Cortex-M names, an interrupt the name of its description entry without
     `_IRQn`. Registers are `<peripheral>.<register>` by flat register id, in description order.
     """
@@ -81,8 +83,8 @@ class Names:
             for symbol in image.symbols:
                 if symbol.function and symbol.size != 0:
                     named = aliases.setdefault((symbol.value, symbol.value + symbol.size), [])
-                    if symbol.name not in named:
-                        named.append(symbol.name)
+                    if symbol.display_name not in named:
+                        named.append(symbol.display_name)
         self._functions = _sorted(
             _Range(start, end, _alias_name(named)) for (start, end), named in aliases.items()
         )

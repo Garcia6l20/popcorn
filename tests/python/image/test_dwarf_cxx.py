@@ -19,7 +19,7 @@ SOURCE = "tests/firmware/image/cxx_methods.cpp"
 @pytest.mark.parametrize("name", ["image-cxx.elf", "image-cxx-lto.elf"])
 def test_method_parameters_named_from_the_definition(name: str) -> None:
     info = load_debug_info(PREBUILT / name)
-    add = info.functions["add"]
+    add = info.functions["_ZN7counter3addEmm"]
     assert [(p.name, p.artificial) for p in add.params] == [
         ("this", True),
         ("amount", False),
@@ -38,6 +38,6 @@ def test_method_parameters_named_from_the_definition(name: str) -> None:
 
 @pytest.mark.parametrize("name", ["image-cxx.elf", "image-cxx-lto.elf"])
 def test_static_method_has_no_artificial_parameter(name: str) -> None:
-    twice = load_debug_info(PREBUILT / name).functions["twice"]
+    twice = load_debug_info(PREBUILT / name).functions["_ZN7counter5twiceEm"]
     assert [(p.name, p.artificial) for p in twice.params] == [("value", False)]
     assert twice.decl == Decl(file=SOURCE, line=19)

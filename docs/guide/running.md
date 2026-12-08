@@ -25,6 +25,53 @@ runs, so `presses` is still 0 when the callback is reached. A run that starts at
 executes at least one instruction first, so calling `run(until=...)` again goes on to the next
 hit, as a debugger's continue does. Here the second call finds no new press and ends with TIME.
 
+## Symbol names
+
+A C++ symbol has three names. `Machine.sym`, `run(until=)`, the hooks, `call`, `watch`, `probe`,
+`var` and the `functions=` of coverage and trace take any of them:
+
+- the ELF name, `_ZN3app7counter4bumpEm`,
+- the demangled text with its parameters, `app::counter::bump(unsigned long)`,
+- the qualified name without parameters, `app::counter::bump`.
+
+`CXX_ELF` is a C++ firmware with the namespaces `app` and `app::sensors`.
+
+```python
+--8<-- "guide/test_running.py:symbols_machine"
+```
+
+```python
+--8<-- "guide/test_running.py:symbols"
+```
+
+The ELF name in any loaded image beats the demangled text in any other image, and that beats the
+qualified name. Within one form the last loaded image that matches decides, except for the
+`functions=` of coverage and trace, where the first loaded image does. A qualified name that
+several functions share, such as the three `app::scale` overloads, raises a `SymbolError` with
+`ambiguous` true and every match in `close_matches`. The demangled text of one of them picks it.
+
+- A template keeps its arguments, `app::clamp<unsigned long>`. An ABI tag stays,
+  `app::tagged[abi:v2]`. An anonymous namespace reads `(anonymous namespace)::hide`, and two of them
+  in different units are ambiguous, and the matches are told apart by their raw names or addresses.
+- A clone the compiler made, such as `checked(unsigned long, unsigned long) [clone .constprop.0]`,
+  is found by its ELF name or its full text. The `.lto_priv.N` and `.localalias` suffixes of the
+  link are part of the ELF name only: the demangled text and the qualified name carry none.
+- Constructors and destructors that the compiler emits at one address, `C1` and `C2`, are one
+  match. Where `D0` and `D1` sit at two addresses, as for a class with a virtual destructor,
+  `app::widget::~widget` is ambiguous.
+- A vtable, a typeinfo and a thunk match their full text only, `vtable for app::widget`.
+- A variable name carries its namespaces and classes, `app::sensors::sample_count`. `Machine.var`
+  takes the three forms. A symbol that is no module-scope variable of its image's debug information,
+  a function or a linker symbol such as `_sdata`, raises a `SymbolError`.
+- A symbol the demangler refuses has no demangled text and is found by its ELF name only.
+- `Location.symbol` of a stop, a fault message, the unwinder, a profile report and a trace call
+  record show the demangled text. `m.sym(stop.location.symbol)` names the symbol, or raises with
+  every candidate when several share the text, such as `D0` and `D1` or two anonymous-namespace
+  functions of one name. `Symbol.name` and the keys of `Machine.symbols` stay the ELF name. The
+  lcov file and the terminal and html reports name a function by its ELF name. The gcovr JSON adds
+  the demangled text and the Cobertura xml names a function by it, see
+  [gcovr reports](testing.md#gcovr-reports).
+
 ## Run for a time
 
 ```python

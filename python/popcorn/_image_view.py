@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING, override
 from popcorn._constants import Constants
 from popcorn._dwarf_views import Var
 from popcorn._errors import ImageError, SymbolError
+from popcorn._image import symbol_of
 
 if TYPE_CHECKING:
-    from popcorn._image import Image
+    from popcorn._image import Image, Symbol
     from popcorn.image.dwarf import DebugInfo, Variable
 
 
@@ -117,24 +118,82 @@ def selected_images(images: Sequence[Image], name: str | None) -> list[Image]:
     return chosen
 
 
+EXACT, DEMANGLED, QUALIFIED = 0, 1, 2
+
+
+def resolve_symbol(images: Sequence[Image], name: str) -> tuple[Image, Symbol]:
+    """The symbol `name` names in `images`, the last loaded image first within each form.
+
+    A name is tried as the exact ELF name over every image, then as the demangled text over
+    every image, then as the qualified name without parameters. The first image whose form
+    matches decides, and an ambiguity there is raised at once.
+
+    Raises:
+        SymbolError: No image has the name, with the close matches of the last image, or several
+            symbols of the deciding image have it.
+    """
+    for tier in (EXACT, DEMANGLED, QUALIFIED):
+        for image in reversed(images):
+            found = image.native.find(name, tier)
+            if found is not None:
+                return image, symbol_of(found)
+    if not images:
+        raise SymbolError(f"no image loaded to look up {name}", name=name)
+    return images[-1], images[-1].lookup(name)
+
+
 def find_variable(images: Sequence[Image], name: str) -> tuple[Image, DebugInfo, Variable]:
     """The module-scope variable `name`, the last loaded image first.
 
+    The name is tried as a key of `DebugInfo.variables` first: a C name or a mangled C++ name.
+    Otherwise it is resolved as `resolve_symbol` does, with the exact, demangled and qualified
+    forms of the ELF symbol table, and the variable at the symbol's address is the result.
+
     Raises:
-        SymbolError: No image declares the variable, with close matches.
+        SymbolError: No image declares the variable, with close matches, or several symbols have
+            the name, or the symbol is not a variable of its image's debug information: a function,
+            a symbol of size 0 such as a linker's `_sdata`, or a local static.
     """
-    known: list[str] = []
-    for image, info in reversed(debug_infos(images)):
+    infos = debug_infos(images)
+    for image, info in reversed(infos):
         variable = info.variables.get(name)
         if variable is not None:
             return image, info, variable
-        known.extend(info.variables)
-    close = difflib.get_close_matches(name, known, n=5)
-    raise SymbolError(
-        f"no variable {name} in the loaded images, close matches: {', '.join(close)}",
-        name=name,
-        close_matches=close,
-    )
+    try:
+        image, symbol = resolve_symbol(images, name)
+    except SymbolError as error:
+        if error.ambiguous or not images:
+            raise
+        close = _close_variables(name, infos)
+        raise SymbolError(
+            f"no variable {name} in the loaded images, close matches: {', '.join(close)}",
+            name=name,
+            close_matches=close,
+        ) from error
+    info = next((held for loaded, held in infos if loaded is image), None)
+    if info is None:
+        raise SymbolError(
+            f"symbol {name} has no debug information, it is at {symbol.value:#010x}", name=name
+        )
+    variable = None if symbol.function or symbol.size == 0 else info.variables_at.get(symbol.value)
+    if variable is None:
+        raise SymbolError(
+            f"symbol {name} is not a module-scope variable of the debug information, it is at"
+            f" {symbol.value:#010x}",
+            name=name,
+        )
+    return image, info, variable
+
+
+def _close_variables(name: str, infos: Sequence[tuple[Image, DebugInfo]]) -> list[str]:
+    known = {
+        symbol.display_name
+        for image, info in infos
+        for symbol in image.symbols
+        if not symbol.function and symbol.size != 0 and symbol.value in info.variables_at
+    }
+    known.update(key for _, info in infos for key in info.variables)
+    return difflib.get_close_matches(name, sorted(known), n=5)
 
 
 class ImageView:
@@ -164,8 +223,9 @@ class ImageView:
             image: The image to look in, all loaded images by default.
 
         Raises:
-            SymbolError: No loaded image declares the variable, with close matches, or no
-                image is named `image`.
+            SymbolError: No loaded image declares the variable, with close matches, several
+                symbols have the name, the symbol has no debug information, or no image is
+                named `image`.
             ImageError: The file cannot be read, or, from a read, the variable lies in no
                 loadable segment of its file.
         """

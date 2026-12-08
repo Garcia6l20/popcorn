@@ -270,13 +270,28 @@ class DwarfUnit:
 @dataclass(frozen=True, slots=True)
 class DebugInfo:
     """Every type, module-scope variable and function read from one ELF's .debug_info, and its
-    compile units in offset order."""
+    compile units in offset order.
+
+    `variables` and `functions` are keyed by the name the ELF symbol table holds: the linkage
+    name of a C++ entity found along its DIE's origin chain (`_ZN3app7counter5ticksE`), else the
+    name qualified by its enclosing namespaces and classes (`(anonymous namespace)::hidden`)
+    when it has any, else the plain name, which is all a C entity has. `Variable.name` and
+    `Function.name` stay the plain name. A name that two entities share, such as a static of
+    one name in two units, has no entry in `variables`.
+
+    `variables_at` and `functions_at` hold every such entity by its address, the first DIE
+    found for an address, whatever its name. An entity at address 0 is in neither, as the linker
+    leaves address 0 on code and data it dropped, so a variable placed at address 0 is reached by
+    its key only.
+    """
 
     by_id: Mapping[TypeId, DebugType]
     types: Mapping[str, TypeId]
     variables: Mapping[str, Variable]
     functions: Mapping[str, Function]
     units: tuple[DwarfUnit, ...] = ()
+    variables_at: Mapping[int, Variable] = field(default_factory=dict[int, Variable])
+    functions_at: Mapping[int, Function] = field(default_factory=dict[int, Function])
 
     def unit(self, type_id: TypeId) -> DwarfUnit | None:
         """The compile unit holding the DIE at offset `type_id`, None when none does."""
@@ -693,12 +708,61 @@ def _addr_from_location(attr: AttributeValue) -> int | None:
     return struct.unpack_from("<I", raw, 1)[0]
 
 
+_MAX_ORIGIN_LINKS = 8
+
+
 def _origin_chain(die: DIE) -> list[DIE]:
+    """`die`, then each DIE its `DW_AT_abstract_origin` or else its `DW_AT_specification` names,
+    at most 8 links. A constructor of a link-time build chains four DIEs: the concrete one, its
+    abstract instance, an unnamed link and the declaration."""
     chain = [die]
-    for attribute in ("DW_AT_abstract_origin", "DW_AT_specification"):
-        if attribute in chain[-1].attributes:
-            chain.append(chain[-1].get_DIE_from_attribute(attribute))
+    seen = {die.offset}
+    while len(chain) <= _MAX_ORIGIN_LINKS:
+        attributes = chain[-1].attributes
+        attribute = (
+            "DW_AT_abstract_origin"
+            if "DW_AT_abstract_origin" in attributes
+            else "DW_AT_specification" if "DW_AT_specification" in attributes else None
+        )
+        if attribute is None:
+            break
+        link = chain[-1].get_DIE_from_attribute(attribute)
+        if link.offset in seen:
+            break
+        seen.add(link.offset)
+        chain.append(link)
     return chain
+
+
+_LINKAGE_NAMES = ("DW_AT_linkage_name", "DW_AT_MIPS_linkage_name")
+_SCOPE_TAGS = frozenset(
+    ("DW_TAG_namespace", "DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type")
+)
+
+
+def _scope_name(die: DIE) -> str | None:
+    for link in _origin_chain(die):
+        name = _attr_str(link, "DW_AT_name")
+        if name is not None:
+            return name
+    return "(anonymous namespace)" if die.tag == "DW_TAG_namespace" else None
+
+
+def _key(chain: list[DIE], name: str) -> str:
+    for link in chain:
+        for attribute in _LINKAGE_NAMES:
+            linkage = _attr_str(link, attribute)
+            if linkage and linkage.startswith("_Z"):
+                return linkage
+    scopes: list[str] = []
+    parent = chain[-1].get_parent()
+    while parent is not None and parent.tag in _SCOPE_TAGS:
+        scope = _scope_name(parent)
+        if scope is None:
+            break
+        scopes.append(scope)
+        parent = parent.get_parent()
+    return "::".join((*reversed(scopes), name))
 
 
 def _chain_decl(chain: list[DIE]) -> Decl | None:
@@ -734,7 +798,7 @@ def _build_variable(die: DIE) -> tuple[str, Variable, bool] | None:
         return None
     external = any(link.attributes.get("DW_AT_external") is not None for link in chain)
     variable = Variable(name=name, address=address, type=type_id, decl=_chain_decl(chain))
-    return name, variable, external
+    return _key(chain, name), variable, external
 
 
 def _resolve_variables(candidates: dict[str, list[tuple[Variable, bool]]]) -> dict[str, Variable]:
@@ -752,18 +816,16 @@ def _resolve_variables(candidates: dict[str, list[tuple[Variable, bool]]]) -> di
 def _merge_function(
     functions: dict[str, Function],
     function_is_decl: dict[str, bool],
+    key: str,
     function: Function,
     is_decl: bool,
 ) -> None:
-    existing = functions.get(function.name)
+    existing = functions.get(key)
     rank = (function.address is not None, not is_decl)
-    if (
-        existing is not None
-        and (existing.address is not None, not function_is_decl[function.name]) >= rank
-    ):
+    if existing is not None and (existing.address is not None, not function_is_decl[key]) >= rank:
         return
-    functions[function.name] = function
-    function_is_decl[function.name] = is_decl
+    functions[key] = function
+    function_is_decl[key] = is_decl
 
 
 def _range_pairs(cu: CompileUnit, die: DIE) -> list[tuple[int, int]]:
@@ -1009,7 +1071,7 @@ def _build_parameter(die: DIE) -> Parameter | None:
     )
 
 
-def _build_function(unit: _Unit, source: _LocalsSource, die: DIE) -> Function | None:
+def _build_function(unit: _Unit, source: _LocalsSource, die: DIE) -> tuple[str, Function] | None:
     chain = _origin_chain(die)
     origin_die = chain[-1]
 
@@ -1032,7 +1094,7 @@ def _build_function(unit: _Unit, source: _LocalsSource, die: DIE) -> Function | 
         address = _cached_address_from_ranges(unit, die)
     has_code = address is not None
 
-    return Function(
+    function = Function(
         name=name,
         address=address,
         returns=_type_ref(origin_die),
@@ -1042,6 +1104,7 @@ def _build_function(unit: _Unit, source: _LocalsSource, die: DIE) -> Function | 
         frame_base=_frame_base(unit, die) if has_code else None,
         _locals=_LazyLocals(source, die.offset) if has_code else None,
     )
+    return _key(chain, name), function
 
 
 type _FileIdentity = tuple[int, int, int, int]
@@ -1131,6 +1194,8 @@ def _walk_cu(
     function_is_decl: dict[str, bool],
     source: _LocalsSource,
     range_starts: dict[_RangeKey, _RangeStarts],
+    variables_at: dict[int, Variable],
+    functions_at: dict[int, Function],
 ) -> None:
     top = cu.get_top_DIE()
     comp_dir = _attr_str(top, "DW_AT_comp_dir") or ""
@@ -1149,19 +1214,27 @@ def _walk_cu(
         elif module_scope and die.tag == "DW_TAG_variable":
             built = _build_variable(die)
             if built is not None:
-                name, variable, external = built
-                variable_candidates.setdefault(name, []).append((variable, external))
+                key, variable, external = built
+                variable_candidates.setdefault(key, []).append((variable, external))
+                if variable.address != 0:
+                    variables_at.setdefault(variable.address, variable)
         elif module_scope and die.tag == "DW_TAG_subprogram":
-            function = _build_function(unit, source, die)
-            if function is not None:
+            built_function = _build_function(unit, source, die)
+            if built_function is not None:
+                key, function = built_function
                 is_decl = die.attributes.get("DW_AT_declaration") is not None
-                _merge_function(functions, function_is_decl, function, is_decl)
+                _merge_function(functions, function_is_decl, key, function, is_decl)
+                if function.address:
+                    functions_at.setdefault(function.address, function)
 
+        keeps_scope = module_scope and die.tag == "DW_TAG_namespace"
         for child in _safe_children(die):
-            stack.append((child, False))
+            stack.append((child, keeps_scope))
 
 
-def _fill_addresses_from_symtab(elf: ELFFile, functions: dict[str, Function]) -> None:
+def _fill_addresses_from_symtab(
+    elf: ELFFile, functions: dict[str, Function], functions_at: dict[int, Function]
+) -> None:
     """Ignores symbol binding; an ambiguous name match leaves the function's address None."""
     missing = {name for name, fn in functions.items() if fn.address is None}
     if not missing:
@@ -1181,7 +1254,10 @@ def _fill_addresses_from_symtab(elf: ELFFile, functions: dict[str, Function]) ->
     for name, values in candidates.items():
         if len(values) != 1:
             continue
-        functions[name] = replace(functions[name], address=next(iter(values)) & ~1)
+        function = replace(functions[name], address=next(iter(values)) & ~1)
+        functions[name] = function
+        if function.address:
+            functions_at.setdefault(function.address, function)
 
 
 _DECODE_ERRORS: tuple[type[Exception], ...] = (
@@ -1213,6 +1289,8 @@ def _load(path: Path) -> DebugInfo:
             functions: dict[str, Function] = {}
             function_is_decl: dict[str, bool] = {}
             range_starts: dict[_RangeKey, _RangeStarts] = {}
+            variables_at: dict[int, Variable] = {}
+            functions_at: dict[int, Function] = {}
 
             cus = list(dwarf_info.iter_CUs())
             if not cus:
@@ -1229,10 +1307,12 @@ def _load(path: Path) -> DebugInfo:
                     function_is_decl,
                     source,
                     range_starts,
+                    variables_at,
+                    functions_at,
                 )
                 name = _attr_str(cu.get_top_DIE(), "DW_AT_name") or ""
                 units.append(DwarfUnit(name, cu.cu_offset, cu.cu_offset + cu.size))
-            _fill_addresses_from_symtab(elf, functions)
+            _fill_addresses_from_symtab(elf, functions, functions_at)
 
             variables = _resolve_variables(variable_candidates)
             return DebugInfo(
@@ -1241,6 +1321,8 @@ def _load(path: Path) -> DebugInfo:
                 variables=variables,
                 functions=functions,
                 units=tuple(sorted(units, key=lambda unit: unit.start)),
+                variables_at=variables_at,
+                functions_at=functions_at,
             )
     except DebugInfoError:
         raise

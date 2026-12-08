@@ -13,7 +13,16 @@ core_static = context.current_project.get_target("popcorn_core_static")
 prebuilt_dir = project_dir / "tests" / "firmware" / "image" / "prebuilt"
 scratch = build_dir / "test-image-scratch"
 
-firmware_names = ("image", "image-dw4", "image-dw5", "image-dw5gcc", "image-types")
+firmware_names = (
+    "image",
+    "image-dw4",
+    "image-dw5",
+    "image-dw5gcc",
+    "image-types",
+    "cxx-names-debug",
+    "cxx-names-nolto",
+    "cxx-names-release",
+)
 firmware_deps = []
 for name in firmware_names:
     _, target = firmware("image", name)
@@ -25,6 +34,9 @@ env = {
     "POPCORN_IMAGE_DW4_ELF": str(prebuilt_dir / "image-dw4.elf"),
     "POPCORN_IMAGE_DW5_ELF": str(prebuilt_dir / "image-dw5.elf"),
     "POPCORN_IMAGE_DW5GCC_ELF": str(prebuilt_dir / "image-dw5gcc.elf"),
+    "POPCORN_CXX_NAMES_DEBUG_ELF": str(prebuilt_dir / "cxx-names-debug.elf"),
+    "POPCORN_CXX_NAMES_NOLTO_ELF": str(prebuilt_dir / "cxx-names-nolto.elf"),
+    "POPCORN_CXX_NAMES_RELEASE_ELF": str(prebuilt_dir / "cxx-names-release.elf"),
     "POPCORN_IMAGE_BIN": str(here / "data" / "image.bin"),
     "POPCORN_IMAGE_HEX": str(here / "data" / "image.hex"),
     "POPCORN_IMAGE_DATA": str(here / "data"),
@@ -44,6 +56,7 @@ test_image = add_doctest(
         here / "test_load_raw.cpp",
         here / "test_lookup.cpp",
         here / "test_macros.cpp",
+        here / "test_names.cpp",
         here / "test_robustness.cpp",
     ],
     [core_static],

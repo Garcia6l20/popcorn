@@ -19,7 +19,12 @@ import pytest
 from popcorn import _core, trace
 from popcorn.profiling import SCHEMA, Analysis, FrameKind, Report, diff
 from popcorn.profiling._diff import IDENTITY, MEASURES
+from popcorn.profiling._report import (
+    _hotspot_lines,  # pyright: ignore[reportPrivateUsage]
+    _loop_lines,  # pyright: ignore[reportPrivateUsage]
+)
 from popcorn.profiling._symbols import Names
+from popcorn.profiling._tables import FunctionRow, Hotspots, LoopRow, Loops
 from popcorn.profiling._watchdog import (
     RELOAD_KEYS,
     WatchdogRegisters,
@@ -840,3 +845,46 @@ def test_a_member_with_an_open_profile_is_refused_and_nothing_is_linked(
     asyncio.run(system.run(for_=us(500)))
     assert system.time_of("b").ps >= us(500).ps
     system.close()
+
+
+def test_the_text_columns_fit_a_long_name_and_keep_the_loop_offset() -> None:
+    long = "(anonymous namespace)::decode(unsigned long, unsigned long"
+    first, second = f"{long}, unsigned char)", f"{long}, unsigned short)"
+    rows = tuple(
+        FunctionRow(name, 0x100 * index, 10, 10, 1) for index, name in enumerate((first, second))
+    )
+    hotspots = Hotspots(rows, (), 2, 0, 0)
+    lines = _hotspot_lines(hotspots, 20)
+    assert any(line.startswith(first + " ") for line in lines)
+    assert any(line.startswith(second + " ") for line in lines)
+    assert len({line.index(" 10 ") for line in lines[3:5]}) == 1
+    short = _hotspot_lines(Hotspots((FunctionRow("main", 0, 1, 1, 1),), (), 0, 0, 0), 1)
+    assert short[2].startswith(f"{'function':<36} ")
+    capped = _hotspot_lines(Hotspots((FunctionRow("x" * 300, 0, 1, 1, 1),), (), 0, 0, 0), 1)
+    assert capped[3].startswith("x" * 100 + " ")
+    assert not capped[3].startswith("x" * 101)
+
+    places = (f"{first}+0x1c", f"{second}+0x2e")
+    loops = Loops(
+        tuple(LoopRow(0x1000 + i, where, 0, 1, 2, 3, 0.5, {}) for i, where in enumerate(places)),
+        2,
+    )
+    text = "\n".join(_loop_lines(loops))
+    assert places[0] in text and places[1] in text
+    over = Loops((LoopRow(0x1000, "y" * 300 + "+0x1c", 0, 1, 2, 3, 0.5, {}),), 2)
+    assert "y" * 94 + "+0x1c " in "\n".join(_loop_lines(over))
+
+
+def test_a_location_with_no_offset_is_cut_at_the_end() -> None:
+    operator = (
+        "ns::very_long_namespace_name::another_long_namespace::operator+"
+        "(very_long_class_name const&, very_long_class_name const&)"
+    )
+    assert len(operator) > 100
+    loops = Loops((LoopRow(0x1000, operator, 0, 1, 2, 3, 0.5, {}),), 2)
+    text = "\n".join(_loop_lines(loops))
+    assert operator[:100] + " " in text
+    assert operator[:50] + "+(" not in text
+    plain = Loops((LoopRow(0x1000, "z" * 300, 0, 1, 2, 3, 0.5, {}),), 2)
+    assert "z" * 100 + " " in "\n".join(_loop_lines(plain))
+    assert "z" * 101 not in "\n".join(_loop_lines(plain))

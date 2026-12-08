@@ -192,7 +192,10 @@ pytest ran in, ini targets against the rootdir.
 - `term` is the table above, printed once with `-q` too and once under xdist. A bare
   `--popcorn-cov` with no other report and no `popcorn_cov_lcov` writes it.
 - `html` writes into `htmlcov`, or the target directory.
-- `xml` writes Cobertura xml to `coverage.xml`, or the target file.
+- `xml` writes Cobertura xml to `coverage.xml`, or the target file. A C++ function is a `method`
+  whose `name` is its demangled name without parameters, with the return type of a function
+  template, and whose `signature` is the parameter list, as gcovr writes them. A C function
+  has its name and an empty `signature`.
 - `lcov` writes the lcov tracefile, the format of `lcov` and `genhtml`. A bare `lcov` takes the
   path of `popcorn_cov_lcov`.
 - `gcovr:FILE` writes a gcovr JSON tracefile, see [gcovr reports](#gcovr-reports). It needs a
@@ -222,6 +225,16 @@ $ gcovr --root <rootdir> --json-add-tracefile cov.json --html-details out/cov.ht
 - Include, omit and `--popcorn-cov-unmodelled` apply as for the other reports. `mark` writes the
   counts, `miss` the zeroed counts, and both write the sidecar `cov.json.unmodelled.json`, which
   gcovr ignores.
+- A C++ function has its ELF name in `name` and its demangled text in `demangled_name`, a C
+  function its name in both. gcovr adds the counts of the functions of one line that share a
+  `demangled_name`, and the compiler emits a constructor or destructor twice at one address, as
+  `C1` and `C2` or `D1` and `D2`. An lcov file carries no address, so popcorn reads two records
+  of one start line, end line, count and demangled text, with ELF names that differ only in the
+  variant digit, as one function and writes one entry named by the smaller ELF name. The
+  Cobertura xml reads them once too. The rule is inferred. Two real bodies that ran as often, or
+  not at all, read as one, and `CI1` and `CI2` of an inheriting constructor are written twice.
+  The lcov file, the terminal and html reports and `FNF` and `FNH` keep both records, so the gcovr
+  `function_total` of an image can be lower than the lcov `FNF`. `D0` is a separate function.
 - A branch that never ran has a count of 0. Each branch carries its block and its index on the
   line. A line inside a function carries the function name.
 - Tracefiles of several sessions merge with one `--json-add-tracefile` each. gcovr sums the line,

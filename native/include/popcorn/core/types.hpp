@@ -188,7 +188,8 @@ struct location
 {
   /** @brief Address of the instruction. */
   address pc{};
-  /** @brief Name of the function or object containing pc, empty when unknown. */
+  /** @brief Name of the function or object containing pc, the demangled text of a C++ symbol, empty
+   * when unknown. */
   std::string_view symbol{};
   /** @brief Byte offset of pc from the start of symbol, 0 when symbol is empty. */
   std::uint32_t offset{};
@@ -204,7 +205,8 @@ struct owned_location
 {
   /** @brief Address of the instruction. */
   address pc{};
-  /** @brief Name of the function or object containing pc, empty when unknown. */
+  /** @brief Name of the function or object containing pc, the demangled text of a C++ symbol, empty
+   * when unknown. */
   std::string symbol{};
   /** @brief Byte offset of pc from the start of symbol, 0 when symbol is empty. */
   std::uint32_t offset{};

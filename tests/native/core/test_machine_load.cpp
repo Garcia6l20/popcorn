@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -102,6 +103,33 @@ TEST_CASE("load then reset starts basic at Reset_Handler with the stack at _esta
   CHECK(memory.read(0x0800'0004, 4) == (loaded.lookup("Reset_Handler").value | 1u));
   REQUIRE(target.loaded_images().size() == 1);
   CHECK(target.loaded_images().front() == loaded);
+}
+
+TEST_CASE("a machine locates an address in a C++ function by its demangled text")
+{
+  auto loaded = basic();
+  loaded.symbols.push_back(
+      {.name      = "_ZN3app7counter4bumpEm",
+       .value     = 0x0800'1000,
+       .size      = 16,
+       .kind      = image::symbol_kind::function,
+       .global    = true,
+       .demangled = "app::counter::bump(unsigned long)"});
+  loaded.symbols.push_back(
+      {.name   = "c_twice",
+       .value  = 0x0800'1010,
+       .size   = 8,
+       .kind   = image::symbol_kind::function,
+       .global = true});
+  std::ranges::sort(loaded.symbols, [](image::symbol const& lhs, image::symbol const& rhs) {
+    return lhs.value < rhs.value;
+  });
+  core::machine target{m33(), popcorn::testing::test_arch_factory(), {}};
+  target.load(loaded);
+  auto const bump = target.locate(0x0800'1006);
+  CHECK(bump.symbol == "app::counter::bump(unsigned long)");
+  CHECK(bump.offset == 6);
+  CHECK(target.locate(0x0800'1012).symbol == "c_twice");
 }
 
 TEST_CASE("reset reads the vector table machine_options::vector_table names")

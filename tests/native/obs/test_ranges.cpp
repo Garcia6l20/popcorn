@@ -162,3 +162,85 @@ TEST_CASE("an ambiguous name in the first image having it is reported, not skipp
         ambiguous.close_matches() == std::vector<std::string>{"dup@0x00000100", "dup@0x00000200"});
   }
 }
+
+namespace
+{
+auto cxx_function(
+    std::string      name,
+    std::string      demangled,
+    popcorn::address value,
+    std::uint32_t    size) -> image::symbol
+{
+  auto sym      = function(std::move(name), value, size);
+  sym.demangled = std::move(demangled);
+  return sym;
+}
+}
+
+TEST_CASE(
+    "function_ranges takes a demangled text and a qualified name and names the range as given")
+{
+  image::image cxx;
+  cxx.symbols.push_back(
+      cxx_function("_ZN3app7counter4bumpEm", "app::counter::bump(unsigned long)", 0x100, 8));
+  std::array const images{cxx};
+  std::array const names{
+      std::string{"app::counter::bump"}, std::string{"app::counter::bump(unsigned long)"}};
+  CHECK(
+      function_ranges(images, names)
+      == std::vector<address_range>{
+          {.name = "app::counter::bump",                .start = 0x100, .size = 8},
+          {.name = "app::counter::bump(unsigned long)", .start = 0x100, .size = 8},
+  });
+}
+
+TEST_CASE("an exact name in a later image beats a qualified match in an earlier one")
+{
+  image::image first;
+  first.symbols.push_back(cxx_function("_Z4initv", "init()", 0x100, 4));
+  image::image second;
+  second.symbols.push_back(function("init", 0x300, 6));
+  std::array const images{first, second};
+  std::array const names{std::string{"init"}};
+  CHECK(
+      function_ranges(images, names)
+      == std::vector<address_range>{
+          {.name = "init", .start = 0x300, .size = 6}
+  });
+}
+
+TEST_CASE("an ambiguous qualified name in the first image having it does not move on")
+{
+  image::image first;
+  first.symbols.push_back(cxx_function("_Z1fi", "f(int)", 0x100, 4));
+  first.symbols.push_back(cxx_function("_Z1fl", "f(long)", 0x110, 4));
+  image::image second;
+  second.symbols.push_back(cxx_function("_Z1fc", "f(char)", 0x300, 4));
+  std::array const images{first, second};
+  std::array const names{std::string{"f"}};
+  try
+  {
+    static_cast<void>(function_ranges(images, names));
+    FAIL("no symbol_error");
+  }
+  catch(popcorn::symbol_error const& ambiguous)
+  {
+    CHECK(ambiguous.ambiguous());
+    CHECK(ambiguous.close_matches() == std::vector<std::string>{"f(int)", "f(long)"});
+  }
+}
+
+TEST_CASE("a qualified name found in the second image only is found")
+{
+  image::image first;
+  first.symbols.push_back(function("other", 0x100, 4));
+  image::image second;
+  second.symbols.push_back(cxx_function("_ZN2ns1gEv", "ns::g()", 0x300, 4));
+  std::array const images{first, second};
+  std::array const names{std::string{"ns::g"}};
+  CHECK(
+      function_ranges(images, names)
+      == std::vector<address_range>{
+          {.name = "ns::g", .start = 0x300, .size = 4}
+  });
+}

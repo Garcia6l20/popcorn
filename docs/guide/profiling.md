@@ -40,6 +40,12 @@ same numbers are fields of the `Report`:
 --8<-- "guide/test_profiling.py:read"
 ```
 
+A C++ function is named by its demangled text, `app::counter::bump(unsigned long)`. The `C1` and
+`C2` constructors that the compiler emits at one address are one row. Two functions that share a
+demangled text, such as `D0` and `D1` of a destructor or two anonymous-namespace functions of one
+name, are two rows with one name, and `diff` adds their numbers. See
+[Symbol names](running.md#symbol-names).
+
 ## Sleep instead of spinning
 
 Profile the image with the idle hook over the same second:

@@ -33,11 +33,11 @@ auto pctr_writer_for(core::machine const& target, std::filesystem::path path)
   {
     for(auto const& symbol : loaded.symbols)
     {
-      names.symbols.push_back(symbol.name);
+      names.symbols.push_back(symbol.display_name());
       if(symbol.size != 0)
       {
         names.symbol_ranges.push_back(
-            {.start = symbol.value, .size = symbol.size, .name = symbol.name});
+            {.start = symbol.value, .size = symbol.size, .name = symbol.display_name()});
       }
     }
   }

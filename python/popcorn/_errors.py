@@ -92,12 +92,21 @@ class SymbolError(PopcornError):
     Attributes:
         name: The name looked up.
         close_matches: Names close to it, or every match when ambiguous.
+        ambiguous: Whether several symbols match, close_matches then names each.
     """
 
-    def __init__(self, message: str, *, name: str = "", close_matches: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        name: str = "",
+        close_matches: Sequence[str] = (),
+        ambiguous: bool = False,
+    ) -> None:
         super().__init__(message)
         self.name = name
         self.close_matches = tuple(close_matches)
+        self.ambiguous = ambiguous
 
 
 class EmulationError(PopcornError):

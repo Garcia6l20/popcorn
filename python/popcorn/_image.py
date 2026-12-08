@@ -13,7 +13,13 @@ from popcorn._enums import FloatAbi
 
 @dataclass(frozen=True, slots=True)
 class Location:
-    """Program location: address, then symbol and source position when known."""
+    """Program location: address, then symbol and source position when known.
+
+    `symbol` is the demangled name of a C++ symbol, `Symbol.name` of `Image.symbols` stays the ELF
+    name. `Machine.sym(location.symbol)` names the symbol, or raises with every candidate when
+    several share the text, such as the `D0` and `D1` destructors or two anonymous-namespace
+    functions of one name.
+    """
 
     pc: int
     symbol: str = ""
@@ -45,13 +51,20 @@ class Segment:
 
 @dataclass(frozen=True, slots=True)
 class Symbol:
-    """Symbol of an image."""
+    """Symbol of an image. `name` is the ELF name, `demangled` the C++ name with its parameters,
+    empty for a name that is not mangled C++."""
 
     name: str
     value: int
     size: int
     function: bool
     is_global: bool
+    demangled: str = ""
+
+    @property
+    def display_name(self) -> str:
+        """The C++ name with its parameters, or the name when it is not mangled C++."""
+        return self.demangled or self.name
 
 
 def location_of(native: _core.Location) -> Location:
@@ -61,13 +74,20 @@ def location_of(native: _core.Location) -> Location:
 
 def symbol_of(native: _core.SymbolInfo) -> Symbol:
     """Python copy of a native symbol."""
-    return Symbol(native.name, native.value, native.size, native.function, native.is_global)
+    return Symbol(
+        native.name,
+        native.value,
+        native.size,
+        native.function,
+        native.is_global,
+        native.demangled,
+    )
 
 
 class Image:
     """A firmware image, immutable, loadable into any number of machines."""
 
-    __slots__ = ("_elf", "_loaded", "_name", "_native", "_path")
+    __slots__ = ("_demangled_set", "_elf", "_loaded", "_name", "_native", "_path")
 
     def __init__(
         self,
@@ -84,6 +104,15 @@ class Image:
         self._elf = elf
         self._name = name
         self._loaded = loaded
+        self._demangled_set: frozenset[int] | None = None
+
+    @property
+    def _demangled_values(self) -> frozenset[int]:
+        """Values of the symbols that carry a demangled text, read from the immutable native
+        image once."""
+        if self._demangled_set is None:
+            self._demangled_set = frozenset(s.value for s in self._native.symbols() if s.demangled)
+        return self._demangled_set
 
     @property
     def native(self) -> _core.Image:
@@ -178,7 +207,9 @@ class Image:
         return tuple(symbol_of(s) for s in self._native.symbols())
 
     def lookup(self, name: str) -> Symbol:
-        """The symbol of that exact name, SymbolError with close matches when absent."""
+        """The symbol of that name in this image alone: its ELF name, demangled text or
+        qualified name, as `Machine.sym` takes them. SymbolError with close matches when absent,
+        with every match when several have it."""
         return symbol_of(self._native.lookup(name))
 
     def locate(self, address: int) -> Location:
