@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -123,6 +124,19 @@ public:
     auto const found = popcorn::find_register(regs.description(), name(reg));
     REQUIRE(found != nullptr);
     regs.poke(found->offset, value);
+  }
+
+  [[nodiscard]] auto has_register(std::string_view reg) const -> bool
+  {
+    return popcorn::find_register(f_.target->peripheral(unit_).description(), name(reg)) != nullptr;
+  }
+
+  [[nodiscard]] auto has_field(std::string_view reg, std::string_view field) const -> bool
+  {
+    auto const* const found =
+        popcorn::find_register(f_.target->peripheral(unit_).description(), name(reg));
+    return found != nullptr
+       and std::ranges::contains(found->fields, field, &popcorn::field_desc::name);
   }
 
   [[nodiscard]] auto from() const -> std::uint32_t
@@ -439,6 +453,95 @@ inline void interrupt_enable_write_keeps_disabled_channel_off(rig const& r)
   CHECK(r.field("SR", "IDLEF") == 1);
   CHECK_FALSE(r.moves());
 }
+
+struct locked_register
+{
+  std::string_view name;
+  std::uint32_t    flip;
+};
+
+inline constexpr std::array<locked_register, 9> locked_registers{
+    {
+     {"LBAR", 0x10000},
+     {"TR1", 0x8},
+     {"TR2", 0x200},
+     {"BR1", 0x100},
+     {"SAR", 0x100},
+     {"DAR", 0x100},
+     {"TR3", 0x10},
+     {"BR2", 0x10},
+     {"LLR", 0x100},
+     }
+};
+
+inline void locked_registers_ignore_writes_while_enabled(rig const& r)
+{
+  r.start();
+  for(bool const suspended : {false, true})
+  {
+    if(suspended)
+    {
+      r.suspend();
+    }
+    for(auto const& [reg, flip] : locked_registers)
+    {
+      if(not r.has_register(reg))
+      {
+        continue;
+      }
+      CAPTURE(reg);
+      CAPTURE(suspended);
+      auto const before = r.word(reg);
+      r.write(reg, before ^ flip);
+      CHECK(r.word(reg) == before);
+    }
+    auto const cr        = r.word("CR");
+    auto const priority  = r.bit("CR", "PRIO") | (r.bit("CR", "PRIO") << 1);
+    auto const link_step = r.bit("CR", "LSM");
+    auto const alternate = r.has_field("CR", "LAP") ? r.bit("CR", "LAP") : 0u;
+    auto const config    = priority | link_step | alternate;
+    r.write("CR", cr | config);
+    CHECK((r.word("CR") & config) == 0);
+    r.write("CR", cr | r.bit("CR", "TCIE") | r.bit("CR", "TOIE"));
+    CHECK(r.field("CR", "TCIE") == 1);
+    CHECK(r.field("CR", "TOIE") == 1);
+    CHECK(r.field("CR", "EN") == 1);
+  }
+}
+
+inline void locked_registers_take_writes_while_disabled(rig const& r)
+{
+  r.program();
+  for(auto const& [reg, flip] : locked_registers)
+  {
+    if(not r.has_register(reg))
+    {
+      continue;
+    }
+    CAPTURE(reg);
+    auto const before = r.word(reg);
+    r.write(reg, before ^ flip);
+    CHECK(r.word(reg) == (before ^ flip));
+  }
+  auto const config = (r.bit("CR", "PRIO") << 1) | r.bit("CR", "LSM");
+  r.write("CR", config);
+  CHECK((r.word("CR") & config) == config);
+}
+
+inline void reprogramming_a_live_channel_leaves_the_old_transfer_running(rig const& r)
+{
+  r.start();
+  r.write("CR", 0);
+  r.write("SAR", r.from() + 0x800);
+  r.write("DAR", r.from() + 0xc00);
+  r.write("BR1", 16);
+  r.write("CR", r.bit("CR", "EN"));
+  CHECK(r.field("CR", "EN") == 1);
+  r.run_to_end();
+  CHECK(r.field("SR", "TCF") == 1);
+  CHECK(r.progress() == r.from() + block_bytes);
+}
+
 inline void a_poke_that_disables_the_channel_ends_a_kept_reset(rig const& r)
 {
   r.start();

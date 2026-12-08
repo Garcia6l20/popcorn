@@ -947,3 +947,19 @@ TEST_CASE("U575 board LPDMA1: SUSP with RESET in one write disables a live chann
   gpdma_live::suspend_with_reset_disables_live_channel(
       {f, "LPDMA1", "LPDMA_C0", source, destination});
 }
+
+TEST_CASE(
+    "RM0456 18.8.9 LPDMA1: LBAR, TR1, TR2, BR1, SAR, DAR, TR3, BR2, LLR and PRIO, LAP, LSM ignore "
+    "writes while EN is 1")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_ignore_writes_while_enabled(
+      {f, "LPDMA1", "LPDMA_C0", source, destination});
+}
+
+TEST_CASE("RM0456 18.8.9 LPDMA1: the locked registers take writes while EN is 0")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_take_writes_while_disabled(
+      {f, "LPDMA1", "LPDMA_C0", source, destination});
+}

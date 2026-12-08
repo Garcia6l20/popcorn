@@ -498,3 +498,19 @@ TEST_CASE("U575 and H573 boards GPDMA1: SUSP with RESET in one write disables a 
   auto f = machine();
   gpdma_live::suspend_with_reset_disables_live_channel({f, "GPDMA1", "GPDMA_C0", source, target});
 }
+
+TEST_CASE(
+    "RM0481 16.8.9 GPDMA1: LBAR, TR1, TR2, BR1, SAR, DAR, TR3, BR2, LLR and PRIO, LAP, LSM ignore "
+    "writes while EN is 1")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_ignore_writes_while_enabled(
+      {f, "GPDMA1", "GPDMA_C6", source, target});
+}
+
+TEST_CASE("RM0481 16.8.9 GPDMA1: the locked registers take writes while EN is 0")
+{
+  auto f = machine();
+  gpdma_live::locked_registers_take_writes_while_disabled(
+      {f, "GPDMA1", "GPDMA_C6", source, target});
+}

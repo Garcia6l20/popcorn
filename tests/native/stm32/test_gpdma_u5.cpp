@@ -2101,7 +2101,7 @@ TEST_CASE("a frozen 2D channel held between two bursts of a block resumes with t
       dynamic_cast<popcorn::periph::stm32::dma_controller*>(f.target->model("GPDMA1"));
   REQUIRE(controller != nullptr);
   start_two_d(f, copy);
-  put(f, 12, "CR", 0);
+  put(f, 12, "CR", bit("GPDMA_C12CR", "SUSP") | bit("GPDMA_C12CR", "RESET"));
   put(f, 12, "TR2", request * bit("GPDMA_C12TR2", "REQSEL"));
   put(f, 12, "CR", bit("GPDMA_C12CR", "EN"));
   controller->on_request(request, true);
@@ -2432,7 +2432,7 @@ TEST_CASE("the first burst after a request stall is due one latency after the re
       dynamic_cast<popcorn::periph::stm32::dma_controller*>(f.target->model("GPDMA1"));
   REQUIRE(controller != nullptr);
   start_two_d(f, {.tr1 = halfwords() | 3u * bit("GPDMA_C12TR1", "SBL_1"), .tcem = 0, .br1 = 40});
-  put(f, 12, "CR", 0);
+  put(f, 12, "CR", bit("GPDMA_C12CR", "SUSP") | bit("GPDMA_C12CR", "RESET"));
   put(f, 12, "TR2", request * bit("GPDMA_C12TR2", "REQSEL"));
   put(f, 12, "CR", bit("GPDMA_C12CR", "EN"));
   controller->on_request(request, true);
@@ -2625,6 +2625,30 @@ TEST_CASE("U575 and H573 boards GPDMA1: a kept RESET ends with a peripheral rese
   CHECK(r.field("CR", "EN") == 1);
   CHECK(r.field("CR", "SUSP") == 1);
 }
+
+TEST_CASE(
+    "RM0456 17.8.9 GPDMA1: LBAR, TR1, TR2, BR1, SAR, DAR, TR3, BR2, LLR and PRIO, LAP, LSM ignore "
+    "writes while EN is 1")
+{
+  auto f = idle_machine();
+  gpdma_live::locked_registers_ignore_writes_while_enabled(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: the locked registers take writes while EN is 0")
+{
+  auto f = idle_machine();
+  gpdma_live::locked_registers_take_writes_while_disabled(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
+TEST_CASE("RM0456 17.8.9 GPDMA1: reprogramming after EN = 0 leaves the old transfer running")
+{
+  auto f = idle_machine();
+  gpdma_live::reprogramming_a_live_channel_leaves_the_old_transfer_running(
+      {f, "GPDMA1", "GPDMA_C12", copy_from, copy_to});
+}
+
 TEST_CASE("U575 and H573 boards GPDMA1: a poke that disables the channel ends a kept RESET")
 {
   auto f = idle_machine();

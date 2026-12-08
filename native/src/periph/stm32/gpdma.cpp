@@ -93,6 +93,7 @@ struct channel_fields
   field_ref                   enable;
   field_ref                   reset;
   field_ref                   suspend;
+  std::uint32_t               locked_cr{};
   field_ref                   link_step;
   field_ref                   idle;
   field_ref                   suspended;
@@ -314,10 +315,9 @@ struct transfer_cache
  *        Secure SRAM returns 0 and a write to it is dropped, with the firewall's event and no
  *        DTEF. A channel keeps its beat attributes and a core::memory_grant per side, so beats
  *        inside an allowed MPCBB block or page skip the firewall. It derives both again at the
- *        next beat after its start, a CxTR1 write or load, a SECCFGR or PRIVCFGR write, a
+ *        next beat after its start, a CxTR1 load, a SECCFGR or PRIVCFGR write, a
  *        machine poke of any GPDMA or LPDMA register, a reset and a restore, and the machine
- *        voids the grants at every memory policy change. A deviation: `CxTR1` takes writes while
- *        its channel is enabled, where RM0456 17.8.10 makes it read-only. Under TZEN=0 `SECCFGR`
+ *        voids the grants at every memory policy change. Under TZEN=0 `SECCFGR`
  *        and `SMISR` are storage, `RCFGLOCKR` ignores writes, RM0456 17.8.3, and every transfer is
  *        Non-secure. The privilege rules hold with TrustZone on and off, RM0456 17.4.15, 17.8.2,
  *        17.8.4, 18.4.15, 18.8.2 and 18.8.4 and RM0481 16.4.16, 16.8.2 and 16.8.4: a channel's data
@@ -343,6 +343,13 @@ struct transfer_cache
  *        channel enables again with it set, and its `SUSPIE` interrupt stays raised until the
  *        firmware clears the flag. The manual leaves open whether a RESET written to a live
  *        channel is kept, what a reset does to `SUSPF`, and what an enable with SUSP set does.
+ *        While EN is 1, live or suspended, writes to `CxLBAR`, `CxTR1`, `CxTR2`, `CxBR1`,
+ *        `CxSAR`, `CxDAR`, `CxTR3`, `CxBR2` and `CxLLR`, and to `PRIO`, `LAP` and `LSM` of `CxCR`,
+ *        are ignored, RM0456 17.8.6 to 17.8.19, 18.8.6 to 18.8.15 and RM0481 16.8.6 to 16.8.19. The
+ *        interrupt enables of `CxCR` stay writable. The model's own link-list loads and block
+ *        updates, and a poke through the machine, are not bus writes and still land. A firmware
+ *        that leaves a channel with EN = 0, writes SAR, DAR and BR1 and sets EN again, as the
+ *        manual forbids, finds the old transfer running.
  *        Measured on an STM32U575ZIT6Q, GPDMA1 channels 1 and 12 and LPDMA1 channel 0, and on an
  *        STM32H573IIK3Q, GPDMA1 channels 1 and 6, 100 trials each.
  *        A request going high reaches the channels whose `CxTR2` selects it through a per-request
@@ -366,9 +373,10 @@ struct transfer_cache
  *   an STM32H573IIK3Q with a valid block. A channel started with `BNDT` 0 loads its first item
  *   before it suspends and a bad setting still raises `USEF`, inferred. A user setting error ends
  *   a kept RESET too, inferred.
- *
- * @group u5,h5 deviation
- * - `CxTR1` takes writes while its channel is enabled. RM0456 17.8.10 makes it read-only then.
+ * - `CxLBAR`, `CxTR1`, `CxTR2`, `CxBR1`, `CxSAR`, `CxDAR`, `CxTR3`, `CxBR2`, `CxLLR` and `PRIO`,
+ *   `LAP`, `LSM` of `CxCR` ignore writes while EN is 1, live or suspended, RM0456 17.8.6 to
+ *   17.8.19, 18.8.6 to 18.8.15, RM0481 16.8.6 to 16.8.19, measured on an STM32U575ZIT6Q and an
+ *   STM32H573IIK3Q.
  */
 class gpdma final : public dispatch_model<gpdma, gpdma_state>,
                     public dma_controller,
@@ -403,7 +411,6 @@ public:
 
   template <std::size_t Ch> void control_written(std::uint32_t old, std::uint32_t now);
   template <std::size_t Ch> void clear_written(std::uint32_t old, std::uint32_t now);
-  template <std::size_t Ch> void attributes_written(std::uint32_t old, std::uint32_t now);
   void                           plain_written(std::uint32_t old, std::uint32_t now);
   void                           security_written(std::uint32_t old, std::uint32_t now);
   void                           privilege_written(std::uint32_t old, std::uint32_t now);
@@ -447,6 +454,9 @@ private:
   void               rebuild_routes();
   [[nodiscard]] auto busy_channels() const -> std::uint32_t;
   [[nodiscard]] auto privilege_guard(std::uint32_t word, access_ctx const& ctx) const -> bus_guard;
+  [[nodiscard]] auto access_guard(std::uint32_t word, access_ctx const& ctx, bool write)
+      -> bus_guard;
+  [[nodiscard]] auto enabled_lock(std::uint32_t word) const -> std::uint32_t;
   void               raise_illegal(bool raise, initiator by);
 
   dma_layout const&                                   layout_;
@@ -496,7 +506,7 @@ auto channel_entries(
         add(prefix + "FCR", &gpdma::clear_written<Ch>);
         add(prefix + "SR", &gpdma::plain_written);
         add(prefix + "CR", &gpdma::control_written<Ch>);
-        add(prefix + "TR1", &gpdma::attributes_written<Ch>);
+        add(prefix + "TR1", &gpdma::plain_written);
         add(prefix + "TR2", &gpdma::plain_written);
         add(prefix + "BR1", &gpdma::plain_written);
         add(prefix + "SAR", &gpdma::plain_written);
@@ -587,6 +597,9 @@ gpdma::gpdma(
     c.reset                 = field(p + "CR", "RESET");
     c.suspend               = field(p + "CR", "SUSP");
     c.link_step             = field(p + "CR", "LSM");
+    c.locked_cr             = field(p + "CR", "PRIO").mask()
+                            | c.link_step.mask()
+                            | (has_field(p + "CR", "LAP") ? field(p + "CR", "LAP").mask() : 0u);
     c.idle                  = field(p + "SR", "IDLEF");
     c.suspended             = field(p + "SR", "SUSPF");
     c.source_width          = field(p + "TR1", "SDW_LOG2");
@@ -734,11 +747,6 @@ void gpdma::restore_reset_values()
 void gpdma::plain_written(std::uint32_t, std::uint32_t)
 {}
 
-template <std::size_t Ch> void gpdma::attributes_written(std::uint32_t, std::uint32_t)
-{
-  cache_[Ch] = {};
-}
-
 void gpdma::drop_caches()
 {
   cache_ = {};
@@ -848,6 +856,31 @@ void gpdma::raise_illegal(bool raise, initiator by)
 }
 
 auto gpdma::guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_guard
+{
+  if(not write)
+  {
+    return access_guard(word, ctx, write);
+  }
+  return access_guard(word, ctx, write) | bus_guard{.wi = enabled_lock(word)};
+}
+
+auto gpdma::enabled_lock(std::uint32_t word) const -> std::uint32_t
+{
+  auto const found =
+      std::ranges::find(channel_words_, word, &std::pair<std::uint32_t, std::uint8_t>::first);
+  if(found == channel_words_.end())
+  {
+    return 0;
+  }
+  auto const& c = ch_[found->second];
+  if(get(regs_, c.enable) == 0 or word == c.fcr.offset or word == c.sr.offset)
+  {
+    return 0;
+  }
+  return word == c.cr.offset ? c.locked_cr : ~std::uint32_t{};
+}
+
+auto gpdma::access_guard(std::uint32_t word, access_ctx const& ctx, bool write) -> bus_guard
 {
   auto const all = ~std::uint32_t{};
   if(not ctx_.trustzone)

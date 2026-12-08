@@ -1808,9 +1808,7 @@ TEST_CASE_TEMPLATE(
 }
 
 TEST_CASE_TEMPLATE(
-    "popcorn takes a CxTR1 write while EN, RM0456 17.8.10 and RM0481 16.8.10 make it read-only: "
-    "the transfer drops "
-    "its cached attributes on it between two bursts",
+    "RM0456 17.8.10 and RM0481 16.8.10: a CxTR1 write while EN is ignored, attributes stay",
     P,
     on_u575,
     on_h573)
@@ -1830,15 +1828,16 @@ TEST_CASE_TEMPLATE(
   r.write(
       "GPDMA1", "C0TR1", r.peek("GPDMA1", "C0TR1") & ~r.bit("GPDMA1", "C0TR1", "SSEC"),
       secure_priv);
+  CHECK((r.peek("GPDMA1", "C0TR1") & secured) == secured);
   run_for(r, 20'000);
   REQUIRE((status(r) & r.bit("GPDMA1", "C0SR", "TCF")) != 0);
   auto const words = words_at(r, to, 4);
   for(std::uint32_t i = 0; i < 4; ++i)
   {
     CAPTURE(i);
-    CHECK(words[i] == (i < done ? 0xc0de'0000 + i : 0));
+    CHECK(words[i] == 0xc0de'0000 + i);
   }
-  CHECK(r.peek("GTZC1_TZIC", "SR4") == r.bit("GTZC1_TZIC", "SR4", "SRAM1F"));
+  CHECK(r.peek("GTZC1_TZIC", "SR4") == 0);
 }
 
 TEST_CASE_TEMPLATE(
