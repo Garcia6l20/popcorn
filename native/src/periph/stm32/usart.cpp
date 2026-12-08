@@ -533,12 +533,13 @@ struct lock
  *   the field no UE sentence, inferred.
  * - The lock applies to DMA writes as to CPU writes, the manuals name no initiator, inferred.
  * - IDLE is never gated on RXFNE, which RM0456 66.8.10 does.
- * - The RX FIFO and RDR hold nine characters, RXFF sets at the ninth and ORE after the tenth,
- *   RM0456 66.8.10. RTS reads not ready when the queue is full, the ninth character in FIFO mode
- *   and the first without, whatever RXFTCFG says, and ready again after the first RDR read.
- *   Measured on an STM32U575ZIT6Q (USART2 and LPUART1), an STM32H573IIK3Q (USART6 and LPUART1)
- *   and, without FIFO, an STM32L476RG (USART3 and LPUART1), 2026-12-08. The other parts of the
- *   families take the rule from the same manual text, inferred.
+ * - In FIFO mode the RX FIFO and RDR hold nine characters, RXFF sets at the ninth and ORE after
+ *   the tenth, RM0456 66.8.10. RXFF reads 0 without FIFO mode. RTS reads not ready when the
+ *   queue is full, the ninth character in FIFO mode and the first without, whatever RXFTCFG
+ *   says, and ready again after the first RDR read. Measured on an STM32U575ZIT6Q (USART2 and
+ *   LPUART1), an STM32H573IIK3Q (USART6 and LPUART1) and, without FIFO, an STM32L476RG (USART3
+ *   and LPUART1), 2026-12-08. The other parts of the families take the rule from the same
+ *   manual text, inferred.
  * - RTS rises at the end of the frame that fills the queue. On the boards it rises at the start
  *   of the stop bit, 0.5 to 1.4 bit times earlier, so a `rts_changed` stamp is later than the
  *   chip's by that much. Host frames that obey RTS wait before their start bit on both.
@@ -1609,7 +1610,7 @@ void usart::flags()
   update(regs_, tx_not_full_, state_.tx_fifo.size() < tx_depth() ? 1 : 0);
   put(tx_empty_, state_.tx_fifo.empty() ? 1 : 0);
   update(regs_, rx_not_empty_, state_.rx_fifo.empty() ? 0 : 1);
-  put(rx_full_, state_.rx_fifo.size() >= rx_depth() ? 1 : 0);
+  put(rx_full_, fifo() and state_.rx_fifo.size() >= rx_depth() ? 1 : 0);
   put(busy_, state_.receiving ? 1 : 0);
   put(tx_ack_, enabled() and get(regs_, transmit_) != 0 ? 1 : 0);
   put(rx_ack_, enabled() and get(regs_, receive_) != 0 ? 1 : 0);

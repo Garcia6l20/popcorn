@@ -7,6 +7,7 @@
 #include <popcorn/periph/model.hpp>
 #include <popcorn/periph/stm32/board.hpp>
 #include <popcorn/periph/stm32/gpio.hpp>
+#include <popcorn/periph/stm32/uart.hpp>
 
 #include <doctest/doctest.h>
 
@@ -384,6 +385,27 @@ TEST_CASE("UART9 sends a frame in 10 bits at 921600 baud from a 250 MHz kernel c
   CHECK(r.get("UART9", "ISR_enabled", "TC") == 0);
   r.run_for(1 * us);
   CHECK(r.get("UART9", "ISR_enabled", "TC") == 1);
+}
+
+TEST_CASE("UART9 sets RXFF only in FIFO mode, with one character held")
+{
+  for(bool const with_fifo : {false, true})
+  {
+    CAPTURE(with_fifo);
+    rig r;
+    r.hz("uart9", 250'000'000);
+    r.write("UART9", "BRR", 271);
+    r.set("UART9", "CR1_disabled", "FIFOEN", with_fifo ? 1 : 0);
+    r.set("UART9", "CR1_disabled", "UE", 1);
+    r.set("UART9", "CR1_enabled", "RE", 1);
+    auto* const port = r.f.model_of<stm32::uart_link_port>("UART9");
+    REQUIRE(port != nullptr);
+    std::vector<std::uint16_t> const bytes(with_fifo ? 9 : 1, 0x55);
+    port->receive(bytes);
+    r.run_for(bytes.size() * 11 * us + 5 * us);
+    CHECK(r.get("UART9", "ISR_enabled", "RXFNE") == 1);
+    CHECK(r.get("UART9", "ISR_enabled", "RXFF") == (with_fifo ? 1u : 0u));
+  }
 }
 
 TEST_CASE("LPUART1 serves its enabled views and sends a frame in 10 bits at 9600 baud")

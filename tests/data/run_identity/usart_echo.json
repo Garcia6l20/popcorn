@@ -40,11 +40,11 @@
  "snapshots": "65c2ffc8f289c815",
  "uart": "379d40ac54c27b01",
  "trace": [
-  "7dfa86d9976a0a47",
+  "31c140fa726b1bc8",
   6209
  ],
  "trace_blocks": [
-  "d59e0f92e026228c",
+  "aff425bc3f533d1b",
   11885
  ],
  "coverage": [
@@ -53,11 +53,11 @@
   422
  ],
  "trace_mmio": [
-  "2006e57069c30432",
+  "c6dd247b5838fa27",
   2072
  ],
  "trace_pc": [
-  "b64869656cbcadc3",
+  "4ce1ff0e597dd3ff",
   7747
  ]
 }

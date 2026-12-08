@@ -3215,6 +3215,29 @@ TEST_CASE("a frame starting at the end of the frame that fills the queue waits, 
   }
 }
 
+TEST_CASE("RXFF stays 0 and RXFFIE raises nothing without FIFO mode, with one character held")
+{
+  constexpr std::uint32_t cr1_rxffie = 1u << 31;
+  for(bool const with_fifo : {false, true})
+  {
+    CAPTURE(with_fifo);
+    auto const                 p     = flow_rig(0, cr1_rxffie | (with_fifo ? cr1_fifoen : 0));
+    auto&                      port  = p->t.r.port("USART1");
+    auto const                 frame = usart1_frame(*p);
+    std::vector<std::uint16_t> bytes;
+    for(std::uint16_t value = 0; value < (with_fifo ? 9 : 2); ++value)
+    {
+      bytes.push_back(static_cast<std::uint16_t>('0' + value));
+    }
+    p->unpend();
+    port.receive(bytes);
+    p->advance(bytes.size() * frame + frame / 2);
+    CHECK((p->isr() & isr_rxfne) != 0);
+    CHECK((p->isr() & isr_rxff) == (with_fifo ? isr_rxff : 0u));
+    CHECK(p->pending() == with_fifo);
+  }
+}
+
 TEST_CASE("without RTSE, or with DEM, a host frame meeting RDR full still overruns")
 {
   for(auto const cr3 : {0u, cr3_rtse | cr3_dem})
