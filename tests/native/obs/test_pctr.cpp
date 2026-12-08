@@ -193,6 +193,63 @@ TEST_CASE("a machine's trace: origin first, register and symbol names before the
   CHECK(named == std::vector<std::string>(expected.end() - 10, expected.end()));
   CHECK(call == 1);
 }
+
+TEST_CASE("a call to a C++ function is named by its demangled text in the string table")
+{
+  fixture    f{m33(), "cxx_names", {}};
+  auto const path   = scratch("cxx_names.pctr");
+  auto       writer = obs::pctr_writer_for(*f.target, path);
+  auto       sink   = f.target->add_trace_sink({trace_kind::call}, writer->sink());
+  auto       hooks  = std::array{
+      f.target->add_intercept(
+          sym("cxx_names", "_ZN3app7counter4bumpEm"),
+          [](core::intercept_call const&) { return core::intercept_result::proceed(); }),
+      f.target->add_intercept(sym("cxx_names", "c_twice"), [](core::intercept_call const&) {
+        return core::intercept_result::proceed();
+      })};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  sink.reset();
+  writer->close();
+
+  auto const file = decode(path);
+  CHECK(file.strings == std::vector<std::string>{"app::counter::bump(unsigned long)", "c_twice"});
+  std::vector<std::string> called;
+  for(auto const& entry : file.records)
+  {
+    if(entry.record.kind == trace_kind::call)
+    {
+      REQUIRE(entry.name.has_value());
+      called.push_back(*entry.name);
+    }
+  }
+  CHECK(called == std::vector<std::string>{"app::counter::bump(unsigned long)", "c_twice"});
+}
+
+TEST_CASE("a call past the name table takes the demangled text of the symbol range it lands in")
+{
+  fixture          f{m33(), "cxx_names", {}};
+  auto const       path   = scratch("cxx_names_range.pctr");
+  auto             writer = obs::pctr_writer_for(*f.target, path);
+  auto const       bump   = sym("cxx_names", "_ZN3app7counter4bumpEm");
+  std::array const records{
+      trace_record{
+                   .kind    = trace_kind::call,
+                   .flags   = 0,
+                   .aux     = 0xfff0,
+                   .dt      = 1,
+                   .payload = {bump + 2, 0, 0}},
+  };
+  writer->write(records);
+  writer->close();
+
+  auto const file = decode(path);
+  auto const called =
+      std::ranges::find_if(file.records, [](auto const& entry) { return entry.name.has_value(); });
+  REQUIRE(called != file.records.end());
+  CHECK(called->name == "app::counter::bump(unsigned long)");
+  CHECK(file.strings == std::vector<std::string>{"app::counter::bump(unsigned long)"});
+}
+
 TEST_CASE("a restore between slices writes a time record and times continue from it")
 {
   fixture f{m33(), "alu", {}};

@@ -314,7 +314,7 @@ auto image::locate(address addr) const -> location
     }
     if(best != nullptr)
     {
-      result.symbol = best->name;
+      result.symbol = best->display_name();
       result.offset = addr - best->value;
     }
   }

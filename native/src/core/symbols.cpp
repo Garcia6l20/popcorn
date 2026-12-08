@@ -90,7 +90,7 @@ auto machine::run_state::locate(address pc) const -> location
   location where{.pc = pc};
   if(auto const found = symbol_at(pc))
   {
-    where.symbol = symbols[found->first]->name;
+    where.symbol = symbols[found->first]->display_name();
     where.offset = found->second;
   }
   auto const holds = [pc](image::image const& loaded) {

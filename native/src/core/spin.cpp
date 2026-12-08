@@ -245,7 +245,7 @@ auto machine::run_state::spin_detail() const -> std::string
   auto        text = std::format("loop {:#010x}-{:#010x}", loop.head, loop.last);
   if(auto const found = symbol_at(loop.head))
   {
-    text += std::format(" in {}", symbols[found->first]->name);
+    text += std::format(" in {}", symbols[found->first]->display_name());
   }
   if(loop.reads.empty())
   {

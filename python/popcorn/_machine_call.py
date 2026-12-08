@@ -162,8 +162,19 @@ def call_signature(machine: Machine, fn: int | str | Symbol, entry: int) -> Sign
         if function is None or function.address != entry:
             function = info.functions_at.get(entry)
         if function is not None and function.address == entry:
-            return signature_of(info, function)
+            signature = signature_of(info, function)
+            return replace(signature, name=shown_name(machine, entry, signature.name))
     return Signature(name, None, I32_SLOT)
+
+
+def shown_name(machine: Machine, entry: int, fallback: str) -> str:
+    for image in reversed(machine._images):
+        location = image.locate(entry)
+        if not location.symbol or location.offset != 0 or location.symbol == fallback:
+            continue
+        if entry in image._demangled_values:
+            return location.symbol
+    return fallback
 
 
 def abi_at(machine: Machine, address: int) -> FloatAbi:

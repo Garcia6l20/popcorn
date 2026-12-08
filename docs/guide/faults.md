@@ -213,7 +213,7 @@ popcorn raises these exceptions, all exported from `popcorn`:
 | `ConfigError` | A description, option or argument is invalid. |
 | `MissingInput` | An image, a description source or an ST install is missing. |
 | `ImageError` | An image cannot be read or does not fit the memory map. |
-| `SymbolError` | A symbol or variable name is not in the loaded images. |
+| `SymbolError` | A symbol or variable name is not in the loaded images, or several symbols match it. |
 | `EmulationError` | A run, call or host access cannot complete. |
 | `FaultError` | A processor fault stopped a step that expected to finish, such as `boot_machine`. |
 | `BudgetExceeded` | An instruction budget ran out where a stop was expected, such as in `boot_machine`. `budget` is the budget given, `instructions` the count the run reached. |

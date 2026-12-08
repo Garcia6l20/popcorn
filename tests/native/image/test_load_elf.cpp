@@ -442,3 +442,19 @@ TEST_CASE("a clone with no original is found by its text and not by its function
         == "checked(unsigned long, unsigned long) [clone .constprop.0]");
   }
 }
+
+TEST_CASE("locate inside a C++ function of the firmware gives its demangled text")
+{
+  for(auto const* variable :
+      {"POPCORN_CXX_NAMES_DEBUG_ELF", "POPCORN_CXX_NAMES_NOLTO_ELF",
+       "POPCORN_CXX_NAMES_RELEASE_ELF"})
+  {
+    CAPTURE(variable);
+    auto const built = load_elf(cxx_names_path(variable));
+    auto const start = built.lookup("_ZN3app7sensors11read_sampleEm").value;
+    auto const loc   = built.locate(start + 2);
+    CHECK(loc.symbol == "app::sensors::read_sample(unsigned long)");
+    CHECK(loc.offset == 2);
+    CHECK(built.locate(built.lookup("c_twice").value + 2).symbol == "c_twice");
+  }
+}

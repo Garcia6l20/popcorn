@@ -13,7 +13,13 @@ from popcorn._enums import FloatAbi
 
 @dataclass(frozen=True, slots=True)
 class Location:
-    """Program location: address, then symbol and source position when known."""
+    """Program location: address, then symbol and source position when known.
+
+    `symbol` is the demangled name of a C++ symbol, `Symbol.name` of `Image.symbols` stays the ELF
+    name. `Machine.sym(location.symbol)` names the symbol, or raises with every candidate when
+    several share the text, such as the `D0` and `D1` destructors or two anonymous-namespace
+    functions of one name.
+    """
 
     pc: int
     symbol: str = ""
@@ -81,7 +87,7 @@ def symbol_of(native: _core.SymbolInfo) -> Symbol:
 class Image:
     """A firmware image, immutable, loadable into any number of machines."""
 
-    __slots__ = ("_elf", "_loaded", "_name", "_native", "_path")
+    __slots__ = ("_demangled_set", "_elf", "_loaded", "_name", "_native", "_path")
 
     def __init__(
         self,
@@ -98,6 +104,15 @@ class Image:
         self._elf = elf
         self._name = name
         self._loaded = loaded
+        self._demangled_set: frozenset[int] | None = None
+
+    @property
+    def _demangled_values(self) -> frozenset[int]:
+        """Values of the symbols that carry a demangled text, read from the immutable native
+        image once."""
+        if self._demangled_set is None:
+            self._demangled_set = frozenset(s.value for s in self._native.symbols() if s.demangled)
+        return self._demangled_set
 
     @property
     def native(self) -> _core.Image:

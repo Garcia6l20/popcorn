@@ -254,7 +254,10 @@ def stack_access(machine: Machine) -> tuple[Read32, Functions]:
             return None
 
     functions = Functions(
-        (s.name, s.value, s.size) for image in machine.images for s in image.symbols if s.function
+        (s.display_name, s.value, s.size)
+        for image in machine.images
+        for s in image.symbols
+        if s.function
     )
     return read32, functions
 

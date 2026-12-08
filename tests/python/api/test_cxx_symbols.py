@@ -7,10 +7,13 @@ import struct
 from pathlib import Path
 
 import popcorn
+import popcorn.trace
 import pytest
 from popcorn._image_view import ImageView
 from popcorn._machine_call import call_signature
 from popcorn._machine_events import Call, Return
+from popcorn.profiling._symbols import Names
+from popcorn.report import stop_report
 
 ROOT = Path(__file__).parents[3]
 CXX_PREBUILT = ROOT / "tests" / "firmware" / "image" / "prebuilt"
@@ -224,6 +227,17 @@ def test_call_takes_a_qualified_name_with_its_dwarf_signature(m33: popcorn.PartD
     assert caught.value.ambiguous
 
 
+def test_a_call_error_names_the_cxx_function_it_called(m33: popcorn.PartDescription) -> None:
+    m = cxx_machine(m33)
+    with pytest.raises(TypeError, match=r"^app::scale\(unsigned long, unsigned long\) takes 2 "):
+        asyncio.run(m.call("app::scale(unsigned long, unsigned long)", 1))
+    with pytest.raises(TypeError, match=r"^app::counter::bump\(unsigned long\) takes 1 "):
+        asyncio.run(m.call("app::counter::bump", 1, 2))
+    c = popcorn.Machine(m33, image=popcorn.Image.elf(C_ELF))
+    c.reset()
+    assert call_signature(c, "SystemInit", c.sym("SystemInit")).name == "SystemInit"
+
+
 def test_an_intercept_of_a_qualified_name_reads_typed_arguments(
     m33: popcorn.PartDescription,
 ) -> None:
@@ -239,6 +253,50 @@ def test_an_intercept_of_a_qualified_name_reads_typed_arguments(
     assert seen == [(1,)]
 
 
+def test_a_c_clone_is_called_by_the_name_dwarf_gives_it(u575: popcorn.PartDescription) -> None:
+    elf = ROOT / "examples" / "stm32u575" / "usb_cdc" / "prebuilt" / "usb_cdc.elf"
+    m = popcorn.Machine(u575, image=popcorn.Image.elf(elf))
+    entry = m.sym("edpt_disable.isra.0")
+    assert call_signature(m, "edpt_disable", entry).name == "edpt_disable"
+    assert call_signature(m, "edpt_disable.isra.0", entry).name == "edpt_disable"
+
+
+def test_the_shown_name_reads_the_symbols_of_an_image_once(
+    m33: popcorn.PartDescription, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    m = cxx_machine(m33)
+    entry = m.sym("app::counter::bump")
+    first = call_signature(m, "app::counter::bump", entry)
+    assert first.name == "app::counter::bump(unsigned long)"
+    reads: list[int] = []
+    original = popcorn.Image.symbols.fget
+    assert original is not None
+
+    def counting(self: popcorn.Image) -> tuple[popcorn.Symbol, ...]:
+        reads.append(1)
+        return original(self)
+
+    monkeypatch.setattr(popcorn.Image, "symbols", property(counting))
+    for _ in range(100):
+        assert call_signature(m, "app::counter::bump", entry).name == first.name
+    assert reads == []
+
+
+def test_an_intercept_error_names_the_cxx_function(m33: popcorn.PartDescription) -> None:
+    m = cxx_machine(m33)
+    errors: list[str] = []
+
+    def handler(call: Call) -> Return:
+        with pytest.raises(TypeError) as caught:
+            call.arg_f(0)
+        errors.append(str(caught.value))
+        return call.proceed()
+
+    m.intercept("app::sensors::read_sample", handler)
+    asyncio.run(m.run(budget=100_000))
+    assert errors == ["argument 0 of app::sensors::read_sample(unsigned long) is an integer"]
+
+
 def test_a_linker_symbol_at_the_start_of_a_variable_is_no_variable() -> None:
     view = ImageView([popcorn.Image.elf(C_ELF)])
     core_clock = view.var("SystemCoreClock")
@@ -246,6 +304,23 @@ def test_a_linker_symbol_at_the_start_of_a_variable_is_no_variable() -> None:
     for name in ("_sdata", "_edata", "_sbss"):
         with pytest.raises(popcorn.SymbolError, match="is not a module-scope variable"):
             view.var(name)
+
+
+def test_the_close_matches_of_a_variable_hold_only_variables_it_accepts() -> None:
+    view = ImageView([popcorn.Image.elf(C_ELF)])
+    with pytest.raises(popcorn.SymbolError) as caught:
+        view.var("_sdat")
+    assert "_sdata" not in caught.value.close_matches
+    assert "_edata" not in caught.value.close_matches
+    assert "_sidata" not in caught.value.close_matches
+    with pytest.raises(popcorn.SymbolError) as caught:
+        view.var("ctrl_blackou")
+    assert "ctrl_blackout.0" not in caught.value.close_matches
+    with pytest.raises(popcorn.SymbolError) as caught:
+        view.var("SystemCoreClok")
+    assert caught.value.close_matches[0] == "SystemCoreClock"
+    for entry in caught.value.close_matches:
+        assert view.var(entry).address
 
 
 def test_the_key_of_an_image_with_debug_information_is_tried_before_the_symbol_of_another(
@@ -274,3 +349,80 @@ def test_a_clone_takes_the_parameter_list_of_its_original(m33: popcorn.PartDescr
     m = cxx_machine(m33, "oz")
     with pytest.raises(TypeError):
         asyncio.run(m.call("_ZL7checkedmm.constprop.0", 5))
+
+
+def test_a_stop_in_a_cxx_function_names_it_by_its_demangled_text(
+    m33: popcorn.PartDescription,
+) -> None:
+    m = cxx_machine(m33)
+    stop = asyncio.run(m.run(until="app::counter::bump", budget=100_000))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert stop.location.symbol == "app::counter::bump(unsigned long)"
+    assert m.sym(stop.location.symbol) == m.where().pc
+    assert m.locate(m.where().pc).symbol == "app::counter::bump(unsigned long)"
+    assert m.symbols["_ZN3app7counter4bumpEm"].name == "_ZN3app7counter4bumpEm"
+
+
+def test_a_backtrace_from_a_cxx_function_shows_demangled_frames(
+    m33: popcorn.PartDescription,
+) -> None:
+    m = cxx_machine(m33)
+    stop = asyncio.run(m.run(until="app::sensors::read_sample", budget=100_000))
+    report = stop_report(m, stop)
+    names = [frame.location.symbol for frame in report.frames]
+    assert names[:2] == ["app::sensors::read_sample(unsigned long)", "Reset_Handler"]
+    assert "app::sensors::read_sample(unsigned long)" in report.text()
+    assert "_ZN3app7sensors" not in report.text()
+
+
+def test_the_two_constructors_at_one_address_show_one_text(m33: popcorn.PartDescription) -> None:
+    m = cxx_machine(m33)
+    c1, c2 = m.sym("_ZN3app6widgetC1Em"), m.sym("_ZN3app6widgetC2Em")
+    assert c1 == c2
+    assert m.locate(c1 + 2).symbol == "app::widget::widget(unsigned long)"
+    names = Names(m.images, m.description)
+    assert names.function(c1 + 2) == ("app::widget::widget(unsigned long)", c1)
+
+
+def test_a_profile_names_cxx_functions_by_their_demangled_text(
+    m33: popcorn.PartDescription,
+) -> None:
+    m = cxx_machine(m33)
+    with m.profile("hotspots") as profile:
+        asyncio.run(m.run(budget=100_000))
+    text = profile.report().text()
+    assert "app::counter::bump(unsigned long)" in text
+    assert "_ZN3app" not in text
+
+
+def test_a_trace_names_a_call_by_its_demangled_text(
+    m33: popcorn.PartDescription, tmp_path: Path
+) -> None:
+    m = cxx_machine(m33)
+    path = tmp_path / "calls.pctr"
+    m.intercept("app::counter::bump", lambda call: call.proceed())
+    with m.trace([popcorn.trace.TraceKind.CALL], path):
+        asyncio.run(m.run(budget=100_000))
+    calls = [
+        record for record in popcorn.trace.read(path) if isinstance(record, popcorn.trace.Call)
+    ]
+    assert [call.symbol for call in calls] == ["app::counter::bump(unsigned long)"]
+
+
+def test_fn_ptr_of_a_cxx_variable_names_it_by_its_demangled_text(
+    m33: popcorn.PartDescription,
+) -> None:
+    m = cxx_machine(m33)
+    with pytest.raises(TypeError, match=r"app::counter::ticks is not a function symbol") as caught:
+        m.fn_ptr("app::counter::ticks")
+    assert "m.sym('_ZN3app7counter5ticksE')" in str(caught.value)
+
+
+def test_a_frame_return_names_the_cxx_function_by_its_demangled_text(
+    m33: popcorn.PartDescription,
+) -> None:
+    m = cxx_machine(m33)
+    asyncio.run(m.run(until="app::counter::bump", budget=100_000))
+    stop = asyncio.run(m.run(until=popcorn.FrameReturn(), budget=100_000))
+    assert stop.reason is popcorn.StopReason.RETURNED
+    assert stop.detail == "app::counter::bump(unsigned long) returned"

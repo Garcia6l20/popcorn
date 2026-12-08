@@ -455,3 +455,25 @@ TEST_CASE("close matches keep the five nearest names in order across a tie at th
         == std::vector<std::string>{"ns::f", "ns::fa", "ns::fb", "ns::fc", "ns::fd"});
   }
 }
+
+TEST_CASE("locate names a C++ symbol by its demangled text and keeps the offset")
+{
+  image img;
+  img.symbols.push_back(
+      make_cxx("_ZN3app7counter4bumpEm", "app::counter::bump(unsigned long)", 0x1000));
+  img.symbols.push_back(make_symbol("c_twice", 0x1010, 4, symbol_kind::function, true));
+  auto const loc = img.locate(0x1002);
+  CHECK(loc.symbol == "app::counter::bump(unsigned long)");
+  CHECK(loc.offset == 2);
+  CHECK(img.locate(0x1012).symbol == "c_twice");
+}
+
+TEST_CASE("locate names the two constructors at one address by one text")
+{
+  image img;
+  img.symbols.push_back(
+      make_cxx("_ZN3app6widgetC1Em", "app::widget::widget(unsigned long)", 0x1000));
+  img.symbols.push_back(
+      make_cxx("_ZN3app6widgetC2Em", "app::widget::widget(unsigned long)", 0x1000));
+  CHECK(img.locate(0x1002).symbol == "app::widget::widget(unsigned long)");
+}

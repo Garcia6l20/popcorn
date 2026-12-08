@@ -1471,8 +1471,9 @@ class Machine:
             kinds: The kinds of record to write.
             path: The `.pctr` file to create.
             ranges: Address ranges to trace, all by default.
-            functions: Names of functions to trace, resolved as `Machine.sym` does, all by
-                default.
+            functions: Names of functions to trace, in the forms `Machine.sym` takes, all by
+                default. A name that two loaded images hold in one form resolves to the first
+                loaded image.
 
         Raises:
             ConfigError: A kind is not selectable, or a range is invalid.
@@ -1779,7 +1780,7 @@ class Machine:
         symbol = function if isinstance(function, Symbol) else self._symbol(function, image)
         if not symbol.function:
             raise TypeError(
-                f"{symbol.name} is not a function symbol: for a routine without"
+                f"{symbol.display_name} is not a function symbol: for a routine without"
                 f" `.type {symbol.name}, %function` use m.sym({symbol.name!r})"
             )
         return symbol.value | 1

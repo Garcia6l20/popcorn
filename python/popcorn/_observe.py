@@ -68,8 +68,9 @@ class MachineCoverage:
         unmodelled: bool = False,
     ) -> None:
         """Start counting over `ranges` and the code of `functions`, every executable segment
-        of the loaded and symbols-only images when both are None. A function name is resolved as
-        `Machine.sym` does. Enabling again adds ranges.
+        of the loaded and symbols-only images when both are None. A function name takes the forms
+        `Machine.sym` takes, and a name that two loaded images hold in one form resolves to the
+        first loaded image. Enabling again adds ranges.
 
         With `unmodelled`, the CPU accesses to registers no model implements are counted per
         accessing instruction too, and `collect()` carries them in `CoverageGroup.unmodelled`.

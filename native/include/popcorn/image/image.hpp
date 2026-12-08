@@ -185,7 +185,8 @@ struct POPCORN_API image
    * @brief Locates an address: the function or object containing it, and the line of the row
    *        with the greatest address not above @p addr, as addr2line does.
    * @param addr Guest address.
-   * @return The location, symbol and file empty when unknown. Its views point into this image.
+   * @return The location, symbol and file empty when unknown. The symbol is the demangled text of
+   * a C++ symbol. Its views point into this image.
    */
   [[nodiscard]] auto locate(address addr) const -> location;
 

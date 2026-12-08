@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
@@ -189,27 +191,48 @@ def _share(part: int, whole: int) -> str:
     return f"{100 * _tables.ratio(part, whole):5.1f}%"
 
 
+NAME_COLUMN = 36
+WHERE_COLUMN = 32
+NAME_LIMIT = 100
+
+
+def _column(texts: Iterable[str], least: int) -> int:
+    return min(max([least, *(len(text) for text in texts)]), NAME_LIMIT)
+
+
 def _hotspot_lines(hotspots: Hotspots, total: int) -> list[str]:
+    shown = hotspots.functions[:TOP]
+    width = _column((row.name for row in shown), NAME_COLUMN)
     lines = [
         "",
         "== hotspots ==",
-        f"{'function':<36} {'self':>12} {'self%':>6} {'inclusive':>12} {'incl%':>6} {'calls':>9}",
+        f"{'function':<{width}} {'self':>12} {'self%':>6} {'inclusive':>12} {'incl%':>6} "
+        f"{'calls':>9}",
     ]
     lines += [
-        f"{row.name[:36]:<36} {row.self:>12,} {_share(row.self, total)} "
+        f"{row.name[:width]:<{width}} {row.self:>12,} {_share(row.self, total)} "
         + (
             f"{row.inclusive:>12,} {_share(row.inclusive, total)}"
             if row.inclusive
             else f"{'-':>12} {'-':>6}"
         )
         + f" {row.calls:>9,}"
-        for row in hotspots.functions[:TOP]
+        for row in shown
     ]
     lines.append(
         f"calls {hotspots.calls:,}, returns with no frame {hotspots.unmatched_returns:,}, "
         f"calls past the depth limit {hotspots.deep_calls:,}"
     )
     return lines
+
+
+def _where(location: str, width: int) -> str:
+    if len(location) <= width:
+        return location
+    name, plus, offset = location.rpartition("+")
+    if not plus or not re.fullmatch(r"0x[0-9a-f]+", offset):
+        return location[:width]
+    return name[: max(width - len(offset) - 1, 0)] + plus + offset
 
 
 def _sleep_lines(sleep: Sleep) -> list[str]:
@@ -262,17 +285,19 @@ def _peripheral_lines(peripherals: Peripherals) -> list[str]:
 
 
 def _loop_lines(loops: Loops) -> list[str]:
+    shown = loops.loops[:TOP]
+    width = _column((row.location for row in shown), WHERE_COLUMN)
     lines = [
         "",
         f"== loops (runs of at least {loops.min_passes} identical passes) ==",
-        f"{'head':<10} {'where':<32} {'runs':>7} {'passes':>10} {'time':>13} "
+        f"{'head':<10} {'where':<{width}} {'runs':>7} {'passes':>10} {'time':>13} "
         f"{'share':>6}  ended by",
     ]
-    for row in loops.loops[:TOP]:
+    for row in shown:
         enders = ", ".join(f"{name} {count}" for name, count in row.enders.items())
         lines.append(
-            f"{row.head:#010x} {row.location[:32]:<32} {row.runs:>7,} {row.passes:>10,} "
-            f"{_ms(row.time_ps):>13} {100 * row.share:5.1f}%  {enders}"
+            f"{row.head:#010x} {_where(row.location, width):<{width}} {row.runs:>7,} "
+            f"{row.passes:>10,} {_ms(row.time_ps):>13} {100 * row.share:5.1f}%  {enders}"
         )
     return lines
 

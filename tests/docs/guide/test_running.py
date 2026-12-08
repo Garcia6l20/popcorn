@@ -7,6 +7,7 @@ from popcorn import StopReason
 from popcorn.units import ms
 
 ELF = Path(__file__).parents[3] / "examples/stm32u575/gpio/prebuilt/gpio_button.elf"
+CXX_ELF = Path(__file__).parents[3] / "tests/firmware/image/prebuilt/cxx-names-debug.elf"
 
 # --8<-- [start:describe]
 BUTTON = popcorn.MachineDescription(
@@ -22,6 +23,52 @@ def button() -> popcorn.MachineDescription:
 
 
 # --8<-- [end:describe]
+
+
+# --8<-- [start:symbols_machine]
+CXX = popcorn.MachineDescription(
+    part="STM32U575QGIx",
+    images=[popcorn.Elf(CXX_ELF)],
+)
+
+
+@popcorn.pytest.machine
+def cxx() -> popcorn.MachineDescription:
+    return CXX
+
+
+# --8<-- [end:symbols_machine]
+
+
+async def test_a_c_plus_plus_symbol_takes_three_names(cxx: popcorn.Machine) -> None:
+    # --8<-- [start:symbols]
+    from popcorn import StopReason
+    from popcorn.units import ms
+
+    bump = cxx.sym("_ZN3app7counter4bumpEm")
+    assert cxx.sym("app::counter::bump(unsigned long)") == bump
+    assert cxx.sym("app::counter::bump") == bump
+
+    try:
+        cxx.sym("app::scale")
+    except popcorn.SymbolError as error:
+        assert error.ambiguous
+        assert error.close_matches == (
+            "app::scale(unsigned long)",
+            "app::scale(unsigned long, unsigned long)",
+            "app::scale(unsigned char)",
+        )
+    else:
+        raise AssertionError("app::scale names three functions")
+    assert cxx.sym("app::scale(unsigned long, unsigned long)") == cxx.sym("_ZN3app5scaleEmm")
+
+    ticks = cxx.var("app::counter::ticks")
+    assert ticks.address == cxx.sym("_ZN3app7counter5ticksE")
+
+    stop = await cxx.run(until="app::counter::bump", for_=ms(1))
+    assert stop.reason is StopReason.ADDRESS
+    assert stop.location.symbol == "app::counter::bump(unsigned long)"
+    # --8<-- [end:symbols]
 
 
 async def test_run_until_a_symbol(button: popcorn.Machine) -> None:

@@ -12,7 +12,8 @@ configured the pin.
 ```
 
 `machine.intercept(fn, handler)` stops each call of `fn` at its first instruction and runs
-`handler(call)`. `fn` is a symbol name, a `Symbol` or an address. Without a handler the call is a
+`handler(call)`. `fn` is a symbol name, a `Symbol` or an address. A C++ name takes the forms listed in
+[Symbol names](running.md#symbol-names). Without a handler the call is a
 decorator. The handler returns one of:
 
 - `call.proceed()` runs the function.

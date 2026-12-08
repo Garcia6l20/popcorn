@@ -164,7 +164,7 @@ def find_variable(images: Sequence[Image], name: str) -> tuple[Image, DebugInfo,
     except SymbolError as error:
         if error.ambiguous or not images:
             raise
-        close = _close_variables(name, images, infos)
+        close = _close_variables(name, infos)
         raise SymbolError(
             f"no variable {name} in the loaded images, close matches: {', '.join(close)}",
             name=name,
@@ -185,11 +185,12 @@ def find_variable(images: Sequence[Image], name: str) -> tuple[Image, DebugInfo,
     return image, info, variable
 
 
-def _close_variables(
-    name: str, images: Sequence[Image], infos: Sequence[tuple[Image, DebugInfo]]
-) -> list[str]:
+def _close_variables(name: str, infos: Sequence[tuple[Image, DebugInfo]]) -> list[str]:
     known = {
-        symbol.display_name for image in images for symbol in image.symbols if not symbol.function
+        symbol.display_name
+        for image, info in infos
+        for symbol in image.symbols
+        if not symbol.function and symbol.size != 0 and symbol.value in info.variables_at
     }
     known.update(key for _, info in infos for key in info.variables)
     return difflib.get_close_matches(name, sorted(known), n=5)
