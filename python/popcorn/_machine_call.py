@@ -159,8 +159,8 @@ def call_signature(machine: Machine, fn: int | str | Symbol, entry: int) -> Sign
     name = fn if isinstance(fn, str) else fn.name if isinstance(fn, Symbol) else f"{fn:#x}"
     for info in reversed(machine._debug_infos()):
         function = info.functions.get(name) if isinstance(fn, str | Symbol) else None
-        if function is None:
-            function = next((f for f in info.functions.values() if f.address == entry), None)
+        if function is None or function.address != entry:
+            function = info.functions_at.get(entry)
         if function is not None and function.address == entry:
             return signature_of(info, function)
     return Signature(name, None, I32_SLOT)

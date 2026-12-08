@@ -1802,12 +1802,20 @@ class Machine:
         """A module-scope variable of the loaded ELF images, typed from their DWARF, the last
         loaded first, or of the image named `image` alone.
 
+        A name is a key of `DebugInfo.variables`, a C name or a mangled C++ name, or any form
+        `sym` takes for the symbol at the variable's address, such as
+        `app::sensors::sample_count`. A C++ variable carries its namespaces and classes in its
+        name. An ELF symbol that is no module-scope variable of its image's DWARF, such as a
+        function, a linker symbol of size 0 or a local static, raises SymbolError, and so does
+        one of an image without debug information.
+
         Its reads and writes follow `mem`: parked or from a callback, and through
         `m.ref.var(name, image)` while the machine is busy.
 
         Raises:
-            SymbolError: No loaded image declares the variable, with close matches, or no
-                image is named `image`.
+            SymbolError: No loaded image declares the variable, with close matches, several
+                symbols have the name, `ambiguous` true, the symbol has no debug information, or
+                no image is named `image`.
         """
         _, info, variable = find_variable(self._selected(image), name)
         return Var(self._memory, info, variable.type, variable.address, name)
@@ -1967,7 +1975,11 @@ class Machine:
         stop left it, and the next `run`, `step` or free run applies the reset.
 
         Args:
-            fn: Function address, symbol or name.
+            fn: Function address, symbol or name, a name as `sym` takes it. The parameters and
+                the result come from the DWARF of the function at that address, found by the
+                address when no entry of `DebugInfo.functions` has the name, or the entry sits at
+                another address. A clone such as `checked.constprop.0` has the parameter list of
+                the function it was cloned from, whatever the code takes.
             args: Arguments in declaration order.
             returns: Result kind of a function without DWARF.
             budget: Stop the call with BUDGET past this many instructions, `default_budget`

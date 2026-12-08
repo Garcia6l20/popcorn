@@ -1546,6 +1546,7 @@ class Refs:
         loaded image first, or the image named `image` alone.
 
         Raises:
-            SymbolError: No loaded image declares the variable, or no image is named `image`.
+            SymbolError: No loaded image declares the variable, several symbols have the name,
+                the symbol has no debug information, or no image is named `image`.
         """
         return VarRef(self._owner, self._variable(name, image))
