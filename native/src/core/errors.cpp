@@ -64,9 +64,15 @@ auto describe(
   return text;
 }
 
-auto describe_symbol(std::string const& name, std::vector<std::string> const& close_matches)
-    -> std::string
+auto describe_symbol(
+    std::string const&              name,
+    std::vector<std::string> const& close_matches,
+    bool                            ambiguous) -> std::string
 {
+  if(ambiguous)
+  {
+    return std::format("several symbols match {}: {}", name, join(close_matches));
+  }
   if(close_matches.empty())
   {
     return std::format("unknown symbol {}", name);
@@ -124,9 +130,9 @@ auto image_error::region() const noexcept -> std::string const&
   return region_;
 }
 
-symbol_error::symbol_error(std::string name, std::vector<std::string> close_matches)
-    : error(describe_symbol(name, close_matches)), name_(std::move(name)),
-      close_matches_(std::move(close_matches))
+symbol_error::symbol_error(std::string name, std::vector<std::string> close_matches, bool ambiguous)
+    : error(describe_symbol(name, close_matches, ambiguous)), name_(std::move(name)),
+      close_matches_(std::move(close_matches)), ambiguous_(ambiguous)
 {}
 
 auto symbol_error::name() const noexcept -> std::string const&
@@ -137,6 +143,11 @@ auto symbol_error::name() const noexcept -> std::string const&
 auto symbol_error::close_matches() const noexcept -> std::vector<std::string> const&
 {
   return close_matches_;
+}
+
+auto symbol_error::ambiguous() const noexcept -> bool
+{
+  return ambiguous_;
 }
 
 fault_error::fault_error(location where, fault_info fault)

@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING, override
 from popcorn._constants import Constants
 from popcorn._dwarf_views import Var
 from popcorn._errors import ImageError, SymbolError
+from popcorn._image import symbol_of
 
 if TYPE_CHECKING:
-    from popcorn._image import Image
+    from popcorn._image import Image, Symbol
     from popcorn.image.dwarf import DebugInfo, Variable
 
 
@@ -115,6 +116,30 @@ def selected_images(images: Sequence[Image], name: str | None) -> list[Image]:
             close_matches=names,
         )
     return chosen
+
+
+EXACT, DEMANGLED, QUALIFIED = 0, 1, 2
+
+
+def resolve_symbol(images: Sequence[Image], name: str) -> tuple[Image, Symbol]:
+    """The symbol `name` names in `images`, the last loaded image first within each form.
+
+    A name is tried as the exact ELF name over every image, then as the demangled text over
+    every image, then as the qualified name without parameters. The first image whose form
+    matches decides, and an ambiguity there is raised at once.
+
+    Raises:
+        SymbolError: No image has the name, with the close matches of the last image, or several
+            symbols of the deciding image have it.
+    """
+    for tier in (EXACT, DEMANGLED, QUALIFIED):
+        for image in reversed(images):
+            found = image.native.find(name, tier)
+            if found is not None:
+                return image, symbol_of(found)
+    if not images:
+        raise SymbolError(f"no image loaded to look up {name}", name=name)
+    return images[-1], images[-1].lookup(name)
 
 
 def find_variable(images: Sequence[Image], name: str) -> tuple[Image, DebugInfo, Variable]:

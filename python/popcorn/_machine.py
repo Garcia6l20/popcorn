@@ -45,7 +45,6 @@ from popcorn._errors import (
     MachineBusy,
     MachineRunning,
     ModelError,
-    SymbolError,
 )
 from popcorn._hooks import (
     CallbackTable,
@@ -67,7 +66,13 @@ from popcorn._hooks import (
 )
 from popcorn._host import watch_logs
 from popcorn._image import Image, Location, Symbol, location_of
-from popcorn._image_view import ImageView, debug_infos, find_variable, selected_images
+from popcorn._image_view import (
+    ImageView,
+    debug_infos,
+    find_variable,
+    resolve_symbol,
+    selected_images,
+)
 from popcorn._machine_checks import (
     AttachedDevice,
     checked_audio,
@@ -1466,7 +1471,8 @@ class Machine:
             kinds: The kinds of record to write.
             path: The `.pctr` file to create.
             ranges: Address ranges to trace, all by default.
-            functions: Names of functions to trace, all by default.
+            functions: Names of functions to trace, resolved as `Machine.sym` does, all by
+                default.
 
         Raises:
             ConfigError: A kind is not selectable, or a range is invalid.
@@ -1528,7 +1534,7 @@ class Machine:
 
         Args:
             analyses: Analyses to run, `popcorn.profiling.Analysis` values or their names.
-            milestones: Symbols of the loaded images, resolved as `sym` does, or addresses in
+            milestones: Symbols of the loaded images, in any form `sym` takes, or addresses in
                 the 32-bit address space.
 
         Raises:
@@ -1728,9 +1734,20 @@ class Machine:
         pair define. A function's address has bit 0 clear, `fn_ptr` gives the value a function
         pointer holds.
 
+        A name takes three forms: the ELF name (`_ZN3app7counter4bumpEm`, `main`), the demangled
+        text of a C++ symbol (`app::counter::bump(unsigned long)`) and its qualified name without
+        parameters (`app::counter::bump`). The ELF name in any image beats the demangled text in
+        any image, and that beats the qualified name. Within one form the last loaded image that
+        matches decides. Several overloads share a qualified name: it is ambiguous, and the
+        demangled text of one picks it. Constructors and destructors that the compiler emits at one
+        address, such as `C1` and `C2`, count as one match. A clone such as `foo() [clone .isra.0]`
+        is found by its raw name or its full text, never by `foo`. The `.lto_priv.N` suffix a link
+        adds is part of the ELF name only.
+
         Raises:
-            SymbolError: No loaded image has the name, with close matches, or no image is named
-                `image`, with the image names.
+            SymbolError: No loaded image has the name, with close matches, or several symbols of
+                the deciding image have it, `ambiguous` true and every match in `close_matches`,
+                or no image is named `image`, with the image names.
         """
         return self._symbol(name, image).value
 
@@ -1742,7 +1759,7 @@ class Machine:
             await m.call("HAL_DMA_RegisterCallback", handle, 0, m.fn_ptr("on_done"))
 
         Reads the loaded images only, never the machine: works parked or running, from any
-        thread. A name is looked up as `sym` does, the last loaded image first, or in the image
+        thread. A name takes the forms `sym` documents, in the loaded images or in the image
         named `image`.
 
         A routine defined in assembly without `.type name, %function` is STT_NOTYPE and raises
@@ -1750,8 +1767,8 @@ class Machine:
         use `m.sym(name)` for it, with bit 0 as the assembler set it.
 
         Raises:
-            SymbolError: No loaded image has the name, with close matches, or no image is named
-                `image`.
+            SymbolError: No loaded image has the name, with close matches, several symbols match
+                it, or no image is named `image`.
             TypeError: The symbol is not a function, STT_FUNC, or `function` is an address.
         """
         if not isinstance(cast(object, function), str | Symbol):
@@ -1768,13 +1785,7 @@ class Machine:
         return symbol.value | 1
 
     def _symbol(self, name: str, image: str | None = None) -> Symbol:
-        missing: SymbolError | None = None
-        for one in reversed(self._selected(image)):
-            try:
-                return one.lookup(name)
-            except SymbolError as error:
-                missing = missing or error
-        raise missing or SymbolError(f"no image loaded to look up {name}", name=name)
+        return resolve_symbol(self._selected(image), name)[1]
 
     def _selected(self, image: str | None) -> list[Image]:
         return selected_images(self._images, image)
@@ -2045,9 +2056,10 @@ class Machine:
         The intercept takes effect at once, translated code included, and every call it sees
         goes to `intercept_log(fn)`. The handler runs sync at the function's first instruction
         and may read the machine; an exception it raises reaches the run with its traceback.
+        A name in `fn` takes the forms `sym` documents.
 
         Raises:
-            SymbolError: `fn` names no symbol.
+            SymbolError: `fn` names no symbol, or several symbols match it.
             MachineRunning: The machine is busy, outside its handlers.
         """
         if handler is None:
@@ -2186,7 +2198,7 @@ class Machine:
         An address inside a peripheral window that no register covers is not watched yet.
 
         Args:
-            target: Address or symbol to watch.
+            target: Address or symbol to watch, a name taking the forms `sym` documents.
             size: Bytes to watch.
             kind: Which accesses to watch.
             handler: Called with each `WatchHit`, a hit stops the run when omitted.
@@ -2220,7 +2232,7 @@ class Machine:
     ) -> Probe:
         """Count the core's arrivals at an address or symbol, natively, with no handler and no
         GIL: `Probe.count`, `Probe.first_at`, `await Probe.hit(within=)`. It never stops the
-        run.
+        run. A name takes the forms `sym` documents.
 
             boot = m.probe("app_entry")
             await flasher.run()
@@ -2447,10 +2459,11 @@ class Machine:
     def address_of(self, target: int | str | Symbol) -> int:
         """Address of a target: an address as is, a symbol, or a symbol name.
 
-        A name is looked up in the loaded images, the last loaded first.
+        A name takes the forms `sym` documents: the ELF name, the demangled text and the
+        qualified name.
 
         Raises:
-            SymbolError: No loaded image has the name.
+            SymbolError: No loaded image has the name, or several symbols match it.
         """
         if isinstance(target, int):
             return target
@@ -2469,7 +2482,8 @@ class Machine:
         """Run on the machine's thread until a stop. The event loop is free meanwhile.
 
         Args:
-            until: Stop with ADDRESS before executing this address or symbol. A run starting
+            until: Stop with ADDRESS before executing this address or symbol, a name taking the
+                forms `sym` documents. A run starting
                 at it executes at least one instruction first, so a repeated
                 `run(until=hook)` goes on to the next hit, as a debugger's continue. An
                 interrupt pending at the start runs its handler first: a handler returning to

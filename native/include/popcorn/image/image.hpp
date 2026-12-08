@@ -36,6 +36,17 @@ struct segment
   friend auto operator==(segment const&, segment const&) -> bool = default;
 };
 
+/** @brief Form of the name a symbol is looked up by, in the order lookup tries them. */
+enum class lookup_tier
+{
+  /** @brief The exact ELF name, `symbol::name`. */
+  exact,
+  /** @brief The demangled text, `symbol::demangled`. */
+  demangled,
+  /** @brief The scope and name without parameters, `app::counter::bump`. */
+  qualified,
+};
+
 /** @brief Kind of a symbol. */
 enum class[[= reflex::derive{reflex::Format}]] symbol_kind
 {
@@ -146,13 +157,29 @@ struct POPCORN_API image
   std::uint16_t elf_machine{};
 
   /**
-   * @brief Looks a symbol up by exact name.
-   * @param name Symbol name.
+   * @brief Looks a symbol up by name: tries the exact name, then the demangled text, then the
+   *        qualified name without parameters, see find().
+   * @param name ELF name, demangled text or qualified name.
    * @return The symbol.
-   * @throws symbol_error when no symbol has that name, with the closest names, or when
-   * several symbols have it and none is the single global one, with every match.
+   * @throws symbol_error when no symbol matches, with the closest names, or when several do, with
+   * every match, `ambiguous()` true.
    */
   [[nodiscard]] auto lookup(std::string_view name) const -> symbol const&;
+
+  /**
+   * @brief Looks a symbol up by one form of its name.
+   * @param name Name to match.
+   * @param tier Form of the name: the exact ELF name, the demangled text, or the qualified name
+   *        without parameters. Of the exact name, one global symbol out of several of that name
+   *        is the match. Of the other two, symbols at one address with one demangled text, such
+   *        as the `C1` and `C2` constructors, are one match and the global one, then the smaller
+   *        raw name, represents them.
+   * @return The symbol, null when none matches.
+   * @throws symbol_error with `ambiguous()` true when several symbols match, naming each by its
+   * demangled text when unique among them, else its raw name, else the raw name with its address
+   * as `name@0x08000040`.
+   */
+  [[nodiscard]] auto find(std::string_view name, lookup_tier tier) const -> symbol const*;
 
   /**
    * @brief Locates an address: the function or object containing it, and the line of the row

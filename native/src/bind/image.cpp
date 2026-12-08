@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <ranges>
+#include <stdexcept>
 #include <utility>
 
 namespace popcorn::bind
@@ -87,6 +89,16 @@ auto image::symbols() const -> std::vector<symbol_info>
 auto image::lookup(std::string const& name) const -> symbol_info
 {
   return info(image_.lookup(name));
+}
+
+auto image::find(std::string const& name, int tier) const -> std::optional<symbol_info>
+{
+  if(tier < 0 or tier > 2)
+  {
+    throw std::invalid_argument{"tier is 0, 1 or 2"};
+  }
+  auto const* found = image_.find(name, static_cast<popcorn::image::lookup_tier>(tier));
+  return found == nullptr ? std::nullopt : std::optional{info(*found)};
 }
 
 auto image::locate(address addr) const -> location_info

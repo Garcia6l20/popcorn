@@ -104,13 +104,26 @@ public:
       -> std::vector<symbol_info>;
 
   /**
-   * @brief Looks a symbol up by exact name.
+   * @brief Looks a symbol up by exact name, demangled text or qualified name.
    * @param name Symbol name.
    * @throws symbol_error when none or several match.
    */
   [[= py::doc{
-      "Symbol of that exact name, SymbolError with close matches when absent."}]] [[nodiscard]] auto
+      "Symbol of that exact name, demangled text or qualified name, SymbolError with close matches "
+      "when absent or with every match when ambiguous."}]] [[nodiscard]] auto
       lookup(std::string const& name) const -> symbol_info;
+
+  /**
+   * @brief Looks a symbol up by one form of its name.
+   * @param name Name to match.
+   * @param tier 0 for the exact name, 1 for the demangled text, 2 for the qualified name.
+   * @return The symbol, empty when none matches.
+   * @throws symbol_error when several match.
+   */
+  [[= py::doc{
+      "Symbol matching `name` in one tier, 0 exact, 1 demangled text, 2 qualified name, None when "
+      "none does, SymbolError when several do."}]] [[nodiscard]] auto
+      find(std::string const& name, int tier) const -> std::optional<symbol_info>;
 
   /**
    * @brief Locates an address in this image alone.

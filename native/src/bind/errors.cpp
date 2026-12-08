@@ -110,7 +110,8 @@ void translate(std::exception_ptr const& thrown)
   catch(symbol_error const& e)
   {
     raise(
-        "SymbolError", e, nb::arg("name") = e.name(), nb::arg("close_matches") = e.close_matches());
+        "SymbolError", e, nb::arg("name") = e.name(), nb::arg("close_matches") = e.close_matches(),
+        nb::arg("ambiguous") = e.ambiguous());
   }
   catch(fault_error const& e)
   {

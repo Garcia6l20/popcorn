@@ -86,21 +86,25 @@ private:
   std::string region_;
 };
 
-/** @brief A symbol lookup found no exact match. */
+/** @brief A symbol lookup found no match, or several. */
 class POPCORN_API symbol_error : public error
 {
 public:
   /**
    * @brief Constructs a symbol_error.
    * @param name Symbol that was looked up.
-   * @param close_matches Candidate names close to @p name, closest first.
+   * @param close_matches Candidate names close to @p name, closest first, or every match when
+   *        @p ambiguous.
+   * @param ambiguous Whether several symbols match @p name.
    */
-  symbol_error(std::string name, std::vector<std::string> close_matches);
+  symbol_error(std::string name, std::vector<std::string> close_matches, bool ambiguous = false);
 
   /** @brief Symbol that was looked up. */
   [[nodiscard]] auto name() const noexcept -> std::string const&;
-  /** @brief Candidate names close to name(), closest first. */
+  /** @brief Candidate names close to name(), closest first, or every match when ambiguous(). */
   [[nodiscard]] auto close_matches() const noexcept -> std::vector<std::string> const&;
+  /** @brief Whether several symbols match name(). */
+  [[nodiscard]] auto ambiguous() const noexcept -> bool;
 
   /** @brief Destroys the error. Declared out-of-line: the key function pins the vtable. */
   ~symbol_error() override;
@@ -108,6 +112,7 @@ public:
 private:
   std::string              name_;
   std::vector<std::string> close_matches_;
+  bool                     ambiguous_;
 };
 
 /** @brief The emulated engine failed outside a fault or a budget, such as during setup. */

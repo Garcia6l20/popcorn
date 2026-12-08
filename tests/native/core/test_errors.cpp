@@ -60,6 +60,25 @@ TEST_CASE("symbol_error omits the close-matches clause when there are none")
   CHECK_FALSE(contains(e, "close matches"));
 }
 
+TEST_CASE("symbol_error says several symbols match and lists them when ambiguous")
+{
+  popcorn::symbol_error const e{
+      "app::scale", {"app::scale(int)", "app::scale(long)"},
+       true
+  };
+  CHECK(e.ambiguous());
+  CHECK(e.close_matches() == std::vector<std::string>{"app::scale(int)", "app::scale(long)"});
+  CHECK(contains(e, "several symbols match app::scale: app::scale(int), app::scale(long)"));
+  CHECK_FALSE(contains(e, "unknown symbol"));
+}
+
+TEST_CASE("symbol_error is not ambiguous by default")
+{
+  popcorn::symbol_error const e{"HAL_Mystery", {"HAL_Delay"}};
+  CHECK_FALSE(e.ambiguous());
+  CHECK(contains(e, "unknown symbol HAL_Mystery"));
+}
+
 TEST_CASE("emulation_error carries a plain message")
 {
   popcorn::emulation_error const e{"engine is closed"};

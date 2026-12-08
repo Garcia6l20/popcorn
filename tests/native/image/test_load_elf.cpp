@@ -340,3 +340,105 @@ TEST_CASE("load_elf leaves the symbols of a C image without a demangled name")
     CHECK(sym.demangled.empty());
   }
 }
+
+namespace
+{
+using popcorn::image::lookup_tier;
+
+auto found_by(image const& built, std::string_view name, lookup_tier tier)
+    -> popcorn::image::symbol const&
+{
+  auto const* const found = built.find(name, tier);
+  REQUIRE(found != nullptr);
+  return *found;
+}
+
+auto ambiguous_entries(image const& built, std::string_view name) -> std::vector<std::string>
+{
+  try
+  {
+    std::ignore = built.lookup(name);
+  }
+  catch(popcorn::symbol_error const& err)
+  {
+    CHECK(err.ambiguous());
+    return err.close_matches();
+  }
+  FAIL("expected symbol_error");
+  return {};
+}
+}
+
+TEST_CASE("find by demangled text and qualified name returns the symbol of the raw name")
+{
+  for(auto const* variable :
+      {"POPCORN_CXX_NAMES_DEBUG_ELF", "POPCORN_CXX_NAMES_NOLTO_ELF",
+       "POPCORN_CXX_NAMES_RELEASE_ELF"})
+  {
+    CAPTURE(variable);
+    auto const built = load_elf(cxx_names_path(variable));
+    auto const value = [&](std::string_view raw) { return built.lookup(raw).value; };
+    CHECK(
+        found_by(built, "app::sensors::sample_count", lookup_tier::demangled).value
+        == value("_ZN3app7sensors12sample_countE"));
+    CHECK(
+        found_by(built, "app::sensors::read_sample", lookup_tier::qualified).value
+        == value("_ZN3app7sensors11read_sampleEm"));
+    CHECK(built.lookup("app::counter::bump").value == value("_ZN3app7counter4bumpEm"));
+    CHECK(built.lookup("app::widget::widget").value == value("_ZN3app6widgetC1Em"));
+    CHECK(
+        built.lookup("app::scale(unsigned long, unsigned long)").value
+        == value("_ZN3app5scaleEmm"));
+    CHECK(
+        ambiguous_entries(built, "app::scale")
+        == std::vector<std::string>{
+            "app::scale(unsigned long)", "app::scale(unsigned long, unsigned long)",
+            "app::scale(unsigned char)"});
+    CHECK(
+        ambiguous_entries(built, "app::widget::~widget")
+        == std::vector<std::string>{"_ZN3app6widgetD1Ev", "_ZN3app6widgetD0Ev"});
+    CHECK(built.lookup("_ZN3app6widgetD0Ev").value != built.lookup("_ZN3app6widgetD1Ev").value);
+    CHECK(built.lookup("SystemInit").name == "_Z10SystemInitm");
+  }
+}
+
+TEST_CASE("the two anonymous namespace functions of the link-time build are ambiguous by raw name")
+{
+  for(auto const* variable : {"POPCORN_CXX_NAMES_DEBUG_ELF", "POPCORN_CXX_NAMES_RELEASE_ELF"})
+  {
+    auto const built = load_elf(cxx_names_path(variable));
+    auto const raw   = std::vector<std::string>{
+        "_ZN12_GLOBAL__N_1L4hideEm.lto_priv.0", "_ZN12_GLOBAL__N_1L4hideEm.lto_priv.1"};
+    CHECK(ambiguous_entries(built, "(anonymous namespace)::hide(unsigned long)") == raw);
+    CHECK(ambiguous_entries(built, "(anonymous namespace)::hide") == raw);
+  }
+}
+
+TEST_CASE("the repeated raw name of the build without link-time optimization is ambiguous")
+{
+  auto const built   = load_elf(cxx_names_path("POPCORN_CXX_NAMES_NOLTO_ELF"));
+  auto const entries = ambiguous_entries(built, "_ZN12_GLOBAL__N_1L4hideEm");
+  REQUIRE(entries.size() == 2);
+  CHECK(entries.front().starts_with("_ZN12_GLOBAL__N_1L4hideEm@0x"));
+  CHECK(ambiguous_entries(built, "(anonymous namespace)::hide").size() == 2);
+}
+
+TEST_CASE("a clone with no original is found by its text and not by its function name")
+{
+  auto const built = load_elf(cxx_names_path("POPCORN_CXX_NAMES_RELEASE_ELF"));
+  auto const clone = built.lookup("_ZL7checkedmm.constprop.0").value;
+  CHECK(built.lookup("checked(unsigned long, unsigned long) [clone .constprop.0]").value == clone);
+  try
+  {
+    std::ignore = built.lookup("checked");
+    FAIL("expected symbol_error");
+  }
+  catch(popcorn::symbol_error const& err)
+  {
+    CHECK_FALSE(err.ambiguous());
+    REQUIRE_FALSE(err.close_matches().empty());
+    CHECK(
+        err.close_matches().front()
+        == "checked(unsigned long, unsigned long) [clone .constprop.0]");
+  }
+}

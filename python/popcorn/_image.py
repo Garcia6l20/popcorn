@@ -192,7 +192,9 @@ class Image:
         return tuple(symbol_of(s) for s in self._native.symbols())
 
     def lookup(self, name: str) -> Symbol:
-        """The symbol of that exact name, SymbolError with close matches when absent."""
+        """The symbol of that name in this image alone: its ELF name, demangled text or
+        qualified name, as `Machine.sym` takes them. SymbolError with close matches when absent,
+        with every match when several have it."""
         return symbol_of(self._native.lookup(name))
 
     def locate(self, address: int) -> Location:

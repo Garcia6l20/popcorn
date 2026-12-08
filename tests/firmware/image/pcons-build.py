@@ -83,3 +83,4 @@ _, cxx_names_oz = add_firmware("image", "cxx-names-oz", cxx_names_sources)
 if cxx_names_oz is not None:
     cxx_names_oz.private.compile_flags.extend([*cxx_names_base, "-Oz", "-g3", "-flto=auto"])
     cxx_names_oz.private.link_flags.extend(["-flto=auto", "-Oz", "-g3", prefix_map])
+add_firmware("image", "cxx-names-one", [here / "cxx_names_one.c"])
