@@ -12,5 +12,6 @@ sources = [
     here / "image.cpp",
     here / "load_elf.cpp",
     here / "load_raw.cpp",
+    here / "names.cpp",
     here / "read_macros.cpp",
 ]

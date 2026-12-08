@@ -39,6 +39,20 @@ auto image_bin_path() -> std::string
   return path;
 }
 
+auto cxx_names_path(char const* variable) -> std::string
+{
+  char const* const path = std::getenv(variable);
+  REQUIRE(path != nullptr);
+  return path;
+}
+
+auto demangled_of(image const& built, std::string_view name) -> std::string
+{
+  auto const found = std::ranges::find(built.symbols, name, &popcorn::image::symbol::name);
+  REQUIRE(found != built.symbols.end());
+  return found->demangled;
+}
+
 auto read_whole_file(std::string const& path) -> std::vector<std::byte>
 {
   std::ifstream          in{path, std::ios::binary};
@@ -260,4 +274,69 @@ TEST_CASE("load_elf rejects a relocatable ELF")
   builder.header().e_type = ET_REL;
   auto const path         = synthetic_elf::write(builder.build(), "et-rel.elf");
   CHECK_THROWS_AS(load_elf(path), popcorn::image_error);
+}
+
+TEST_CASE("load_elf demangles the C++ symbols of the three C++ name firmwares")
+{
+  for(auto const* variable :
+      {"POPCORN_CXX_NAMES_DEBUG_ELF", "POPCORN_CXX_NAMES_NOLTO_ELF",
+       "POPCORN_CXX_NAMES_RELEASE_ELF"})
+  {
+    CAPTURE(variable);
+    auto const built = load_elf(cxx_names_path(variable));
+    CHECK(demangled_of(built, "_ZN3app7counter4bumpEm") == "app::counter::bump(unsigned long)");
+    CHECK(demangled_of(built, "c_twice").empty());
+    CHECK(demangled_of(built, "_estack").empty());
+    for(auto const* destructor : {"_ZN3app6widgetD0Ev", "_ZN3app6widgetD1Ev", "_ZN3app6widgetD2Ev"})
+    {
+      CHECK(demangled_of(built, destructor) == "app::widget::~widget()");
+    }
+    for(auto const& sym : built.symbols)
+    {
+      CAPTURE(sym.name);
+      CHECK(sym.demangled.empty() == not sym.name.starts_with("_Z"));
+      CHECK(sym.display_name() == (sym.demangled.empty() ? sym.name : sym.demangled));
+    }
+  }
+}
+
+TEST_CASE("load_elf shows the link suffixes in the raw name only")
+{
+  for(auto const* variable : {"POPCORN_CXX_NAMES_DEBUG_ELF", "POPCORN_CXX_NAMES_RELEASE_ELF"})
+  {
+    CAPTURE(variable);
+    auto const built = load_elf(cxx_names_path(variable));
+    for(auto const* name :
+        {"_ZN12_GLOBAL__N_1L4hideEm.lto_priv.0", "_ZN12_GLOBAL__N_1L4hideEm.lto_priv.1"})
+    {
+      CHECK(demangled_of(built, name) == "(anonymous namespace)::hide(unsigned long)");
+    }
+    for(auto const* name :
+        {"_ZN12_GLOBAL__N_1L6hiddenE.lto_priv.0", "_ZN12_GLOBAL__N_1L6hiddenE.lto_priv.1"})
+    {
+      CHECK(demangled_of(built, name) == "(anonymous namespace)::hidden");
+    }
+  }
+}
+
+TEST_CASE("load_elf demangles a clone that has no original")
+{
+  auto const built = load_elf(cxx_names_path("POPCORN_CXX_NAMES_RELEASE_ELF"));
+  CHECK(
+      demangled_of(built, "_ZL7checkedmm.constprop.0")
+      == "checked(unsigned long, unsigned long) [clone .constprop.0]");
+  CHECK(
+      std::ranges::count(
+          built.symbols, std::string_view{"_ZL7checkedmm"}, &popcorn::image::symbol::name)
+      == 0);
+}
+
+TEST_CASE("load_elf leaves the symbols of a C image without a demangled name")
+{
+  auto const built = load_elf(image_elf_path());
+  REQUIRE_FALSE(built.symbols.empty());
+  for(auto const& sym : built.symbols)
+  {
+    CHECK(sym.demangled.empty());
+  }
 }

@@ -45,13 +45,20 @@ class Segment:
 
 @dataclass(frozen=True, slots=True)
 class Symbol:
-    """Symbol of an image."""
+    """Symbol of an image. `name` is the ELF name, `demangled` the C++ name with its parameters,
+    empty for a name that is not mangled C++."""
 
     name: str
     value: int
     size: int
     function: bool
     is_global: bool
+    demangled: str = ""
+
+    @property
+    def display_name(self) -> str:
+        """The C++ name with its parameters, or the name when it is not mangled C++."""
+        return self.demangled or self.name
 
 
 def location_of(native: _core.Location) -> Location:
@@ -61,7 +68,14 @@ def location_of(native: _core.Location) -> Location:
 
 def symbol_of(native: _core.SymbolInfo) -> Symbol:
     """Python copy of a native symbol."""
-    return Symbol(native.name, native.value, native.size, native.function, native.is_global)
+    return Symbol(
+        native.name,
+        native.value,
+        native.size,
+        native.function,
+        native.is_global,
+        native.demangled,
+    )
 
 
 class Image:

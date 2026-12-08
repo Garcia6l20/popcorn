@@ -23,6 +23,7 @@ auto info(popcorn::image::symbol const& sym) -> symbol_info
       .size      = sym.size,
       .function  = sym.kind == popcorn::image::symbol_kind::function,
       .is_global = sym.global,
+      .demangled = sym.demangled,
   };
 }
 

@@ -3,6 +3,7 @@
 #include "dwarf_lines.hpp"
 #include "dwarf_units.hpp"
 #include "elf_file.hpp"
+#include "names.hpp"
 
 #include <popcorn/image/image.hpp>
 
@@ -207,6 +208,7 @@ auto load_symbols(elf_file const& elf) -> std::vector<symbol>
         });
   }
 
+  detail::demangle_symbols(symbols);
   std::ranges::sort(symbols, [](symbol const& lhs, symbol const& rhs) {
     return lhs.value != rhs.value ? lhs.value < rhs.value : lhs.name < rhs.name;
   });

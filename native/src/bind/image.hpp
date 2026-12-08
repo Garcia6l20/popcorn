@@ -48,6 +48,8 @@ struct[[= py::rename{"SymbolInfo"}]] symbol_info
   [[= py::readonly]] bool function{};
   /** @brief Whether the symbol has global binding. */
   [[= py::readonly]] bool is_global{};
+  /** @brief The C++ name with its parameters, empty for a name that is not mangled C++. */
+  [[= py::readonly]] std::string demangled{};
 };
 
 /** @brief Source position of an address, owning its text. */
