@@ -122,6 +122,30 @@ longer carries `@pytest.mark.timeout(seconds)`, above every wall bound it waits 
 the thread method, so a test that exceeds it dumps every thread's stack and ends its worker
 process: xdist reports the worker as crashed and starts a new one.
 
+`popcorn_build/load_timeout.py` makes that limit wait for the CPU time a loaded host took from the
+worker. Every 0.25 s it reads the run-queue wait of each thread of the process and of its
+descendant processes, such as a compiler a test starts, from `/proc/<pid>/task/<tid>/schedstat`.
+When the limit is reached it credits the wait gathered since the previous deadline, at most the
+wall time of that round, and re-arms for that long. A credit under the larger of 50 ms and 1 % of
+the limit, or a deadline at 4 times the limit, ends in the kill. A test blocked on a lock or a
+socket earns no wait and dies at its plain limit. A descendant process that busy-loops, a hung
+compiler for one, earns wait like a thread, so a hung test with such a child lives to the 4 times
+cap. The timer is Linux only: where the schedstat files are unreadable, pytest-timeout arms its
+own. `tests/conftest.py` registers it for the test suite. A kill after an extension reports it, for example `ran past
+15 s plus 7.5 s of run-queue wait`, and a run without xdist prints `popcorn: extended <test> by
+7.5 s of run-queue wait` before the stack dump.
+
+`tests/harness` holds the tests of the test harness: the timer above, the `pytest` script's
+import path and the description build memo. The gate's pytest stage runs `tests/python` and
+`tests/docs` and leaves them out. `pytest tests` and a bare `pytest` at the root collect them, and
+the timer cases start busy loops that starve a worker on purpose. Run them when
+`tests/conftest.py`, `tests/build_memo.py`, `popcorn_build/load_timeout.py` or the pytest ini
+options change:
+
+```sh
+uv run --no-sync python -m pytest -q -n 8 tests/harness
+```
+
 ## Example tests
 
 Each example has its own `pytest.ini` and runs from the repository root:
@@ -163,4 +187,5 @@ and `-j 1` runs the tests serially. `--asan` runs the native suite in the asan v
 `--fail-fast` stops each test stage at its first failing test, through `--stop-on-fail` for the
 native suite, `-x` for pytest and the example runs. The example run stages also start no run after
 the first failure. Use it while iterating. The gate of record runs without it and reports every
-failure.
+failure. The pytest stage runs the description tests only when the branch touched their inputs, see
+"Description tests in the gate". `--descriptions` runs them all.

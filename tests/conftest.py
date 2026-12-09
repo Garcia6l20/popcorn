@@ -1,4 +1,8 @@
-"""Turn a pytest-timeout kill of an xdist worker into a timeout failure naming the test.
+"""Register the load-aware timeout timer and turn a pytest-timeout kill of an xdist worker into a
+timeout failure naming the test.
+
+The report holds `faulthandler`'s dump of every thread, which builds no frame object, so it cannot
+keep a running test's locals alive.
 
 Also schedule `-n` runs with xdist `worksteal` unless a `--dist` or `-d` comes from the command
 line, `PYTEST_ADDOPTS` or the ini file.
@@ -6,22 +10,19 @@ line, `PYTEST_ADDOPTS` or the ini file.
 Also memoise the description builder, see `build_memo`.
 """
 
+import faulthandler
+import functools
 import hashlib
 import shutil
-import sys
 import tempfile
-import threading
-import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import build_memo
 import pytest
-from pytest_timeout import (  # pyright: ignore[reportMissingTypeStubs]
-    is_debugging,  # pyright: ignore[reportUnknownVariableType]
-    timeout_timer,  # pyright: ignore[reportUnknownVariableType]
-)
+
+from popcorn_build import load_timeout
 
 build_memo.install()
 
@@ -33,24 +34,15 @@ def _report_path(directory: Path, nodeid: str) -> Path:
     return directory / hashlib.sha256(nodeid.encode()).hexdigest()
 
 
-def _stacks() -> str:
-    names = {thread.ident: thread.name for thread in threading.enumerate()}
-    lines: list[str] = []
-    for ident, frame in sys._current_frames().items():  # pyright: ignore[reportPrivateUsage]
-        if ident == threading.get_ident():
-            continue
-        lines.append(f"\n--- thread {names.get(ident, ident)} ---\n")
-        lines.extend(traceback.format_stack(frame))
-    return "".join(lines)
-
-
-def _expire(item: pytest.Item, settings: Any, directory: Path) -> None:
-    if settings.disable_debugger_detection or not is_debugging():
-        _report_path(directory, item.nodeid).write_text(
-            f"Timeout: {item.nodeid} ran past {settings.timeout:g} s, pytest-timeout killed the"
-            f" worker\n{_stacks()}"
+def _report(directory: Path, item: pytest.Item, settings: Any, extension: float) -> None:
+    waited = f" plus {extension:.1f} s of run-queue wait" if extension > 0 else ""
+    with _report_path(directory, item.nodeid).open("w") as report:
+        report.write(
+            f"Timeout: {item.nodeid} ran past {settings.timeout:g} s{waited}, pytest-timeout killed"
+            " the worker\n\n"
         )
-    timeout_timer(item, settings)
+        report.flush()
+        faulthandler.dump_traceback(file=report, all_threads=True)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -73,9 +65,13 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "no_build_memo: build every description in the test through the builder itself"
     )
+    if not config.pluginmanager.is_registered(load_timeout):
+        config.pluginmanager.register(load_timeout, "popcorn-load-timeout")
     workerinput = getattr(config, "workerinput", None)
     if workerinput is not None and _DIR_KEY in workerinput:
-        build_memo.install().share(Path(workerinput[_DIR_KEY]) / "builds")
+        directory = Path(workerinput[_DIR_KEY])
+        build_memo.install().share(directory / "builds")
+        load_timeout.on_kill = functools.partial(_report, directory)
 
 
 @pytest.fixture(scope="session")
@@ -95,25 +91,6 @@ def pytest_configure_node(node: Any) -> None:
     if _controller_dir is None:
         _controller_dir = Path(tempfile.mkdtemp(prefix="popcorn-timeouts-"))
     node.workerinput[_DIR_KEY] = str(_controller_dir)
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_timeout_set_timer(item: pytest.Item, settings: Any) -> bool | None:
-    workerinput = getattr(item.config, "workerinput", None)
-    if workerinput is None or _DIR_KEY not in workerinput or settings.method != "thread":
-        return None
-    timer = threading.Timer(
-        settings.timeout, _expire, (item, settings, Path(workerinput[_DIR_KEY]))
-    )
-    timer.name = f"popcorn timeout {item.nodeid}"
-
-    def cancel() -> None:
-        timer.cancel()
-        timer.join()
-
-    item.cancel_timeout = cancel  # pyright: ignore[reportAttributeAccessIssue]
-    timer.start()
-    return True
 
 
 @pytest.hookimpl(optionalhook=True)

@@ -83,6 +83,16 @@ def test_every_part_run_has_the_per_test_timeout_of_the_project() -> None:
         assert "timeout_method=thread" in run.command
 
 
+
+def test_the_pytest_stage_leaves_out_the_harness_tests() -> None:
+    command = dict(stages(False, 8))["pytest"]
+    paths = [ROOT / arg for arg in command if (ROOT / arg).is_dir()]
+    assert paths
+    assert not any((ROOT / "tests" / "harness").is_relative_to(path) for path in paths)
+
+
+
+
 @pytest.mark.parametrize(("jobs", "expected"), [(None, 8), (4, 4), (1, 1)])
 def test_every_parallel_stage_takes_the_gate_jobs(jobs: int | None, expected: int) -> None:
     gate = dict(stages(False, jobs))
