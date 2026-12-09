@@ -5616,9 +5616,13 @@ namespace
 constexpr std::uint32_t icr_fecf = 1u << 1;
 constexpr std::uint32_t icr_necf = 1u << 2;
 
-auto grant_rig(std::vector<host_frame> frames) -> std::unique_ptr<dma_rig>
+auto grant_rig(std::vector<host_frame> frames, bool parity = false) -> std::unique_ptr<dma_rig>
 {
   auto d = std::make_unique<dma_rig>(true, true);
+  if(parity)
+  {
+    d->field("CR1_enabled", "PCE", 1);
+  }
   d->freeze(true);
   auto const halves = 2 * frames.size() + 1;
   d->send(std::move(frames));
@@ -5688,36 +5692,49 @@ TEST_CASE(
 
 namespace
 {
-void errored_in_a_row(uart_error error, std::string_view flag, std::uint32_t clear, bool rearmed)
+void errored_in_a_row(
+    uart_error       error,
+    std::string_view flag,
+    std::uint32_t    clear,
+    bool             rearmed,
+    bool             parity = false)
 {
-  auto const d = grant_rig({
-      {.data = 0x41},
-      {.data = 0x55, .error = error},
-      {.data = 0x55, .error = error},
-      {.data = 0x55, .error = error},
-      {.data = 0x43}
-  });
+  constexpr line_config even8{.bits = 8, .parity = periph::line_parity::even};
+  auto const            word = [&](std::uint32_t value) {
+    return parity ? expected_word(value, even8) : value;
+  };
+  auto const bad = parity ? word(0x55) ^ 0x80u : 0x55u;
+  auto const d   = grant_rig(
+      {
+          {.data = 0x41},
+          {.data = 0x55, .error = error},
+          {.data = 0x55, .error = error},
+          {.data = 0x55, .error = error},
+          {.data = 0x43}
+  },
+      parity);
   if(rearmed)
   {
     rearm(*d, 8);
   }
   d->freeze(false);
   d->run(3);
-  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0, 0, 0});
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{word(0x41), bad, 0, 0, 0});
   CHECK(d->isr(flag) == 1);
   d->write("ICR", clear);
   d->run(3);
-  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0});
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{word(0x41), bad, bad, bad, 0});
   CHECK(d->isr(flag) == 1);
   CHECK(d->isr("RXFNE") == 1);
   d->write("ICR", clear);
   d->run(3);
-  CHECK(d->ring(5) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0x43});
+  CHECK(d->ring(5) == std::vector<std::uint32_t>{word(0x41), bad, bad, bad, word(0x43)});
   CHECK(d->isr(flag) == 0);
   CHECK(d->isr("RXFNE") == 0);
   d->send({{.data = 0x44}});
   d->run(3);
-  CHECK(d->ring(6) == std::vector<std::uint32_t>{0x41, 0x55, 0x55, 0x55, 0x43, 0x44});
+  CHECK(
+      d->ring(6) == std::vector<std::uint32_t>{word(0x41), bad, bad, bad, word(0x43), word(0x44)});
 }
 }
 
@@ -5733,6 +5750,11 @@ TEST_CASE("errored bytes in a row move one, then two, then the clean byte behind
 TEST_CASE("inferred: noise errored bytes in a row move as framing errored ones do")
 {
   errored_in_a_row(uart_error::noise, "NE", icr_necf, false);
+}
+
+TEST_CASE("inferred: parity errored bytes in a row move as framing errored ones do")
+{
+  errored_in_a_row(uart_error::parity, "PE", icr_pecf, false, true);
 }
 
 TEST_CASE("inferred: an error flag of another kind masks the byte behind the one that cleared")
@@ -5848,4 +5870,412 @@ TEST_CASE("a channel that ends after eight bytes leaves an errored byte at RDR, 
     CHECK(d.isr("RXFNE") == (ddre ? 1u : 0u));
     CHECK(d.ring(8) == std::vector<std::uint32_t>{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48});
   }
+}
+
+namespace
+{
+constexpr std::uint32_t cr1_mme   = 1u << 13;
+constexpr std::uint32_t cr1_cmie  = 1u << 14;
+constexpr std::uint32_t cr2_addm7 = 1u << 4;
+constexpr std::uint32_t icr_cmcf  = 1u << 17;
+
+auto cmf_rig(
+    line_config   config,
+    std::uint32_t add,
+    std::uint32_t extra = 0,
+    std::uint32_t cr3   = 0,
+    bool          addm7 = false) -> std::unique_ptr<parity_rig>
+{
+  auto p = std::make_unique<parity_rig>(config, 35, extra);
+  p->t.cpu("USART1", "CR1_enabled", 0);
+  p->t.cpu("USART1", "CR2", (add << 24) | (addm7 ? cr2_addm7 : 0u));
+  p->t.cpu("USART1", "CR3", cr3);
+  p->t.cpu("USART1", "CR1_enabled", cr1_of(config) | extra);
+  return p;
+}
+
+auto cmf(parity_rig const& p) -> std::uint32_t
+{
+  return p.t.r.f->field("USART1", "ISR_enabled", "CMF");
+}
+
+auto lpuart_cmf_rig(locked_rig& t, std::uint32_t add, std::uint32_t cr1_extra, std::uint32_t cr3)
+{
+  t.cpu("LPUART1", "CR1", 0);
+  t.cpu("LPUART1", "BRR", lpuart_brr);
+  t.cpu("LPUART1", "CR2", add << 24);
+  t.cpu("LPUART1", "CR3", cr3);
+  t.cpu("LPUART1", "CR1", lpuart_cr1 | cr1_extra);
+}
+}
+
+TEST_CASE("CMF sets with RXNE on a character equal to ADD, stays until CMCF, CMIE raises the line")
+{
+  auto const p     = cmf_rig({}, 0x55);
+  auto const frame = usart1_frame(*p);
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_cmie);
+  std::array<periph::host_frame, 3> const frames{
+      {{.data = 0x41}, {.data = 0x55}, {.data = 0x41}}
+  };
+  p->tagged(std::span{frames}.first(1));
+  after(*p, frame, 3);
+  CHECK((p->isr() & isr_rxfne) != 0);
+  CHECK(cmf(*p) == 0);
+  CHECK_FALSE(p->pending());
+  CHECK(p->pop() == 0x41);
+  p->tagged(std::span{frames}.subspan(1, 1));
+  after(*p, frame, 3);
+  CHECK((p->isr() & isr_rxfne) != 0);
+  CHECK(cmf(*p) == 1);
+  CHECK(p->pending());
+  CHECK(p->pop() == 0x55);
+  CHECK(cmf(*p) == 1);
+  CHECK((p->isr() & isr_rxfne) == 0);
+  p->unpend();
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}));
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_cmie);
+  CHECK(p->pending());
+  p->tagged(std::span{frames}.subspan(2, 1));
+  after(*p, frame, 3);
+  CHECK(cmf(*p) == 1);
+  p->t.cpu("USART1", "ICR", icr_cmcf);
+  CHECK(cmf(*p) == 0);
+  p->unpend();
+  CHECK_FALSE(p->pending());
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}));
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_cmie);
+  CHECK_FALSE(p->pending());
+  CHECK((p->isr() & isr_rxfne) != 0);
+}
+
+TEST_CASE("CMF raises the line again when CMIE is set while CMF is 1")
+{
+  auto const                              p     = cmf_rig({}, 0x55);
+  auto const                              frame = usart1_frame(*p);
+  std::array<periph::host_frame, 1> const frames{{{.data = 0x55}}};
+  p->tagged(frames);
+  after(*p, frame, 3);
+  CHECK(cmf(*p) == 1);
+  CHECK_FALSE(p->pending());
+  p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_cmie);
+  CHECK(p->pending());
+}
+
+TEST_CASE("CMF stays 0 behind three unread bytes and reads 1 with the matching byte at the head")
+{
+  auto const                              p     = cmf_rig({}, 0x55, cr1_fifoen);
+  auto const                              frame = usart1_frame(*p);
+  std::array<periph::host_frame, 5> const frames{
+      {{.data = 0x41}, {.data = 0x42}, {.data = 0x43}, {.data = 0x55}, {.data = 0x44}}
+  };
+  p->tagged(frames);
+  after(*p, frame, 11);
+  for(auto const expected : {0x41u, 0x42u, 0x43u})
+  {
+    CHECK(cmf(*p) == 0);
+    CHECK(p->pop() == expected);
+  }
+  CHECK(cmf(*p) == 1);
+  CHECK((p->isr() & isr_rxfne) != 0);
+  CHECK(p->rdr() == 0x55);
+  CHECK(p->pop() == 0x55);
+  CHECK(p->pop() == 0x44);
+  CHECK(cmf(*p) == 1);
+}
+
+TEST_CASE("a frame lost to overrun sets ORE and no CMF, FIFO off and on")
+{
+  for(auto const fifo : {false, true})
+  {
+    CAPTURE(fifo);
+    auto const                      p     = cmf_rig({}, 0x55, fifo ? cr1_fifoen : 0u);
+    auto const                      frame = usart1_frame(*p);
+    std::vector<periph::host_frame> frames(fifo ? 9 : 1, periph::host_frame{.data = 0x41});
+    frames.push_back({.data = 0x55});
+    p->tagged(frames);
+    after(*p, frame, 2 * frames.size() + 1);
+    CHECK((p->isr() & isr_ore) != 0);
+    CHECK(cmf(*p) == 0);
+    CHECK(p->rdr() == 0x41);
+  }
+}
+
+TEST_CASE("an errored byte equal to ADD sets CMF with its flag, dropped with DDRE 0 or delivered")
+{
+  struct leg
+  {
+    std::uint32_t cr3;
+    bool          rxne;
+  };
+  for(auto const fifo : {false, true})
+  {
+    for(auto const& [cr3, rxne] : {
+            leg{cr3_dmar,            false},
+            leg{cr3_dmar | cr3_ddre, true },
+            leg{0u,                  true }
+    })
+    {
+      CAPTURE(fifo);
+      CAPTURE(cr3);
+      auto const                              p = cmf_rig({}, 0x55, fifo ? cr1_fifoen : 0u, cr3);
+      auto const                              frame = usart1_frame(*p);
+      std::array<periph::host_frame, 1> const frames{
+          {{.data = 0x55, .error = periph::uart_error::framing}}};
+      p->tagged(frames);
+      after(*p, frame, 3);
+      CHECK(cmf(*p) == 1);
+      CHECK((p->isr() & isr_fe) != 0);
+      CHECK(((p->isr() & isr_rxfne) != 0) == rxne);
+    }
+  }
+}
+
+TEST_CASE("a break matches ADD 0 and an errored 0x00 byte sets CMF with FE, dropped or not")
+{
+  for(auto const brk : {false, true})
+  {
+    CAPTURE(brk);
+    auto const                              p     = cmf_rig({}, 0x00, 0, cr3_dmar);
+    auto const                              frame = usart1_frame(*p);
+    std::array<periph::host_frame, 1> const frames{
+        {brk ? periph::host_frame{.kind = periph::frame_kind::brk}
+             : periph::host_frame{.data = 0x00, .error = periph::uart_error::framing}}};
+    p->tagged(frames);
+    after(*p, frame, 3);
+    CHECK(cmf(*p) == 1);
+    CHECK((p->isr() & isr_fe) != 0);
+    CHECK((p->isr() & isr_rxfne) == 0);
+  }
+}
+
+TEST_CASE("a parity error byte matches ADD with its wrong parity bit, dropped with DDRE 0")
+{
+  constexpr line_config even8{.bits = 8, .parity = periph::line_parity::even};
+  for(auto const& [add, matches] : {
+          std::pair{0x55u, false},
+          std::pair{0xd5u, true }
+  })
+  {
+    CAPTURE(add);
+    auto const                              p     = cmf_rig(even8, add, 0, cr3_dmar);
+    auto const                              frame = usart1_frame(*p);
+    std::array<periph::host_frame, 1> const frames{
+        {{.data = 0x55, .error = periph::uart_error::parity}}};
+    p->tagged(frames);
+    after(*p, frame, 3);
+    CHECK((p->isr() & isr_pe) != 0);
+    CHECK((p->isr() & isr_rxfne) == 0);
+    CHECK((cmf(*p) != 0) == matches);
+  }
+}
+
+TEST_CASE("inferred: a dropped byte equal to ADD behind queued bytes sets CMF at the head")
+{
+  auto const                              p     = cmf_rig({}, 0x55, cr1_fifoen, cr3_dmar);
+  auto const                              frame = usart1_frame(*p);
+  std::array<periph::host_frame, 3> const frames{
+      {{.data = 0x41}, {.data = 0x55, .error = periph::uart_error::framing}, {.data = 0x43}}
+  };
+  p->tagged(frames);
+  after(*p, frame, 7);
+  CHECK(cmf(*p) == 0);
+  CHECK((p->isr() & isr_fe) == 0);
+  CHECK(p->pop() == 0x41);
+  CHECK(cmf(*p) == 1);
+  CHECK((p->isr() & isr_fe) != 0);
+  CHECK(p->rdr() == 0x43);
+}
+
+TEST_CASE("a GPDMA ring skips a dropped byte equal to ADD and CMF sets with its flag")
+{
+  dma_rig d{true, false};
+  d.field("CR1_enabled", "UE", 0);
+  d.write("CR2", 0x55u << 24);
+  d.field("CR1_enabled", "UE", 1);
+  d.freeze(true);
+  d.send({
+      {.data = 0x41},
+      {.data = 0x55, .error = uart_error::framing},
+      {.data = 0x43}
+  });
+  d.run(7);
+  d.freeze(false);
+  d.run(3);
+  CHECK(d.ring(3) == std::vector<std::uint32_t>{0x41, 0x43, 0});
+  CHECK(d.moved() == 2);
+  CHECK(d.isr("CMF") == 1);
+  CHECK(d.isr("FE") == 1);
+}
+
+TEST_CASE("the compare reads the character as RDR holds it, zero extended, whatever ADDM7 says")
+{
+  struct leg
+  {
+    line_config   config;
+    std::uint32_t value;
+    std::uint32_t add;
+    bool          matches;
+  };
+  constexpr line_config even7{.bits = 7, .parity = periph::line_parity::even};
+  constexpr line_config even8{.bits = 8, .parity = periph::line_parity::even};
+  constexpr line_config none7{.bits = 7};
+  constexpr line_config none8{.bits = 8};
+  constexpr line_config none9{.bits = 9};
+  for(auto const addm7 : {false, true})
+  {
+    for(auto const& one : {
+            leg{none7, 0x55,  0x55, true },
+            leg{none7, 0x55,  0xd5, false},
+            leg{none8, 0xd5,  0xd5, true },
+            leg{none8, 0xd5,  0x55, false},
+            leg{none9, 0x155, 0x55, true },
+            leg{none9, 0x055, 0x55, true },
+            leg{none9, 0x155, 0xd5, false},
+            leg{even8, 0x55,  0x55, true },
+            leg{even8, 0x55,  0xd5, false},
+            leg{even7, 0x15,  0x55, true },
+            leg{even7, 0x15,  0x15, false},
+    })
+    {
+      CAPTURE(addm7);
+      CAPTURE(one.config.bits);
+      CAPTURE(one.value);
+      CAPTURE(one.add);
+      auto const p = cmf_rig(one.config, one.add, 0, 0, addm7);
+      p->host(static_cast<std::uint16_t>(one.value));
+      CHECK((p->isr() & isr_rxfne) != 0);
+      CHECK((cmf(*p) != 0) == one.matches);
+      CHECK(((p->rdr() & 0xffu) == one.add) == one.matches);
+    }
+  }
+}
+
+TEST_CASE("every word format matches exactly the characters whose RDR low byte equals ADD")
+{
+  for(auto const config : line_configs)
+  {
+    for(auto const value : parity_values)
+    {
+      auto const word = expected_word(value, config) & 0xffu;
+      for(auto const add : {word, word ^ 0x80u})
+      {
+        for(auto const addm7 : {false, true})
+        {
+          CAPTURE(config.bits);
+          CAPTURE(config.parity);
+          CAPTURE(value);
+          CAPTURE(add);
+          CAPTURE(addm7);
+          auto const p = cmf_rig(config, add, 0, 0, addm7);
+          p->host(static_cast<std::uint16_t>(value));
+          CHECK((cmf(*p) != 0) == (add == word));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("LPUART1 sets CMF on a matching 8-bit byte, dropped or delivered, as on the boards")
+{
+  struct leg
+  {
+    std::uint32_t cr3;
+    bool          rxne;
+  };
+  for(auto const& [cr3, rxne] : {
+          leg{cr3_dmar, false},
+          leg{0u,       true }
+  })
+  {
+    CAPTURE(cr3);
+    locked_rig t;
+    lpuart_cmf_rig(t, 0x55, 0, cr3);
+    auto const                        frame = frame_of(*t.r.f, "LPUART1", 4'000'000, true);
+    std::array<periph::host_frame, 3> frames{
+        {{.data = 0x41}, {.data = 0x55, .error = periph::uart_error::framing}, {.data = 0x55}}
+    };
+    t.r.port("LPUART1").receive_frames(std::span{frames}.first(1));
+    run_for(*t.r.f, frame + frame / 2);
+    CHECK(t.r.f->field("LPUART1", "ISR", "CMF") == 0);
+    CHECK(lpuart_pop(t) == 0x41);
+    t.r.port("LPUART1").receive_frames(std::span{frames}.subspan(1, 1));
+    run_for(*t.r.f, frame + frame / 2);
+    CHECK(t.r.f->field("LPUART1", "ISR", "CMF") == 1);
+    CHECK(t.r.f->field("LPUART1", "ISR", "FE") == 1);
+    CHECK(((t.read("LPUART1", "ISR") & isr_rxfne) != 0) == rxne);
+    t.cpu("LPUART1", "ICR", icr_cmcf | icr_errors);
+    CHECK(t.r.f->field("LPUART1", "ISR", "CMF") == 0);
+  }
+}
+
+TEST_CASE("inferred: LPUART1 7 bit words compare zero extended as the USART does")
+{
+  for(auto const& [add, matches] : {
+          std::pair{0x55u, true },
+          std::pair{0xd5u, false}
+  })
+  {
+    CAPTURE(add);
+    locked_rig t;
+    lpuart_cmf_rig(t, add, 1u << 28, 0);
+    auto const                        frame = frame_of(*t.r.f, "LPUART1", 4'000'000, true);
+    std::array<periph::host_frame, 1> frames{{{.data = 0x55}}};
+    t.r.port("LPUART1").receive_frames(frames);
+    run_for(*t.r.f, frame + frame / 2);
+    CHECK((t.r.f->field("LPUART1", "ISR", "CMF") != 0) == matches);
+  }
+}
+
+TEST_CASE("MME written 1 logs once, a model_error under strict before the store")
+{
+  locked_rig t;
+  t.cpu("USART1", "CR1_enabled", cr1_mme);
+  t.cpu("USART1", "CR1_enabled", 0);
+  t.cpu("USART1", "CR1_enabled", cr1_mme);
+  CHECK(t.read("USART1", "CR1_enabled") == cr1_mme);
+  CHECK(records_with(t, "mute mode is not modelled") == 1);
+  locked_rig s{true};
+  CHECK(s.refuses("USART1", "CR1_enabled", cr1_mme));
+  CHECK(s.read("USART1", "CR1_enabled") == 0);
+  CHECK_FALSE(s.refuses("USART1", "CR1_enabled", cr1_cmie));
+  s.debugger("USART1", "CR1_enabled", cr1_mme);
+  CHECK_FALSE(s.refuses("USART1", "CR1_enabled", cr1_mme | cr1_cmie));
+  CHECK(s.read("USART1", "CR1_enabled") == (cr1_mme | cr1_cmie));
+}
+
+TEST_CASE("inferred: CMF sets with MME 1, a CPU write or a poke, the receiver is never muted")
+{
+  for(auto const poke : {false, true})
+  {
+    CAPTURE(poke);
+    auto const p = cmf_rig({}, 0x55);
+    if(poke)
+    {
+      p->t.debugger("USART1", "CR1_enabled", cr1_of({}) | cr1_mme);
+    }
+    else
+    {
+      p->t.cpu("USART1", "CR1_enabled", cr1_of({}) | cr1_mme);
+    }
+    p->host(0x41);
+    CHECK((p->isr() & isr_rxfne) != 0);
+    CHECK(cmf(*p) == 0);
+    CHECK(p->pop() == 0x41);
+    p->host(0x55);
+    CHECK((p->isr() & isr_rxfne) != 0);
+    CHECK(cmf(*p) == 1);
+  }
+}
+
+TEST_CASE("CMF survives a snapshot and a restore")
+{
+  auto const p = cmf_rig({}, 0x55);
+  p->host(0x55);
+  REQUIRE(cmf(*p) == 1);
+  auto const saved = p->t.r.f->target->snapshot();
+  p->t.cpu("USART1", "ICR", icr_cmcf);
+  REQUIRE(cmf(*p) == 0);
+  p->t.r.f->target->restore(saved);
+  CHECK(cmf(*p) == 1);
+  CHECK((p->isr() & isr_rxfne) != 0);
 }

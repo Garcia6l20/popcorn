@@ -207,6 +207,12 @@ struct usart_variant
    *        no DDRE, the DMA moves an errored byte, RM0038 27.3.3.
    */
   bool dma_disable_on_error = true;
+  /**
+   * @brief The peripheral has `ISR.CMF`, `CR1.CMIE`, `ICR.CMCF`, `CR1.MME` and `CR2.ADD`: CMF
+   *        sets when a received character equals ADD[7:0], RM0456 66.8.2. The STM32L1 has no
+   *        character match, RM0038 27.6.
+   */
+  bool character_match = true;
 };
 
 /** @brief STM32U5 USART and UART, RM0456 66.8. */
@@ -235,7 +241,8 @@ inline constexpr usart_variant l1_usart{
     .names                = sci2_names,
     .break_keeps_tc_low   = true,
     .break_ignores_cts    = true,
-    .dma_disable_on_error = false};
+    .dma_disable_on_error = false,
+    .character_match      = false};
 /** @brief STM32L1 UART4 and UART5: the L1 USART with no flow control, RM0038 Table 157. */
 inline constexpr usart_variant l1_uart{
     .mode_views           = false,
@@ -245,7 +252,8 @@ inline constexpr usart_variant l1_uart{
     .break_stop_half_bits = 2,
     .flow_control         = false,
     .names                = sci2_names,
-    .dma_disable_on_error = false};
+    .dma_disable_on_error = false,
+    .character_match      = false};
 /**
  * @brief STM32L4 USART1 to USART3, UART4 and UART5, RM0351 40.8: one `CR1` and one `ISR`, the
  *        sci3 registers with one data register each way and no PRESC. Every instance has flow

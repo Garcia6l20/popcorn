@@ -328,6 +328,18 @@ TEST_CASE("RM0038 27.6.1: a write of 0 clears TC, TXE ignores the write")
   CHECK(r.finish() == std::vector<std::uint32_t>{txe | tc, txe, txe});
 }
 
+TEST_CASE("RM0038 27.6: the STM32L1 USART has no character match, a 0x00 byte sets only RXNE")
+{
+  rig r{"main"};
+  r.f->set("pc", sym(firmware, "idle"));
+  r.write(usart1 + cr1, ue | te | re);
+  r.write(usart1 + 0x08, 18);
+  std::array<periph::host_frame, 1> frames{{{.data = 0x00}}};
+  r.port("USART1").receive_frames(frames);
+  r.idle_to(r.now_ps() + frame_ps(18, msi_hz) + 1'000'000);
+  CHECK((r.read(usart1 + sr) & ~(tc | txe)) == rxne);
+}
+
 TEST_CASE("RM0038 27.6.1: a write of 0 to RXNE drops the received word, the next one arrives")
 {
   rig r{"main"};

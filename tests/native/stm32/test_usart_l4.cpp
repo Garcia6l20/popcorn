@@ -17,8 +17,10 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -490,6 +492,45 @@ TEST_CASE(
       CHECK((r.read(one.base + isr) & rxne) != 0);
       CHECK(r.read(one.base + 0x24) == (delivered ? 0x55u : 'c'));
     }
+  }
+}
+
+TEST_CASE(
+    "USART2 and LPUART1 set CMF with RXNE on a character equal to ADD and CMCF clears it, as "
+    "USART3 and LPUART1 do on an STM32L476RG")
+{
+  constexpr std::uint32_t cmf = 1u << 17;
+  for(auto const& one : {
+          std::pair{std::string_view{"USART2"},  usart2 },
+          std::pair{std::string_view{"LPUART1"}, lpuart1}
+  })
+  {
+    CAPTURE(one.first);
+    auto const low_power = one.first == "LPUART1";
+    rig        r{"idle"};
+    r.write(
+        low_power ? apb1enr2 : apb1enr1,
+        r.read(low_power ? apb1enr2 : apb1enr1) | (low_power ? 1u : 1u << 17));
+    r.write(one.second + cr1, 0);
+    r.write(one.second + brr, low_power ? 0x300u : pclk1_brr);
+    r.write(one.second + 0x04, 0x55u << 24);
+    r.write(one.second + cr1, ue | re);
+    auto const frame = low_power ? 10 * ps_per_second * 0x300 / (256 * msi_hz) : pclk1_frame;
+    std::array<periph::host_frame, 2> frames{
+        {{.data = 0x41}, {.data = 0x55}}
+    };
+    r.port(one.first).receive_frames(std::span{frames}.first(1));
+    r.idle_to(r.now_ps() + frame + frame / 2);
+    CHECK((r.read(one.second + isr) & rxne) != 0);
+    CHECK((r.read(one.second + isr) & cmf) == 0);
+    CHECK(r.services().read(one.second + 0x24, 4, popcorn::initiator::cpu).value_or(0) == 0x41);
+    r.port(one.first).receive_frames(std::span{frames}.subspan(1, 1));
+    r.idle_to(r.now_ps() + frame + frame / 2);
+    CHECK((r.read(one.second + isr) & (rxne | cmf)) == (rxne | cmf));
+    CHECK(r.services().read(one.second + 0x24, 4, popcorn::initiator::cpu).value_or(0) == 0x55);
+    CHECK((r.read(one.second + isr) & cmf) != 0);
+    r.write(one.second + icr, cmf);
+    CHECK((r.read(one.second + isr) & cmf) == 0);
   }
 }
 

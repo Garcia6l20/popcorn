@@ -505,6 +505,12 @@ struct lock
  * - The model runs in Run mode only. A CPU or DMA write that sets CR1.UESM, CR3.UCESM, CR3.WUFIE or
  *   CR3.WUS, or on the STM32H5 its bits WUS0 and WUS1, logs one `model_warning` and raises
  *   `ModelError` under `strict_peripherals` before the store, on every family. WUF stays 0.
+ * - Mute mode is not modelled: a CPU or DMA write that sets CR1.MME logs one `model_warning` and
+ *   raises `ModelError` under `strict_peripherals` before the store. The receiver delivers every
+ *   frame and CMF follows the compare whatever MME says, inferred: on the chip with MME 1 and RWU
+ *   set the compare does not run, an address-mark match wakes the receiver and is delivered and the
+ *   other frames are suppressed, and MME 1 with RWU 0 is unmeasured. Wake-up from low power on a
+ *   character match is the unmodelled Stop mode.
  * - GTPR and AUTOCR are stored registers. GT, PSC and TRIGEN act on nothing: a CPU or DMA write
  *   that sets one logs one `model_warning` per register and raises `ModelError` under
  *   `strict_peripherals` before the store. TRIGSEL, IDLEDIS, TRIGPOL and TDN are stored and act
@@ -571,9 +577,18 @@ struct lock
  * - RXFRQ and UE 0 then 1 discard a queued dropped byte without raising its flag, and RXFT counts
  *   it as a character, measured on an STM32H573IIK3Q (USART6, FIFO on), 2026-12-08.
  * - With DMAR cleared and set again while the DMA channel is disabled, the chip raises no request
- *   for a byte waiting in RDR, clean or errored, until a later request edge, measured on an
- *   STM32H573IIK3Q (USART6, FIFO on). The model raises the request at once and the DMA moves the
- *   byte when the channel is enabled. With the channel enabled the request returns, as modelled.
+ *   for a byte waiting in RDR, clean or errored, measured on an STM32H573IIK3Q (USART6, FIFO on).
+ *   The model raises the request at once and the DMA moves the byte when the channel is enabled.
+ *   With the channel enabled the request returns, as modelled.
+ * - CMF sets with RXNE when a received character equal to ADD[7:0] reaches RDR, the compare on the
+ *   RDR character zero extended: the parity bit counts where it sits at bit 7 or below, bit 8 of a
+ *   9-bit word and ADDM7 do not. CMF stays until ICR.CMCF, a byte that does not match neither sets
+ *   nor clears it, and CMIE raises the interrupt while it is 1. A dropped byte equal to ADD sets
+ *   CMF with its flag, a frame lost to overrun sets none. Measured on an STM32U575ZIT6Q (USART2 and
+ *   LPUART1 8-bit words, 7 and 9 bit words on USART2), an STM32H573IIK3Q (USART6 and LPUART1) and
+ *   an STM32L476RG (USART3 and LPUART1), 2026-12-08. LPUART1 7 and 9 bit words, a dropped byte
+ *   equal to ADD behind queued bytes and the other parts of the families are inferred.
+ * - The LPUART sets RXNE and CMF in the stop bit on the chip, the model at its end.
  * - The STM32L1 USART has no DDRE: an errored byte reaches DR and RXNE and the DMA moves it,
  *   RM0038 27.3.3.
  * - A start-bit glitch on an LPUART sets NE and no byte on the chip, the model sets nothing.
@@ -834,10 +849,15 @@ private:
   std::optional<field_ref>                     cts_;
   field_ref                                    cts_flag_;
   std::optional<field_ref>                     one_bit_;
+  std::optional<field_ref>                     character_match_;
+  std::optional<field_ref>                     match_enable_;
+  std::optional<field_ref>                     mute_;
+  std::optional<field_ref>                     address_;
   std::vector<std::pair<field_ref, field_ref>> clears_;
   std::vector<field_ref>                       unsupported_;
   std::vector<field_ref>                       stop_mode_;
   bool                                         stop_mode_logged_{};
+  bool                                         mute_logged_{};
   core::clock_domain                           kernel_;
   irq_line&                                    line_;
   bool                                         unsupported_logged_{};
@@ -1042,6 +1062,10 @@ usart::usart(
               &field_desc::name)
               ? std::optional{field("CR3", "ONEBIT")}
               : std::nullopt},
+      character_match_{variant.character_match ? std::optional{field(isr_, "CMF")} : std::nullopt},
+      match_enable_{variant.character_match ? std::optional{field(cr1_, "CMIE")} : std::nullopt},
+      mute_{variant.character_match ? std::optional{field(cr1_, "MME")} : std::nullopt},
+      address_{variant.character_match ? std::optional{field("CR2", "ADD")} : std::nullopt},
       kernel_{ctx.clock.domain(kernel_name(desc, variant))}, line_{irq(line_name(desc, variant))},
       break_stop_half_bits_{variant.break_stop_half_bits}, flow_control_{variant.flow_control},
       break_keeps_tc_low_{variant.break_keeps_tc_low}, break_ignores_cts_{variant.break_ignores_cts}
@@ -1049,13 +1073,15 @@ usart::usart(
   expect_register("CR1_enabled", variant.mode_views);
   expect_field(cr1_, "FIFOEN", variant.fifo);
   expect_field("CR3", "DDRE", variant.dma_disable_on_error);
+  expect_field(isr_, "CMF", variant.character_match);
   if(icr_)
   {
     auto const noise_clear = names_.find(usart_role::noise_clear);
     for(auto const& clear : describe("ICR").fields)
     {
-      auto const target = clear.name == "CTSCF"
-                            ? std::string_view{"CTSIF"}
+      auto const target = clear.name == "CTSCF" ? std::string_view{"CTSIF"}
+                        : clear.name == "CMCF"
+                            ? std::string_view{"CMF"}
                             : std::string_view{clear.name}.substr(0, clear.name.size() - 2);
       if(noise_clear and field("ICR", clear.name).mask() == noise_clear->mask())
       {
@@ -1221,6 +1247,23 @@ auto usart::on_write(
       if(ctx_.strict_peripherals)
       {
         throw model_error(desc_.name, word == enable_.offset ? "CR1" : "CR3", word);
+      }
+    }
+  }
+  if(mute_ and access.by != initiator::debugger and mute_->offset == word)
+  {
+    auto const stored = regs.peek(word);
+    if((mute_->of(merge_write(stored, offset, size, value)) & ~mute_->of(stored)) != 0)
+    {
+      if(not std::exchange(mute_logged_, true))
+      {
+        warn(
+            "CR1", "MME set: mute mode is not modelled, the receiver delivers every frame and CMF "
+                   "follows the compare");
+      }
+      if(ctx_.strict_peripherals)
+      {
+        throw model_error(desc_.name, "CR1", word);
       }
     }
   }
@@ -1697,6 +1740,7 @@ void usart::interrupts()
       or on(overrun_, rx_not_empty_ie_)
       or on(tx_threshold_flag_, tx_threshold_ie_)
       or on(rx_threshold_flag_, rx_threshold_ie_)
+      or on(character_match_, match_enable_)
       or (errors and get(regs_, error_ie_) != 0 and (not sci2_ or get(regs_, dma_receive_) != 0));
   if(level)
   {
@@ -2371,6 +2415,10 @@ auto usart::raise_flags(rx_entry const& entry) -> bool
   if(entry.parity)
   {
     update(regs_, parity_, 1);
+  }
+  if(character_match_ and (entry.data & 0xFFu) == get(regs_, *address_))
+  {
+    update(regs_, *character_match_, 1);
   }
   return entry.framing or entry.noise or entry.parity;
 }

@@ -447,6 +447,38 @@ TEST_CASE(
   }
 }
 
+TEST_CASE("UART9 sets CMF on a character equal to ADD, as USART6 does on an STM32H573IIK3Q")
+{
+  for(bool const dropped : {false, true})
+  {
+    CAPTURE(dropped);
+    rig r;
+    r.hz("uart9", 250'000'000);
+    r.write("UART9", "BRR", 271);
+    r.set("UART9", "CR3", "DMAR", dropped ? 1 : 0);
+    r.set("UART9", "CR2", "ADD", 0x55);
+    r.set("UART9", "CR1_disabled", "UE", 1);
+    r.set("UART9", "CR1_enabled", "RE", 1);
+    auto* const port = r.f.model_of<stm32::uart_link_port>("UART9");
+    REQUIRE(port != nullptr);
+    std::array<popcorn::periph::host_frame, 2> frames{
+        {{.data = 0x41}, {.data = 0x55, .error = popcorn::periph::uart_error::framing}}
+    };
+    port->receive_frames(std::span{frames}.first(1));
+    r.run_for(15 * us);
+    CHECK(r.get("UART9", "ISR_enabled", "RXFNE") == 1);
+    CHECK(r.get("UART9", "ISR_enabled", "CMF") == 0);
+    r.set("UART9", "RQR", "RXFRQ", 1);
+    port->receive_frames(std::span{frames}.subspan(1, 1));
+    r.run_for(15 * us);
+    CHECK(r.get("UART9", "ISR_enabled", "CMF") == 1);
+    CHECK(r.get("UART9", "ISR_enabled", "FE") == 1);
+    CHECK((r.get("UART9", "ISR_enabled", "RXFNE") == 1) == not dropped);
+    r.set("UART9", "ICR", "CMCF", 1);
+    CHECK(r.get("UART9", "ISR_enabled", "CMF") == 0);
+  }
+}
+
 TEST_CASE("LPUART1 serves its enabled views and sends a frame in 10 bits at 9600 baud")
 {
   rig r;
