@@ -79,8 +79,47 @@ was answered.
 - `drive_cts(ready, at=)` drives the firmware's nCTS input. With CR3.CTSE a frame in flight
   completes and the next waits for `ready`. The level is board state and survives a machine reset.
 - `send_break(at=)` queues a break after the queued frames. It reads as a 0 byte with the framing
-  error flag and holds the line one frame time plus 2 bit times. A break from the firmware reaches
-  `on_break(at)`, in every line format.
+  error flag and holds the line one frame time plus 2 bit times. With CR3.DMAR 1 and CR3.DDRE 0 the
+  DMA does not transfer it, see Reception errors. A break from the firmware reaches `on_break(at)`,
+  in every line format.
+
+## Reception errors
+
+A byte tagged `UartError.FRAMING`, `NOISE` or `PARITY`, a break, and a frame read with an error in
+another `line` format all set their ISR flag. What reaches RDR and the DMA depends on how the firmware
+reads and on `CR3.DDRE`, RM0456 66.8.4:
+
+| Firmware reads RDR by | DMAR | DDRE | The errored byte |
+| --- | --- | --- | --- |
+| the CPU, polling or an interrupt | 0 | 0 or 1 | arrives with its data, its flag and RXNE |
+| the DMA | 1 | 0 | sets its flag, RXNE stays 0, no DMA request, the next clean byte is moved |
+| the DMA | 1 | 1 | arrives with its data, its flag and RXNE, the DMA request waits until every error flag is cleared |
+
+- With DDRE 0 and DMAR 1 the drop is decided at reception, with DMAR and DDRE read at the frame
+  end, a change during the frame is unmeasured. A byte received with DMAR 0 is delivered, and with
+  DDRE 0 the DMA moves it when DMAR rises, with DDRE 1 it waits for its flag to clear.
+- A dropped byte holds an RX FIFO slot until it reaches RDR, where its flag rises and it leaves, so
+  RXFF, RTS and ORE count it. A frame finding the receiver full sets ORE and no flag.
+- With DDRE 1 a CPU read of RDR before the flag is cleared consumes the byte, and RXFRQ discards it.
+- A queued byte raises its flag when it reaches RDR, not when it arrives.
+- With DDRE 1, an errored byte that reaches RDR by a DMA read while no error flag is set is moved
+  although its own flag rises, and the byte behind it waits for the clear. Errored bytes in a row
+  therefore move one, then two with the first clear, then the byte behind them with the next.
+- The RX FIFO and RDR hold nine characters, RXFF rises at the ninth and ORE after the tenth.
+- CMF sets with RXNE when a received character equals `CR2.ADD`, a dropped one sets it with its
+  flag and RXNE stays 0. CMIE raises the interrupt and `ICR.CMCF` clears the flag. Mute mode is not
+  modelled, CMF follows the compare with MME 1, inferred.
+- The STM32L1 USART has no DDRE: an errored byte reaches DR with its flag and the DMA moves it.
+
+The drop, the mask and its release are measured on an STM32U575ZIT6Q, an STM32H573IIK3Q and an
+STM32L476RG. The slot, the queue order of the flags and the nine character FIFO are measured on the
+first two, the L476 has no FIFO. The move of an errored byte reaching RDR by a DMA read, a channel
+serving the request again later and errored bytes in a row, the RXFT count of a dropped byte and
+its discard by a flush are measured on the STM32H573IIK3Q. That a request already raised is the
+cause, what a CPU read of the byte before it does and the other parts of each family are inferred.
+The character match compare is measured on the first three boards and inferred for LPUART1 7 and 9
+bit words.
+The STM32L1 rule is the manual's, RM0038 27.3.3.
 
 ## Line format
 

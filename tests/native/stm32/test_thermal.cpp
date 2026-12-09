@@ -204,5 +204,5 @@ TEST_CASE("a snapshot of the previous format is refused with the format error")
   data.format     = core::snapshot_format_version - 1;
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("snapshot_format_version 37, bytes have 36"), popcorn::config_error);
+      doctest::Contains("snapshot_format_version 38, bytes have 37"), popcorn::config_error);
 }

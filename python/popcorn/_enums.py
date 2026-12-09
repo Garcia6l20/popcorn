@@ -118,9 +118,11 @@ class UartError(enum.Enum):
     `LineFormat`."""
 
     FRAMING = 1
-    """ISR.FE: the stop bit sampled 0. The byte arrives with its data."""
+    """ISR.FE: the stop bit sampled 0. The byte arrives with its data and RXNE, unless CR3.DMAR 1
+    and CR3.DDRE 0 drop it, see `UartStream.write`."""
     NOISE = 2
-    """ISR.NE: samples of a bit disagreed. The byte arrives with its data."""
+    """ISR.NE: samples of a bit disagreed. The byte arrives with its data and RXNE, unless
+    CR3.DMAR 1 and CR3.DDRE 0 drop it, see `UartStream.write`."""
     PARITY = 3
     """ISR.PE: the parity bit inverted. With CR1.PCE 0 the byte arrives clean, logged once."""
     ABORTED = 4

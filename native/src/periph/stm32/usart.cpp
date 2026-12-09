@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -46,7 +47,8 @@ constexpr std::uint32_t host_start    = 7;
 constexpr std::uint32_t attach_due    = 8;
 constexpr std::uint32_t rts_due       = 9;
 constexpr std::uint32_t abort_due     = 10;
-constexpr std::size_t   fifo_depth    = 8;
+constexpr std::size_t   tx_fifo_depth = 8;
+constexpr std::size_t   rx_fifo_depth = 9;
 
 /**
  * @brief Runs far-end hooks and keeps the first error, so the handler they belong to finishes its
@@ -255,6 +257,7 @@ struct rx_entry
   bool          framing{};
   bool          noise{};
   bool          parity{};
+  bool          dropped{};
 
   friend auto operator==(rx_entry const&, rx_entry const&) -> bool = default;
 };
@@ -276,6 +279,7 @@ struct usart_state
   std::uint32_t                                                      abort_parity{};
   bool                                                               abort_brk{};
   std::uint64_t                                                      rx_due_ps{};
+  bool                                                               dma_grant{};
   std::uint64_t                                                      rx_guest_ps{};
   std::uint64_t                                                      host_start_ps{};
   bool                                                               rx_held{};
@@ -349,12 +353,14 @@ struct lock
  *        Frames leave and arrive one frame time apart at the baud the kernel clock, PRESC and BRR
  *        give, read when each frame starts. A frame lasts its bit count times USARTDIV periods of
  *        the kernel clock divided by PRESC, one exact product rounded down to the picosecond.
- *        FIFO mode, 8 frames each way, or single registers.
+ *        FIFO mode, 8 frames out and 9 in, RDR plus 8, or single registers.
  *        TX frames reach the port's endpoint when their stop bit ends. RX frames the board queues
  *        arrive one frame time apart, an overrun drops the frame and sets ORE, IDLE follows one
- *        idle frame. With CR3.DMAT the `<instance>_tx_dma` request follows TXE, with CR3.DMAR the
- *        `<instance>_rx_dma` request follows RXNE, through the GPDMA peer, levels announced again
- *        in reset. With UE 1, a CPU or DMA write leaves the fields the manual locks at their
+ *        idle frame. With CR3.DDRE 0 and DMAR 1 a byte received with an error sets its flag and is
+ *        dropped, with DDRE 1 the DMA request waits for the flags to clear. With CR3.DMAT the
+ *        `<instance>_tx_dma` request follows TXE, with CR3.DMAR the `<instance>_rx_dma` request
+ *        follows RXNE unless that drop or mask holds it, through the GPDMA peer, levels announced
+ *        again in reset. With UE 1, a CPU or DMA write leaves the fields the manual locks at their
  *        value: RM0456 66.8 and 67.7 on the STM32U5, RM0481 56.8 and 57.7 on the STM32H5, RM0351
  *        40.8 and 41.7 on the STM32L4, the CR1, CR2 and CR3 fields per instance kind, BRR and
  *        PRESC whole, ABRMOD while ABREN is 1 and SCARCNT unless the write is 0. The STM32L4
@@ -499,6 +505,12 @@ struct lock
  * - The model runs in Run mode only. A CPU or DMA write that sets CR1.UESM, CR3.UCESM, CR3.WUFIE or
  *   CR3.WUS, or on the STM32H5 its bits WUS0 and WUS1, logs one `model_warning` and raises
  *   `ModelError` under `strict_peripherals` before the store, on every family. WUF stays 0.
+ * - Mute mode is not modelled: a CPU or DMA write that sets CR1.MME logs one `model_warning` and
+ *   raises `ModelError` under `strict_peripherals` before the store. The receiver delivers every
+ *   frame and CMF follows the compare whatever MME says, inferred: on the chip with MME 1 and RWU
+ *   set the compare does not run, an address-mark match wakes the receiver and is delivered and the
+ *   other frames are suppressed, and MME 1 with RWU 0 is unmeasured. Wake-up from low power on a
+ *   character match is the unmodelled Stop mode.
  * - GTPR and AUTOCR are stored registers. GT, PSC and TRIGEN act on nothing: a CPU or DMA write
  *   that sets one logs one `model_warning` per register and raises `ModelError` under
  *   `strict_peripherals` before the store. TRIGSEL, IDLEDIS, TRIGPOL and TDN are stored and act
@@ -532,6 +544,57 @@ struct lock
  *   the field no UE sentence, inferred.
  * - The lock applies to DMA writes as to CPU writes, the manuals name no initiator, inferred.
  * - IDLE is never gated on RXFNE, which RM0456 66.8.10 does.
+ * - In FIFO mode the RX FIFO and RDR hold nine characters, RXFF sets at the ninth and ORE after
+ *   the tenth, RM0456 66.8.10. RXFF reads 0 without FIFO mode. RTS reads not ready when the
+ *   queue is full, the ninth character in FIFO mode and the first without, whatever RXFTCFG
+ *   says, and ready again after the first RDR read. Measured on an STM32U575ZIT6Q (USART2 and
+ *   LPUART1), an STM32H573IIK3Q (USART6 and LPUART1) and, without FIFO, an STM32L476RG (USART3
+ *   and LPUART1), 2026-12-08. The other parts of the families take the rule from the same
+ *   manual text, inferred.
+ * - With CR3.DDRE 0 and DMAR 1 a byte received with a framing, parity or noise error, or a break,
+ *   sets its flag and is not moved: RXNE stays 0, the DMA request is not raised and the next clean
+ *   byte moves, RM0456 66.8.4 and the same text in RM0481, RM0492, RM0517 and RM0351. The drop is
+ *   decided at reception, with DMAR and DDRE read at the frame end, a change during the frame is
+ *   unmeasured, inferred. A byte received with DMAR 0 is delivered with its flag and RXNE and moves
+ *   when DMAR rises with DDRE 0. A dropped byte holds a FIFO slot until it reaches RDR, where its
+ *   flag rises and it leaves, so RXFF, RTS and ORE count it. A flag of a queued errored byte,
+ *   dropped or delivered, rises when the byte reaches RDR. A frame finding the receiver full sets
+ *   ORE and no flag. Measured on an STM32U575ZIT6Q (USART2 and LPUART1), an STM32H573IIK3Q (USART6
+ *   and LPUART1) and an STM32L476RG (USART3 and LPUART1, one slot), 2026-12-08. The other parts of
+ *   the families take the rule from the same manual text, inferred.
+ * - With CR3.DDRE 1 an errored byte is delivered with its flag and RXNE and the DMA request is
+ *   masked while FE, PE or NE is set, every set flag cleared before the request rises. A CPU read
+ *   of RDR before the clear consumes the byte, RXFRQ discards it, DMAR 0 across the clear keeps it
+ *   until DMAR returns. ORE does not mask. A byte reaching RDR by a DMA read while FE, NE and PE
+ *   are all clear raises its flag there and is moved all the same, however long after the read
+ *   a channel serves the request, after a channel reset too, and the byte behind it is masked while
+ *   the flag is set. A byte reaching RDR with a flag already set is masked. Errored bytes in a row
+ *   therefore move one, then one clear of the flag moves two, then the next clear moves the byte
+ *   behind. Measured on an STM32U575ZIT6Q (one beat, the byte behind masked) and an STM32H573IIK3Q
+ *   (USART6, FIFO on, re-arm, reset and bytes in a row), 2026-12-08. That a request already raised
+ *   when the byte loads is the cause, that a CPU read bringing an errored byte to RDR grants
+ *   nothing, and that NE and PE count as FE does for the byte behind, are inferred.
+ * - RXFRQ and UE 0 then 1 discard a queued dropped byte without raising its flag, and RXFT counts
+ *   it as a character, measured on an STM32H573IIK3Q (USART6, FIFO on), 2026-12-08.
+ * - With DMAR cleared and set again while the DMA channel is disabled, the chip raises no request
+ *   for a byte waiting in RDR, clean or errored, measured on an STM32H573IIK3Q (USART6, FIFO on).
+ *   The model raises the request at once and the DMA moves the byte when the channel is enabled.
+ *   With the channel enabled the request returns, as modelled.
+ * - CMF sets with RXNE when a received character equal to ADD[7:0] reaches RDR, the compare on the
+ *   RDR character zero extended: the parity bit counts where it sits at bit 7 or below, bit 8 of a
+ *   9-bit word and ADDM7 do not. CMF stays until ICR.CMCF, a byte that does not match neither sets
+ *   nor clears it, and CMIE raises the interrupt while it is 1. A dropped byte equal to ADD sets
+ *   CMF with its flag, a frame lost to overrun sets none. Measured on an STM32U575ZIT6Q (USART2 and
+ *   LPUART1 8-bit words, 7 and 9 bit words on USART2), an STM32H573IIK3Q (USART6 and LPUART1) and
+ *   an STM32L476RG (USART3 and LPUART1), 2026-12-08. LPUART1 7 and 9 bit words, a dropped byte
+ *   equal to ADD behind queued bytes and the other parts of the families are inferred.
+ * - The LPUART sets RXNE and CMF in the stop bit on the chip, the model at its end.
+ * - The STM32L1 USART has no DDRE: an errored byte reaches DR and RXNE and the DMA moves it,
+ *   RM0038 27.3.3.
+ * - A start-bit glitch on an LPUART sets NE and no byte on the chip, the model sets nothing.
+ * - RTS rises at the end of the frame that fills the queue. On the boards it rises at the start
+ *   of the stop bit, 0.5 to 1.4 bit times earlier, so a `rts_changed` stamp is later than the
+ *   chip's by that much. Host frames that obey RTS wait before their start bit on both.
  * - BUSY does not follow frames from other machines.
  * - An aborted frame delivers nothing and holds the line until the abort. The chip would see a
  *   truncated frame and FE.
@@ -640,6 +703,7 @@ public:
 
   void               save(std::vector<std::byte>& out) const override;
   void               load(std::span<std::byte const> in) override;
+  void               on_poked(std::uint32_t offset) override;
   void               receive_frames(std::span<host_frame const> frames) override;
   [[nodiscard]] auto queued() const -> std::size_t override;
   void               set_cts(bool ready, vtime at) override;
@@ -669,6 +733,8 @@ private:
   [[nodiscard]] auto cts_on() const -> bool;
   [[nodiscard]] auto rts_on() const -> bool;
   [[nodiscard]] auto fifo() const -> bool;
+  [[nodiscard]] auto tx_depth() const -> std::size_t;
+  [[nodiscard]] auto rx_depth() const -> std::size_t;
   [[nodiscard]] auto frame_ps() -> std::uint64_t;
   [[nodiscard]] auto word_bits() const -> std::uint32_t;
   [[nodiscard]] auto parity() const -> line_parity;
@@ -680,7 +746,9 @@ private:
   [[nodiscard]] auto can_start(std::uint64_t from_ps) -> bool;
   void               start_frame(std::uint64_t from_ps);
   void               deliver(rx_entry entry);
-  void               expose();
+  auto               raise_flags(rx_entry const& entry) -> bool;
+  auto               settle_head() -> bool;
+  void               update_rx_request();
   [[nodiscard]] auto next_host_frame() -> std::optional<host_frame>;
   [[nodiscard]] auto entry_of(host_frame const& frame) -> rx_entry;
   [[nodiscard]] auto sampled_entry(host_frame const& frame, std::optional<std::uint64_t> next_start)
@@ -760,6 +828,7 @@ private:
   std::optional<field_ref>                     tx_threshold_;
   field_ref                                    dma_transmit_;
   field_ref                                    dma_receive_;
+  std::optional<field_ref>                     dma_disable_;
   dma_signal                                   tx_dma_;
   dma_signal                                   rx_dma_;
   std::optional<field_ref>                     rx_threshold_;
@@ -780,10 +849,15 @@ private:
   std::optional<field_ref>                     cts_;
   field_ref                                    cts_flag_;
   std::optional<field_ref>                     one_bit_;
+  std::optional<field_ref>                     character_match_;
+  std::optional<field_ref>                     match_enable_;
+  std::optional<field_ref>                     mute_;
+  std::optional<field_ref>                     address_;
   std::vector<std::pair<field_ref, field_ref>> clears_;
   std::vector<field_ref>                       unsupported_;
   std::vector<field_ref>                       stop_mode_;
   bool                                         stop_mode_logged_{};
+  bool                                         mute_logged_{};
   core::clock_domain                           kernel_;
   irq_line&                                    line_;
   bool                                         unsupported_logged_{};
@@ -964,7 +1038,10 @@ usart::usart(
       rx_full_ie_{names_.find(usart_role::rx_full_ie)}, idle_ie_{field(cr1_, "IDLEIE")},
       parity_ie_{field(cr1_, "PEIE")}, error_ie_{field("CR3", "EIE")},
       tx_threshold_{names_.find(usart_role::tx_threshold)}, dma_transmit_{field("CR3", "DMAT")},
-      dma_receive_{field("CR3", "DMAR")}, tx_dma_{ctx.peers, lower(desc.name) + "_tx_dma"},
+      dma_receive_{field("CR3", "DMAR")},
+      dma_disable_{
+          variant.dma_disable_on_error ? std::optional{field("CR3", "DDRE")} : std::nullopt},
+      tx_dma_{ctx.peers, lower(desc.name) + "_tx_dma"},
       rx_dma_{ctx.peers, lower(desc.name) + "_rx_dma"},
       rx_threshold_{names_.find(usart_role::rx_threshold)},
       tx_threshold_ie_{names_.find(usart_role::tx_threshold_ie)},
@@ -985,19 +1062,26 @@ usart::usart(
               &field_desc::name)
               ? std::optional{field("CR3", "ONEBIT")}
               : std::nullopt},
+      character_match_{variant.character_match ? std::optional{field(isr_, "CMF")} : std::nullopt},
+      match_enable_{variant.character_match ? std::optional{field(cr1_, "CMIE")} : std::nullopt},
+      mute_{variant.character_match ? std::optional{field(cr1_, "MME")} : std::nullopt},
+      address_{variant.character_match ? std::optional{field("CR2", "ADD")} : std::nullopt},
       kernel_{ctx.clock.domain(kernel_name(desc, variant))}, line_{irq(line_name(desc, variant))},
       break_stop_half_bits_{variant.break_stop_half_bits}, flow_control_{variant.flow_control},
       break_keeps_tc_low_{variant.break_keeps_tc_low}, break_ignores_cts_{variant.break_ignores_cts}
 {
   expect_register("CR1_enabled", variant.mode_views);
   expect_field(cr1_, "FIFOEN", variant.fifo);
+  expect_field("CR3", "DDRE", variant.dma_disable_on_error);
+  expect_field(isr_, "CMF", variant.character_match);
   if(icr_)
   {
     auto const noise_clear = names_.find(usart_role::noise_clear);
     for(auto const& clear : describe("ICR").fields)
     {
-      auto const target = clear.name == "CTSCF"
-                            ? std::string_view{"CTSIF"}
+      auto const target = clear.name == "CTSCF" ? std::string_view{"CTSIF"}
+                        : clear.name == "CMCF"
+                            ? std::string_view{"CMF"}
                             : std::string_view{clear.name}.substr(0, clear.name.size() - 2);
       if(noise_clear and field("ICR", clear.name).mask() == noise_clear->mask())
       {
@@ -1166,6 +1250,23 @@ auto usart::on_write(
       }
     }
   }
+  if(mute_ and access.by != initiator::debugger and mute_->offset == word)
+  {
+    auto const stored = regs.peek(word);
+    if((mute_->of(merge_write(stored, offset, size, value)) & ~mute_->of(stored)) != 0)
+    {
+      if(not std::exchange(mute_logged_, true))
+      {
+        warn(
+            "CR1", "MME set: mute mode is not modelled, the receiver delivers every frame and CMF "
+                   "follows the compare");
+      }
+      if(ctx_.strict_peripherals)
+      {
+        throw model_error(desc_.name, "CR1", word);
+      }
+    }
+  }
   auto const found = std::ranges::find(locks_, word, &lock::offset);
   if(found == locks_.end() or access.by == initiator::debugger)
   {
@@ -1322,6 +1423,7 @@ void usart::restore_reset_values(bool keep_host)
   }
   state_.tx_fifo.clear();
   state_.rx_fifo.clear();
+  state_.dma_grant = false;
   if(not keep_host)
   {
     state_.host.clear();
@@ -1392,6 +1494,16 @@ auto usart::rts_on() const -> bool
 auto usart::enabled() const -> bool
 {
   return get(regs_, enable_) != 0;
+}
+
+auto usart::tx_depth() const -> std::size_t
+{
+  return fifo() ? tx_fifo_depth : 1;
+}
+
+auto usart::rx_depth() const -> std::size_t
+{
+  return fifo() ? rx_fifo_depth : 1;
 }
 
 auto usart::fifo() const -> bool
@@ -1577,7 +1689,6 @@ auto usart::word_mask() const -> std::uint32_t
 void usart::flags()
 {
   note_rts(ctx_.clock.time().ps);
-  auto const                           depth = fifo() ? fifo_depth : 1;
   constexpr std::array<std::size_t, 6> eighths{1, 2, 4, 6, 7, 0};
   auto const                           tx_code = bit(tx_threshold_);
   auto const                           rx_code = bit(rx_threshold_);
@@ -1585,21 +1696,29 @@ void usart::flags()
   auto const rx_at = rx_code < eighths.size() ? (rx_code == 5 ? 8 : eighths[rx_code]) : 8;
   put(tx_threshold_flag_, fifo() and state_.tx_fifo.size() <= tx_at ? 1 : 0);
   put(rx_threshold_flag_, fifo() and state_.rx_fifo.size() >= rx_at ? 1 : 0);
-  update(regs_, tx_not_full_, state_.tx_fifo.size() < depth ? 1 : 0);
+  update(regs_, tx_not_full_, state_.tx_fifo.size() < tx_depth() ? 1 : 0);
   put(tx_empty_, state_.tx_fifo.empty() ? 1 : 0);
   update(regs_, rx_not_empty_, state_.rx_fifo.empty() ? 0 : 1);
-  put(rx_full_, state_.rx_fifo.size() >= depth ? 1 : 0);
+  put(rx_full_, fifo() and state_.rx_fifo.size() >= rx_depth() ? 1 : 0);
   put(busy_, state_.receiving ? 1 : 0);
   put(tx_ack_, enabled() and get(regs_, transmit_) != 0 ? 1 : 0);
   put(rx_ack_, enabled() and get(regs_, receive_) != 0 ? 1 : 0);
   put(cts_, cts_on() and state_.cts_ready ? 1 : 0);
   regs_.poke(rdr_.offset, state_.rx_fifo.empty() ? 0 : state_.rx_fifo.front().data);
   interrupts();
-  auto const up        = enabled();
   auto const tx_wanted = get(regs_, dma_transmit_) != 0 and get(regs_, transmit_) != 0;
-  auto const rx_wanted = get(regs_, dma_receive_) != 0 and get(regs_, receive_) != 0;
-  tx_dma_.set(up and tx_wanted and get(regs_, tx_not_full_) != 0);
-  rx_dma_.set(up and rx_wanted and get(regs_, rx_not_empty_) != 0);
+  tx_dma_.set(enabled() and tx_wanted and get(regs_, tx_not_full_) != 0);
+  update_rx_request();
+}
+
+void usart::update_rx_request()
+{
+  auto const wanted = get(regs_, dma_receive_) != 0 and get(regs_, receive_) != 0;
+  auto const masked =
+      bit(dma_disable_) != 0
+      and (get(regs_, framing_) != 0 or get(regs_, noise_) != 0 or get(regs_, parity_) != 0);
+  rx_dma_.set(
+      enabled() and wanted and get(regs_, rx_not_empty_) != 0 and (not masked or state_.dma_grant));
 }
 
 void usart::interrupts()
@@ -1621,6 +1740,7 @@ void usart::interrupts()
       or on(overrun_, rx_not_empty_ie_)
       or on(tx_threshold_flag_, tx_threshold_ie_)
       or on(rx_threshold_flag_, rx_threshold_ie_)
+      or on(character_match_, match_enable_)
       or (errors and get(regs_, error_ie_) != 0 and (not sci2_ or get(regs_, dma_receive_) != 0));
   if(level)
   {
@@ -1652,6 +1772,7 @@ void usart::control_written(std::uint32_t, std::uint32_t)
     }
     state_.tx_fifo.clear();
     state_.rx_fifo.clear();
+    state_.dma_grant     = false;
     state_.receiving     = false;
     state_.idle_pending  = false;
     state_.break_pending = false;
@@ -1717,6 +1838,11 @@ void usart::clear_sequence(std::uint32_t flags)
   }
 }
 
+void usart::on_poked(std::uint32_t)
+{
+  update_rx_request();
+}
+
 void usart::save(std::vector<std::byte>& out) const
 {
   auto copy = state_;
@@ -1763,6 +1889,7 @@ void usart::status_written(std::uint32_t old, std::uint32_t now)
   if(rx_not_empty_.of(cleared) != 0 and not state_.rx_fifo.empty())
   {
     state_.rx_fifo.erase(state_.rx_fifo.begin());
+    std::ignore = settle_head();
     resume_host();
   }
   flags();
@@ -1773,8 +1900,7 @@ void usart::plain_written(std::uint32_t, std::uint32_t)
 
 void usart::transmit_written(std::uint32_t, std::uint32_t now)
 {
-  auto const depth = fifo() ? fifo_depth : 1;
-  if(enabled() and get(regs_, transmit_) != 0 and state_.tx_fifo.size() < depth)
+  if(enabled() and get(regs_, transmit_) != 0 and state_.tx_fifo.size() < tx_depth())
   {
     state_.tx_fifo.push_back(static_cast<std::uint16_t>(now & word_mask()));
     if(not sci2_)
@@ -1810,6 +1936,7 @@ void usart::request_written(std::uint32_t, std::uint32_t now)
   if(flush_rx_->of(now) != 0)
   {
     state_.rx_fifo.clear();
+    state_.dma_grant = false;
     resume_host();
   }
   if(flush_tx_ and flush_tx_->of(now) != 0)
@@ -1841,7 +1968,11 @@ auto usart::on_read(register_file& regs, std::uint32_t offset, std::uint8_t size
   }
   auto const value = state_.rx_fifo.front().data;
   state_.rx_fifo.erase(state_.rx_fifo.begin());
-  expose();
+  auto const flags_clear =
+      get(regs_, framing_) == 0 and get(regs_, noise_) == 0 and get(regs_, parity_) == 0;
+  auto const raised = settle_head();
+  state_.dma_grant =
+      ctx.by == initiator::dma and not state_.rx_fifo.empty() and raised and flags_clear;
   resume_host();
   flags();
   return read_lanes(value, offset, size);
@@ -2250,17 +2381,19 @@ void usart::release_line(vtime at, std::uint32_t)
 
 void usart::deliver(rx_entry entry)
 {
-  auto const depth = fifo() ? fifo_depth : 1;
   if(not enabled() or get(regs_, receive_) == 0)
   {
     return;
   }
-  if(state_.rx_fifo.size() < depth)
+  if(state_.rx_fifo.size() < rx_depth())
   {
+    auto const errored = entry.framing or entry.noise or entry.parity;
+    entry.dropped =
+        errored and dma_disable_ and bit(dma_disable_) == 0 and get(regs_, dma_receive_) != 0;
     state_.rx_fifo.push_back(entry);
     if(state_.rx_fifo.size() == 1)
     {
-      expose();
+      std::ignore = settle_head();
     }
   }
   else if(bit(overrun_disable_) == 0)
@@ -2269,25 +2402,40 @@ void usart::deliver(rx_entry entry)
   }
 }
 
-void usart::expose()
+auto usart::raise_flags(rx_entry const& entry) -> bool
 {
-  if(state_.rx_fifo.empty())
-  {
-    return;
-  }
-  auto const& head = state_.rx_fifo.front();
-  if(head.framing)
+  if(entry.framing)
   {
     update(regs_, framing_, 1);
   }
-  if(head.noise)
+  if(entry.noise)
   {
     update(regs_, noise_, 1);
   }
-  if(head.parity)
+  if(entry.parity)
   {
     update(regs_, parity_, 1);
   }
+  if(character_match_ and (entry.data & 0xFFu) == get(regs_, *address_))
+  {
+    update(regs_, *character_match_, 1);
+  }
+  return entry.framing or entry.noise or entry.parity;
+}
+
+auto usart::settle_head() -> bool
+{
+  auto raised = false;
+  while(not state_.rx_fifo.empty() and state_.rx_fifo.front().dropped)
+  {
+    raised = raise_flags(state_.rx_fifo.front()) or raised;
+    state_.rx_fifo.erase(state_.rx_fifo.begin());
+  }
+  if(not state_.rx_fifo.empty())
+  {
+    raised = raise_flags(state_.rx_fifo.front()) or raised;
+  }
+  return raised;
 }
 
 auto usart::next_host_frame() -> std::optional<host_frame>
@@ -2521,7 +2669,7 @@ void usart::resume_host()
 
 auto usart::rx_space() const -> bool
 {
-  return state_.rx_fifo.size() < (fifo() ? fifo_depth : 1);
+  return state_.rx_fifo.size() < rx_depth();
 }
 
 auto usart::ready_to_receive() const -> bool

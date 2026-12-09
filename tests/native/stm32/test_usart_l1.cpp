@@ -328,6 +328,18 @@ TEST_CASE("RM0038 27.6.1: a write of 0 clears TC, TXE ignores the write")
   CHECK(r.finish() == std::vector<std::uint32_t>{txe | tc, txe, txe});
 }
 
+TEST_CASE("RM0038 27.6: the STM32L1 USART has no character match, a 0x00 byte sets only RXNE")
+{
+  rig r{"main"};
+  r.f->set("pc", sym(firmware, "idle"));
+  r.write(usart1 + cr1, ue | te | re);
+  r.write(usart1 + 0x08, 18);
+  std::array<periph::host_frame, 1> frames{{{.data = 0x00}}};
+  r.port("USART1").receive_frames(frames);
+  r.idle_to(r.now_ps() + frame_ps(18, msi_hz) + 1'000'000);
+  CHECK((r.read(usart1 + sr) & ~(tc | txe)) == rxne);
+}
+
 TEST_CASE("RM0038 27.6.1: a write of 0 to RXNE drops the received word, the next one arrives")
 {
   rig r{"main"};
@@ -722,6 +734,26 @@ TEST_CASE(
     r.cpu_write(usart1 + dr, 0x00);
     CHECK((r.read(usart1 + sr) & (tc | pe)) == (read_first ? 0 : (tc | pe)));
   }
+}
+
+TEST_CASE("RM0038 27.3.3: an errored byte with DMAR 1 reaches DR and RXNE, there is no DDRE")
+{
+  constexpr std::uint32_t fe = 1u << 1;
+  rig                     r{"main"};
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB2ENR", "USART1EN"}
+  });
+  r.f->set("pc", sym(firmware, "idle"));
+  r.write(usart1 + 0x08, 18);
+  r.write(usart1 + cr3, dmar);
+  r.write(usart1 + cr1, ue | re);
+  std::array<periph::host_frame, 1> frames{{{.data = 0x31, .error = periph::uart_error::framing}}};
+  auto const                        t0 = r.now_ps();
+  r.queue(frames);
+  r.idle_to(t0 + frame + 1'000'000);
+  CHECK((r.read(usart1 + sr) & (rxne | fe)) == (rxne | fe));
+  CHECK(r.cpu_read(usart1 + dr) == 0x31);
 }
 
 TEST_CASE("RM0038 27.6.1: an SR read then a DR read clears PE, FE and NF and keeps TC")
