@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import signal
@@ -13,10 +14,11 @@ from typing import Any
 
 import pytest
 
-from popcorn_build import example_runs
+from popcorn_build import example_runs, load_timeout
 from popcorn_build.check import stages
 from popcorn_build.example_parts import EXAMPLE_PARTS, extra_runs
 from popcorn_build.example_runs import (
+    TEST_TIMEOUT_ARGS,
     WIDE_EXAMPLES,
     Run,
     collect_commands,
@@ -81,7 +83,15 @@ def test_every_part_run_has_the_per_test_timeout_of_the_project() -> None:
     for run in part_commands(8):
         assert "timeout=15" in run.command
         assert "timeout_method=thread" in run.command
+        assert run.command[run.command.index("-p") + 1] == "popcorn_build.load_timeout"
 
+
+def test_a_part_run_may_hold_more_than_one_test_extended_to_the_cap() -> None:
+    """A part run holds several tests, so its bound is at least two tests that each ran to the
+    cap of the load-aware timer."""
+    limit = next(arg for arg in TEST_TIMEOUT_ARGS if arg.startswith("timeout="))
+    per_test = float(limit.removeprefix("timeout="))
+    assert 2 * load_timeout.CAP_FACTOR * per_test <= example_runs.RUN_TIMEOUT
 
 
 def test_the_pytest_stage_leaves_out_the_harness_tests() -> None:
@@ -91,6 +101,13 @@ def test_the_pytest_stage_leaves_out_the_harness_tests() -> None:
     assert not any((ROOT / "tests" / "harness").is_relative_to(path) for path in paths)
 
 
+def test_the_examples_stage_loads_the_load_aware_timer() -> None:
+    command = dict(stages(False, 8))["examples"]
+    assert command[command.index("-p") + 1] == "popcorn_build.load_timeout"
+
+
+def test_the_load_aware_timer_of_the_part_runs_imports() -> None:
+    assert importlib.import_module("popcorn_build.load_timeout").pytest_timeout_set_timer
 
 
 @pytest.mark.parametrize(("jobs", "expected"), [(None, 8), (4, 4), (1, 1)])

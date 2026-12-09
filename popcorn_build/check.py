@@ -83,7 +83,18 @@ def stages(asan: bool, jobs: int | None = None, fail_fast: bool = False) -> list
             "pytest",
             _python_tool("pytest", "-q", *pytest_stop, *_xdist(jobs), "tests/python", "tests/docs"),
         ),
-        ("examples", _python_tool("pytest", "-q", *pytest_stop, *_xdist(jobs), "examples")),
+        (
+            "examples",
+            _python_tool(
+                "pytest",
+                "-q",
+                *pytest_stop,
+                *_xdist(jobs),
+                "-p",
+                "popcorn_build.load_timeout",
+                "examples",
+            ),
+        ),
         (
             "examples-collect",
             _python_tool("popcorn_build.example_runs", "collect", "--jobs", str(jobs), *runs_stop),

@@ -131,9 +131,11 @@ the limit, or a deadline at 4 times the limit, ends in the kill. A test blocked 
 socket earns no wait and dies at its plain limit. A descendant process that busy-loops, a hung
 compiler for one, earns wait like a thread, so a hung test with such a child lives to the 4 times
 cap. The timer is Linux only: where the schedstat files are unreadable, pytest-timeout arms its
-own. `tests/conftest.py` registers it for the test suite. A kill after an extension reports it, for example `ran past
+own. `tests/conftest.py` registers it for the test suite, and the example runs of the gate load it
+with `-p popcorn_build.load_timeout`. A kill after an extension reports it, for example `ran past
 15 s plus 7.5 s of run-queue wait`, and a run without xdist prints `popcorn: extended <test> by
-7.5 s of run-queue wait` before the stack dump.
+7.5 s of run-queue wait` before the stack dump. An example part run ends at its 120 s
+`RUN_TIMEOUT`, whatever its tests extended.
 
 `tests/harness` holds the tests of the test harness: the timer above, the `pytest` script's
 import path and the description build memo. The gate's pytest stage runs `tests/python` and

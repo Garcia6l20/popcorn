@@ -36,13 +36,23 @@ WIDE_EXAMPLES: Final = {"examples/stm32u575/linked_uart": 4}
 others run on one worker: a pytest process per part already keeps the host busy, and extra
 workers per process cost more start-up than they save."""
 
-RUN_TIMEOUT: Final = 60.0
-"""Seconds one run may take. The slowest part run takes 10 s on four workers and 22 s on one, and
-a single test is bounded by `TEST_TIMEOUT_ARGS` at 15 s."""
+RUN_TIMEOUT: Final = 120.0
+"""Seconds one run may take. The slowest part run takes 10 s on four workers and 22 s on one. A
+single test is bounded by `TEST_TIMEOUT_ARGS` at 15 s plus the run-queue wait credited to it, up
+to 4 x 15 = 60 s, and a run holds several tests. A run ends at `RUN_TIMEOUT` whatever its tests
+extended."""
 
-TEST_TIMEOUT_ARGS: Final = ("-o", "timeout=15", "-o", "timeout_method=thread")
-"""The per-test timeout of `pyproject.toml`. A run of one example directory takes its rootdir and
-`pytest.ini` from the directory, which sets none."""
+TEST_TIMEOUT_ARGS: Final = (
+    "-o",
+    "timeout=15",
+    "-o",
+    "timeout_method=thread",
+    "-p",
+    "popcorn_build.load_timeout",
+)
+"""The per-test timeout of `pyproject.toml` and the load-aware timer that extends it by the
+run-queue wait. A run of one example directory takes its rootdir and `pytest.ini` from the
+directory, which sets none and does not load `tests/conftest.py`."""
 
 POLL_SECONDS: Final = 0.05
 
