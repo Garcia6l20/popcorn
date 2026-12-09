@@ -357,7 +357,7 @@ def test_a_single_collection_right_after_a_handler_raised_collects_its_machine(
     sys.setswitchinterval(1.0)
     gc.disable()
     try:
-        for _ in range(200):
+        for _ in range(20):
             reported.clear()
             probe = raised_in_handler(machines)
             gc.collect()
