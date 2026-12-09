@@ -11,6 +11,8 @@ import popcorn
 from popcorn import _host
 from popcorn.units import VirtualDuration
 
+from popcorn_build.load_timeout import SAMPLER_NAME
+
 from .conftest import Machines
 
 BUDGET = 1_000_000
@@ -35,14 +37,20 @@ def calls_inside_slices(
     A slice runs on the machine's thread, so a call made while it runs is a call on another
     thread than the test's. The profiler covers every thread, the machine's included, which
     exists once the machine ran. The cycle collector is off meanwhile: it runs finalizers of
-    earlier tests' garbage on whichever thread allocates, the machine's included.
+    earlier tests' garbage on whichever thread allocates, the machine's included. The sampler
+    thread of the suite's load-aware timeout timer is left out, it is not part of popcorn.
     """
     asyncio.run(m.step(1))
     test_thread = threading.get_ident()
     inside: list[str] = []
 
     def profile(frame: types.FrameType, event: str, arg: object) -> None:
-        if event == "call" and threading.get_ident() != test_thread and not from_bridge(frame):
+        if (
+            event == "call"
+            and threading.get_ident() != test_thread
+            and not from_bridge(frame)
+            and threading.current_thread().name != SAMPLER_NAME
+        ):
             inside.append(f"{frame.f_code.co_filename}:{frame.f_code.co_name}")
 
     async def free_run(duration: VirtualDuration) -> None:

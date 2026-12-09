@@ -122,6 +122,66 @@ longer carries `@pytest.mark.timeout(seconds)`, above every wall bound it waits 
 the thread method, so a test that exceeds it dumps every thread's stack and ends its worker
 process: xdist reports the worker as crashed and starts a new one.
 
+`popcorn_build/load_timeout.py` makes that limit wait for the CPU time a loaded host took from the
+worker. Every 0.25 s it reads the run-queue wait of each thread of the process and of its
+descendant processes, such as a compiler a test starts, from `/proc/<pid>/task/<tid>/schedstat`.
+When the limit is reached it credits the wait gathered since the previous deadline, at most the
+wall time of that round, and re-arms for that long. A credit under the larger of 50 ms and 1 % of
+the limit, or a deadline at 4 times the limit, ends in the kill. A test blocked on a lock or a
+socket earns no wait and dies at its plain limit. A descendant process that busy-loops, a hung
+compiler for one, earns wait like a thread, so a hung test with such a child lives to the 4 times
+cap. The timer is Linux only: where the schedstat files are unreadable, pytest-timeout arms its
+own. `tests/conftest.py` registers it for the test suite, and the example runs of the gate load it
+with `-p popcorn_build.load_timeout`. A kill after an extension reports it, for example `ran past
+15 s plus 7.5 s of run-queue wait`, and a run without xdist prints `popcorn: extended <test> by
+7.5 s of run-queue wait` before the stack dump. An example part run ends at its 120 s
+`RUN_TIMEOUT`, whatever its tests extended.
+
+`tests/harness` holds the tests of the test harness: the timer above, the `pytest` script's
+import path and the description build memo. The gate's pytest stage runs `tests/python` and
+`tests/docs` and leaves them out. `pytest tests` and a bare `pytest` at the root collect them, and
+the timer cases start busy loops that starve a worker on purpose. Run them when
+`tests/conftest.py`, `tests/build_memo.py`, `popcorn_build/load_timeout.py` or the pytest ini
+options change:
+
+```sh
+uv run --no-sync python -m pytest -q -n 8 tests/harness
+```
+
+## Description tests in the gate
+
+The gate's pytest stage runs the files of `tests/python/description` only when the branch touched
+their inputs. `popcorn_build/description_trigger.py` diffs the working tree and the untracked files
+against the merge base of `HEAD` and `main`, else `origin/main`. `uv run pcons run check` prints
+one line before the stages, with `--asan` too, for example
+`check: descriptions skipped - no description input changed, base 136696fc6460, ...`.
+
+- Files that boot a Machine or read model rows always run: the `core_cpuid`, `core_m3` and
+  `core_m4` files of `tests/python/description/shipped`, the `build_h573`, `die_identity`,
+  `l1_attach`, `l4_attach` and `l4_family` files of `tests/python/description/description_build`,
+  and the four tests of `tests/python/stm32`.
+- The parser set only loads shipped data through the native parser: the `fresh_*` directories,
+  `tests/python/description/shipped/test_description_shipped.py` and the `otg_fs_csrst`,
+  `subfamily_versions` and `tim15_trigger` files of `description_build`. It runs on a description
+  input change or a change of the native description parser, `native/src/core/description.cpp`,
+  `native/src/bind/description.cpp`, `native/src/bind/description.hpp`,
+  `python/popcorn/_part_description.py` and every header under `native/` they include.
+- Every other file of the directory runs on a description input change: `python/popcorn/stm32/`,
+  `python/popcorn/_errors.py`, `tests/python/description/`, `tests/data/stm32/`,
+  `tests/data/desc/`, `data/schema/part_description.schema.json`,
+  `popcorn_build/cmsis_dirs.py`, `popcorn_build/part_sweep.py`, `deps.toml`,
+  `tests/build_memo.py`, `tests/conftest.py`, `popcorn_build/check.py` and
+  `popcorn_build/description_trigger.py`.
+- On `main` with no change the sets are skipped. Without a `main` or `origin/main` branch to diff
+  against, or when the diff fails, every test runs. A moved file counts as a deletion and an
+  addition.
+- `uv run pcons run check --descriptions` runs every description test. Pass it after an update git
+  does not see: the pin data, the CubeMX db, the SVD files, the CMSIS packs or
+  `arm-none-eabi-gcc`.
+
+The pytest stage leaves a skipped file out with `--ignore`. A run of `pytest tests/python` names no
+trigger and runs every file.
+
 ## Example tests
 
 Each example has its own `pytest.ini` and runs from the repository root:
@@ -163,4 +223,5 @@ and `-j 1` runs the tests serially. `--asan` runs the native suite in the asan v
 `--fail-fast` stops each test stage at its first failing test, through `--stop-on-fail` for the
 native suite, `-x` for pytest and the example runs. The example run stages also start no run after
 the first failure. Use it while iterating. The gate of record runs without it and reports every
-failure.
+failure. The pytest stage runs the description tests only when the branch touched their inputs, see
+"Description tests in the gate". `--descriptions` runs them all.
