@@ -462,6 +462,11 @@ template <typename Signal> struct bus_gate
  *   the flags of earlier resets stay until RMVF clears them all. The other parts of each family
  *   take the rule, inferred, RM0492 Table 64 and RM0517 Table 104 give it for the STM32H503 and
  *   the STM32H5E and STM32H5F.
+ * - An IWDG, WWDG or low-power reset sets PINRSTF with IWDGRSTF, WWDGRSTF or LPWRRSTF on the
+ *   STM32H5, RM0481 11.3.4 Table 118 rows 5 to 7. The STM32U5 and STM32L4 take the same rule,
+ *   inferred, and an option-byte load sets OBLRSTF with PINRSTF there, inferred. The STM32H5
+ *   lists no option byte loader reset in RM0481 11.3.2 and reloads its option bytes with no reset,
+ *   RM0481 7.4.2, so it sets no reset flag for it.
  *
  * @group u5,h5 rule "TrustZone"
  * - TrustZone: an RCC bit shared by several peripherals is Secure while any of them is, on the
@@ -576,10 +581,12 @@ template <typename Signal> struct bus_gate
  *   power on reset and a BOR reset them, RM0038 6.1.2 and 6.3.14. A BOR sets PORRSTF and PINRSTF,
  *   inferred. `RTCRST` resets the RTC domain bits of `RCC_CSR` while it is 1. The LSE CSS bits
  *   exist on the L100, L151 and L162 from Cat.2, and OBLRSTF on every line but the L152, RM0038
- *   6.3.4 and 6.3.14 against the SVDs, inferred. A software reset sets SFTRSTF only, the PINRSTF of
- *   the NRST pulse is not set, an inferred rule. Only RMVF and a power reset clear the reset flags
- *   of `RCC_CSR`, RM0038 6.3.14. A write to a flag bit keeps it, inferred, the register drawing
- *   marks them rw.
+ *   6.3.4 and 6.3.14 against the SVDs, inferred. Every internal reset kind, software, watchdog,
+ *   window watchdog, low-power and option-byte load, sets PINRSTF with its own flag, by analogy
+ *   with the STM32U5, STM32H5 and STM32L4, as RM0038 6.1.1 does not say whether the system reset
+ *   sources act on NRST, an inferred rule. Only RMVF and a power reset clear the reset flags of
+ *   `RCC_CSR`, RM0038 6.3.14. A write to a flag bit keeps it, inferred, the register drawing marks
+ *   them rw.
  * - STM32L1: `RTCPRE` and `HSEBYP` keep their value on a write while `HSEON` is 1 and `LSEBYP`
  *   while `LSEON` is 1, RM0038 6.3.1 and 6.3.14. The ON bit is the one before the write, so one
  *   store that clears `HSEON` and changes `RTCPRE` keeps `RTCPRE`, an inferred order. `RTCRST`

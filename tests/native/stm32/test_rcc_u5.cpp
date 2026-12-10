@@ -423,7 +423,9 @@ TEST_CASE("every machine reset kind leaves its own flag in RCC_CSR, a peripheral
   }
 }
 
-TEST_CASE("every machine reset kind sets exactly its own flags of RCC_CSR after RMVF")
+TEST_CASE(
+    "every machine reset kind sets exactly its own flags of RCC_CSR after RMVF, the watchdog, "
+    "window watchdog, low-power and option-load rows inferred")
 {
   struct row
   {
@@ -431,14 +433,14 @@ TEST_CASE("every machine reset kind sets exactly its own flags of RCC_CSR after 
     std::array<std::string_view, 2> flags;
   };
   constexpr auto rows  = std::to_array<row>({
-      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {"OBLRSTF", {}}       },
+      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {"OBLRSTF", "PINRSTF"} },
   });
   constexpr auto names = std::to_array<std::string_view>(
       {"BORRSTF", "PINRSTF", "SFTRSTF", "IWDGRSTF", "WWDGRSTF", "LPWRRSTF", "OBLRSTF"});

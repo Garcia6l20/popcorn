@@ -885,14 +885,14 @@ TEST_CASE("RM0481 11.8.46: every machine reset kind sets exactly its own RCC_RSR
     std::array<std::string_view, 2> flags;
   };
   constexpr auto rows  = std::to_array<row>({
-      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {}                    },
+      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {}                     },
   });
   constexpr auto names = std::to_array<std::string_view>(
       {"BORRSTF", "PINRSTF", "SFTRSTF", "IWDGRSTF", "WWDGRSTF", "LPWRRSTF"});

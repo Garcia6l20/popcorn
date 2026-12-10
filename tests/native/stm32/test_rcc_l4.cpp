@@ -806,7 +806,9 @@ TEST_CASE(
   CHECK(r.peek("BDCR") == 0);
 }
 
-TEST_CASE("RM0351 6.4.30: each kind of reset sets its RCC_CSR flag and RMVF clears them all")
+TEST_CASE(
+    "RM0351 6.4.30: each kind of reset sets its RCC_CSR flag and RMVF clears them all, the "
+    "watchdog, window watchdog, low-power and option-load rows inferred")
 {
   struct expected
   {
@@ -819,10 +821,10 @@ TEST_CASE("RM0351 6.4.30: each kind of reset sets its RCC_CSR flag and RMVF clea
           {reset_kind::brown_out,       1u << 27 | pin},
           {reset_kind::pin,             pin           },
           {reset_kind::software,        1u << 28 | pin},
-          {reset_kind::watchdog,        1u << 29      },
-          {reset_kind::window_watchdog, 1u << 30      },
-          {reset_kind::low_power,       1u << 31      },
-          {reset_kind::option_load,     1u << 25      },
+          {reset_kind::watchdog,        1u << 29 | pin},
+          {reset_kind::window_watchdog, 1u << 30 | pin},
+          {reset_kind::low_power,       1u << 31 | pin},
+          {reset_kind::option_load,     1u << 25 | pin},
   }))
   {
     CAPTURE(static_cast<int>(kind));
