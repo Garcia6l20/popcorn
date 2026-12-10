@@ -5647,3 +5647,49 @@ TEST_CASE("a System slice that fails before it runs leaves no arrival counts to 
   });
   CHECK(result.executed.value > 0);
 }
+
+TEST_CASE("a member's goal until the instruction after its wfi stops at the wake, not at the sleep")
+{
+  auto const after_wfi = [] {
+    popcorn::testing::machine_fixture<> scan{m33(), "idle", core::machine_options{}};
+    auto const                          from = sym("idle", "idle_entry");
+    std::optional<popcorn::address>     found;
+    for(popcorn::address at = from; at < from + 2 * 64 and not found; at += 2)
+    {
+      if(scan.target->mem().read(at, 2) == 0xbf30)
+      {
+        found = at;
+      }
+    }
+    REQUIRE(found.has_value());
+    return *found + 2;
+  }();
+  std::optional<std::vector<std::int64_t>> reference;
+  for(auto const& how : {variants()[0], variants()[1], variants()[3]})
+  {
+    CAPTURE(how.name);
+    rig r{
+        .members = {member("idle", "idle_entry"), sleeper_with_event(9000)}
+    };
+    r.build(how);
+    auto       other   = r.goal(1, {.until = popcorn::address{0x0800'0001}, .open = true});
+    auto       arrival = r.goal(0, {.until = after_wfi});
+    auto const paused  = r.run(10 * ms_ps);
+    rethrow_pause_error(paused);
+    REQUIRE(paused.reason == core::pause_reason::delivered);
+    REQUIRE(arrival.done());
+    auto const reached = arrival.get();
+    CHECK(reached.stopped.reason == stop_reason::address);
+    CHECK(reached.stopped.where.pc == after_wfi);
+    CHECK(reached.at.ps >= 4000 * 250'000);
+    std::vector<std::int64_t> seen{reached.at.ps, r.now_of(0)};
+    if(reference)
+    {
+      CHECK(seen == *reference);
+    }
+    else
+    {
+      reference = seen;
+    }
+  }
+}

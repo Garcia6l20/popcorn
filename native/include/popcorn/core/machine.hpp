@@ -166,7 +166,9 @@ struct slice_request
   /** @brief Wall time after which the slice ends, read every 256 blocks. */
   std::chrono::nanoseconds wall_budget{std::chrono::milliseconds{1}};
   /** @brief Stop with stop_reason::address before executing this address. A slice that starts at
-   * this address stops at once, 0 instructions executed, unless leave_until is set. */
+   * this address stops at once, 0 instructions executed, unless leave_until is set. The address
+   * does not match while the core sleeps, such as the instruction after a wfi: it stops at the
+   * wake. */
   std::optional<address> until{};
   /** @brief Further addresses that stop the slice as until does, leave_until included. */
   std::vector<address> until_also{};

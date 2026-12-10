@@ -140,8 +140,11 @@ accepted, which also counts a reset applied between two slices of the goal, by t
 a host command. The stop then does not depend on where the wall budget or a mail ends a slice.
 It checks after the exception delivery, before the engine runs the handler, in the held or
 non-executing branch before the clock jumps, and in `finish` for every slice that ends with no
-stop: a mail, an end of slice, the wall budget or a reset under a time bound. An intercept that
-stops at a handler is called again when another entry reaches it in the same place.
+stop: a mail, an end of slice, the wall budget or a reset under a time bound. An `until` address
+does not match while the core sleeps: after a `wfi` pc reads the next instruction, which stops
+the run only at the wake. A slice that starts asleep on its `until` address and wakes with no
+exception entry arrives there too. An intercept that stops at a handler is called again when
+another entry reaches it in the same place.
 
 ## Bounds of a slice
 

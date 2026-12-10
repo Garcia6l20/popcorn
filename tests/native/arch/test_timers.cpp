@@ -466,14 +466,22 @@ TEST_CASE("wfi with nothing queued stops idle past the wfi, narrow and wide")
   }
 }
 
-TEST_CASE("until right after a sleeping wfi stops asleep, and the next slice sleeps to the tick")
+TEST_CASE("until right after a sleeping wfi stops at the wake, a slice started asleep sleeps first")
 {
   auto       f   = booted();
   auto const wfi = code("wfi_tick_at");
   f.set("pc", fn("wfi_tick"));
-  auto const stopped = f.run_to_stop({.until = wfi + 2});
-  REQUIRE(stopped.reason == stop_reason::address);
-  CHECK(f.module->idle());
+  auto const woken = f.run_to_stop({.until = wfi + 2});
+  REQUIRE(woken.reason == stop_reason::address);
+  CHECK_FALSE(f.module->idle());
+  CHECK(ticks(f) == 1);
+  f.set("pc", fn("wfi_tick"));
+  REQUIRE(f.run_to_stop({.until = wfi}).reason == stop_reason::address);
+  REQUIRE(
+      f.run({.wall_budget = std::chrono::seconds{60}, .exact_instructions = icount{1}})
+          .executed.value
+      == 1);
+  REQUIRE(f.module->idle());
   auto const before = f.target->virtual_clock().now().value;
   auto const slice =
       f.run({.wall_budget = std::chrono::seconds{60}, .exact_instructions = icount{1}});

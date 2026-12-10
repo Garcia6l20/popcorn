@@ -397,7 +397,10 @@ void cortex_m::set_nonsecure_pending(std::uint32_t number, bool value) noexcept
     return;
   }
   auto& bits = state_.exceptions.nonsecure_pending;
-  if(value and (state_.scs.nonsecure.scr & scr_sevonpend) != 0 and (bits >> number & 1u) == 0)
+  if(value
+     and (state_.scs.nonsecure.scr & scr_sevonpend) != 0
+     and (bits >> number & 1u) == 0
+     and (state_.exceptions.nonsecure_active >> number & 1u) == 0)
   {
     state_.event_register = true;
   }

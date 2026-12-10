@@ -1187,6 +1187,9 @@ struct machine::run_state
   std::uint64_t entries_at_start{};
   /** @brief resets of the arrival baseline: the slice start, or arrival_from. */
   std::uint64_t resets_at_start{};
+  /** @brief Whether the running slice started with the core asleep, sampled only when the slice
+   * has an until address and leave_until: a wake with no exception entry arrives at until. */
+  bool asleep_at_start{};
   /** @brief Counts when the goal the next slice serves was accepted, set by its host or its
    * system right before the slice and taken at its start, cleared when the planned slice fails
    * before it runs. Empty: the slice start. */
@@ -3186,12 +3189,13 @@ struct machine::run_state
    * is set, nothing executed, and the address is not in arrive_at. */
   [[nodiscard]] auto leaving_until(slice_request const& request) const -> bool;
   /** @brief Whether the slice arrived at the until address it stands on by an exception entry or
-   * a reset since the arrival baseline, while the goal executed nothing, so the address stops it
-   * although leave_until would step off it. */
+   * a reset since the arrival baseline, or by the wake of a core asleep at the slice start, while
+   * the goal executed nothing, so the address stops it although leave_until would step off it. */
   [[nodiscard]] auto arrived_at_until(slice_request const& request) const -> bool
   {
-    return (counters.entries != entries_at_start or resets != resets_at_start)
-       and leaving_until(request);
+    return (counters.entries != entries_at_start or resets != resets_at_start or asleep_at_start)
+       and leaving_until(request)
+       and not arch->idle();
   }
   /** @brief The address stop of an arrival at until, arrived_at_until(). */
   [[gnu::cold, gnu::noinline]] auto arrival() const -> slice_end;

@@ -1315,6 +1315,7 @@ auto machine::run_state::bound_reached(slice_request const& request) -> std::opt
   }
   if((request.until or not request.until_also.empty())
      and at_until(request, owner.arch_->pc())
+     and not arch->idle()
      and not leaving_until(request))
   {
     return slice_end{make_stop(stop_reason::address, {}, std::nullopt)};
@@ -1681,6 +1682,8 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
   auto const from  = std::exchange(arrival_from, std::nullopt);
   entries_at_start = from ? from->entries : counters.entries;
   resets_at_start  = from ? from->resets : resets;
+  asleep_at_start =
+      request.leave_until and (request.until or not request.until_also.empty()) and arch->idle();
   for(;;)
   {
     drain_stale_code();

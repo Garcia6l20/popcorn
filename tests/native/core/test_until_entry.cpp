@@ -124,10 +124,13 @@ struct fixture : popcorn::testing::machine_fixture<>
   {
     request.wall_budget      = wall;
     request.max_instructions = icount{10'000};
-    request.leave_until      = true;
     std::uint64_t executed   = 0;
+    slices                   = 0;
     for(int slice = 0; slice < 100'000; ++slice)
     {
+      request.leave_until     = executed == 0;
+      request.continues_count = slice != 0;
+      ++slices;
       auto const result = run(request);
       executed += result.executed.value;
       if(result.stopped)
@@ -137,6 +140,8 @@ struct fixture : popcorn::testing::machine_fixture<>
     }
     return {std::nullopt, executed};
   }
+
+  mutable int slices{};
 };
 }
 
@@ -319,4 +324,118 @@ TEST_CASE("until at the reset handler stops at a reset taken while the core is h
   CHECK(stopped->reason == stop_reason::address);
   CHECK(stopped->where.pc == reset_handler);
   CHECK(executed == 0);
+}
+
+TEST_CASE("until at the instruction after a wfi stops at the wake, not as the core falls asleep")
+{
+  constexpr address after = it::code_at + 2;
+  for(auto const wall :
+      {std::chrono::nanoseconds{std::chrono::seconds{10}}, std::chrono::nanoseconds{100}})
+  {
+    CAPTURE(wall.count());
+    SUBCASE("awake before the wfi, masked wake")
+    {
+      fixture f;
+      f.set("pc", it::code_at | 1u);
+      f.set("primask", 1);
+      auto const start = f.now();
+      f.go(100);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 1);
+      CHECK(f.now() == start + 100);
+    }
+    SUBCASE("awake before the wfi, the handler runs and returns there")
+    {
+      fixture f;
+      f.set("pc", it::code_at | 1u);
+      auto const start = f.now();
+      f.go(100);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 5);
+      CHECK(f.now() == start + 104);
+    }
+    SUBCASE("asleep at the start, masked wake")
+    {
+      fixture f;
+      f.asleep();
+      f.set("primask", 1);
+      auto const start = f.now();
+      f.go(100);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 0);
+      CHECK(f.now() == start + 100);
+    }
+    SUBCASE("asleep across several slices, masked wake")
+    {
+      fixture f;
+      f.asleep();
+      f.set("primask", 1);
+      auto const start = f.now();
+      f.go(25'000);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 0);
+      CHECK(f.now() == start + 25'000);
+      MESSAGE("slices while asleep: ", f.slices);
+      CHECK(f.slices > 1);
+    }
+    SUBCASE("asleep at the start, the handler returns there")
+    {
+      fixture f;
+      f.asleep();
+      auto const start = f.now();
+      f.go(100);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 4);
+      CHECK(f.now() == start + 104);
+    }
+    SUBCASE("a step over the wfi with a masked line pending, then until")
+    {
+      fixture f;
+      f.set("pc", it::code_at | 1u);
+      f.set("primask", 1);
+      f.module->set_irq_line(irq_source, true);
+      REQUIRE(
+          f.run({.wall_budget = std::chrono::seconds{10}, .exact_instructions = icount{1}})
+              .executed.value
+          == 1);
+      auto const [stopped, executed] = f.until({.until = after}, wall);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == after);
+      CHECK(executed == 0);
+    }
+    SUBCASE("no wake source: IDLE, or TIME with a time bound")
+    {
+      fixture f;
+      f.set("pc", it::code_at | 1u);
+      auto const idle = f.run(
+          {.max_instructions = icount{10'000},
+           .wall_budget      = wall,
+           .until            = after,
+           .exact_idle_stop  = true});
+      REQUIRE(idle.stopped.has_value());
+      CHECK(idle.stopped->reason == stop_reason::idle);
+      auto const timed = f.until(
+          {.until      = after,
+           .until_time = popcorn::vtime{f.target->virtual_clock().time().ps + 1'000'000'000}},
+          wall);
+      REQUIRE(timed.first.has_value());
+      CHECK(timed.first->reason == stop_reason::time);
+    }
+  }
 }

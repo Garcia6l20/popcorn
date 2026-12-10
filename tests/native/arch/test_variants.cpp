@@ -1258,3 +1258,129 @@ TEST_CASE("a second interrupt sharing the handler preempts at the stop and stops
     }
   }
 }
+
+TEST_CASE(
+    "on M33 until after a wfe or at a sleep-on-exit return stops at the wake, not at the sleep")
+{
+  constexpr std::uint16_t wfe     = 0xbf20;
+  constexpr address       scr     = 0xE000'ED10;
+  auto const              run_one = [](arch_fixture const& f, address until, bool leave,
+                                       std::optional<popcorn::vtime> bound = {}) {
+    return f.run(
+        {.max_instructions = icount{10'000},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = until,
+         .until_time       = bound,
+         .exact_idle_stop  = true,
+         .leave_until      = leave});
+  };
+  auto const masked_wake = [&run_one](arch_fixture const& f, address until) {
+    f.set("primask", 1);
+    pend_irq(f, it_irq);
+    CHECK(f.module->idle());
+    auto const woken = run_one(f, until, true);
+    REQUIRE(woken.stopped.has_value());
+    CHECK(woken.stopped->reason == stop_reason::address);
+    CHECK(woken.stopped->where.pc == until);
+    CHECK(woken.executed.value == 0);
+    CHECK_FALSE(f.module->idle());
+  };
+  SUBCASE("asleep in a wfi, a masked interrupt pended at the stop wakes it there")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {0xbf30, it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    f.set("primask", 1);
+    auto const asleep = run_one(f, it::code_at + 2, false);
+    REQUIRE(asleep.stopped.has_value());
+    CHECK(asleep.stopped->reason == stop_reason::idle);
+    masked_wake(f, it::code_at + 2);
+  }
+  SUBCASE("asleep in a wfe, a masked interrupt pended under SEVONPEND wakes it there")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {wfe, it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    f.set("primask", 1);
+    REQUIRE(f.target->mem().write(scr, 4, 1u << 4));
+    auto const asleep = run_one(f, it::code_at + 2, false);
+    REQUIRE(asleep.stopped.has_value());
+    CHECK(asleep.stopped->reason == stop_reason::idle);
+    masked_wake(f, it::code_at + 2);
+  }
+  SUBCASE("asleep in a wfe, the event of a masked SysTick under SEVONPEND wakes it there")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {wfe, it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    f.set("primask", 1);
+    REQUIRE(f.target->mem().write(scr, 4, 1u << 4));
+    REQUIRE(f.target->mem().write(0xE000'E014, 4, 999));
+    REQUIRE(f.target->mem().write(0xE000'E018, 4, 0));
+    REQUIRE(f.target->mem().write(0xE000'E010, 4, 7));
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    REQUIRE(f.module->idle());
+    auto const woken = run_one(f, it::code_at + 2, true);
+    REQUIRE(woken.stopped.has_value());
+    CHECK(woken.stopped->reason == stop_reason::address);
+    CHECK(woken.executed.value == 0);
+    CHECK_FALSE(f.module->idle());
+  }
+  SUBCASE("a step over a wfi with a masked interrupt pending sleeps, until after it arrives")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {0xbf30, it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    f.set("primask", 1);
+    pend_irq(f, it_irq);
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    CHECK(f.module->idle());
+    auto const woken = run_one(f, it::code_at + 2, true);
+    REQUIRE(woken.stopped.has_value());
+    CHECK(woken.stopped->reason == stop_reason::address);
+    CHECK(woken.executed.value == 0);
+  }
+  SUBCASE(
+      "sleep on exit after an intercepted handler returns: no stop asleep, a masked wake arrives")
+  {
+    for(bool const intercepted : {false, true})
+    {
+      CAPTURE(intercepted);
+      auto f = it_machine(nullptr);
+      it::put(*f.target, it::code_at, {it::nop, it::nop, it::b_self});
+      f.set("pc", (it::code_at + 2) | 1u);
+      REQUIRE(f.target->mem().write(scr, 4, 1u << 1));
+      std::optional<core::hook_handle> hook;
+      if(intercepted)
+      {
+        hook = f.target->add_intercept(it_handler, [](core::intercept_call const&) {
+          return core::intercept_result::returns(std::nullopt);
+        });
+      }
+      pend_irq(f, it_irq);
+      auto const bound    = f.target->virtual_clock().time().ps + 1'000'000'000;
+      auto const returned = run_one(f, it::code_at + 2, true, popcorn::vtime{bound});
+      REQUIRE(returned.stopped.has_value());
+      CHECK(returned.stopped->reason == stop_reason::time);
+      CHECK(f.module->idle());
+      CHECK(returned.executed.value == (intercepted ? 0 : it_handler_n));
+      masked_wake(f, it::code_at + 2);
+    }
+  }
+  SUBCASE("asleep in a wfe, the handler of the waking interrupt returns there")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {wfe, wfe, it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    auto const asleep = run_one(f, it::code_at + 4, false);
+    REQUIRE(asleep.stopped.has_value());
+    CHECK(asleep.stopped->reason == stop_reason::idle);
+    REQUIRE(f.module->idle());
+    pend_irq(f, it_irq);
+    auto const woken = run_one(f, it::code_at + 4, true);
+    REQUIRE(woken.stopped.has_value());
+    CHECK(woken.stopped->reason == stop_reason::address);
+    CHECK(woken.stopped->where.pc == it::code_at + 4);
+    CHECK(woken.executed.value >= it_handler_n);
+  }
+}
