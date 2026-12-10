@@ -26,6 +26,7 @@ constexpr std::uint32_t excp_unaligned      = 22;
 constexpr std::uint32_t excp_divbyzero      = 23;
 constexpr std::uint32_t epsr_thumb          = 1u << 24;
 constexpr std::uint32_t epsr_it             = 0x0600'fc00;
+constexpr std::uint32_t epsr_it_mask        = 0x0600'0c00;
 constexpr std::uint32_t fsr_status_mask     = 0x40f;
 constexpr std::uint32_t fsr_alignment       = 0x1;
 constexpr std::uint32_t fsr_external        = 0x8;
@@ -276,11 +277,30 @@ void cortex_m::skip_instruction()
     auto const id = core_register_ids.at(update->reg);
     write(id, read(id) + static_cast<std::uint32_t>(update->offset));
   }
-  auto const epsr = read(UC_ARM_REG_EPSR);
-  auto       it   = ((epsr >> 25) & 0x3u) | ((epsr >> 8) & 0xfcu);
-  it              = (it & 0x7u) == 0 ? 0u : (it & 0xe0u) | ((it << 1) & 0x1fu);
-  write(UC_ARM_REG_EPSR, (epsr & ~epsr_it) | ((it & 0x3u) << 25) | ((it & 0xfcu) << 8));
+  if(auto const epsr = read(UC_ARM_REG_EPSR); (epsr & epsr_it_mask) == 0)
+  {
+    if((epsr & epsr_it) != 0)
+    {
+      write(UC_ARM_REG_EPSR, epsr & ~epsr_it);
+    }
+  }
+  else
+  {
+    advance_it();
+  }
   write(UC_ARM_REG_PC, static_cast<std::uint32_t>(at + size) | 1u);
+}
+
+void cortex_m::advance_it()
+{
+  auto const epsr = read(UC_ARM_REG_EPSR);
+  if((epsr & epsr_it_mask) == 0)
+  {
+    return;
+  }
+  auto it = ((epsr >> 25) & 0x3u) | ((epsr >> 8) & 0xfcu);
+  it      = (it & 0x7u) == 0 ? 0u : (it & 0xe0u) | ((it << 1) & 0x1fu);
+  write(UC_ARM_REG_EPSR, (epsr & ~epsr_it) | ((it & 0x3u) << 25) | ((it & 0xfcu) << 8));
 }
 
 auto cortex_m::on_invalid_insn() -> trap_result

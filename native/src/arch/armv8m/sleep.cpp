@@ -237,6 +237,7 @@ void cortex_m::wake_if_due()
   }
   if(sleep.size != 0 and raw_pc() == sleep.at)
   {
+    advance_it();
     write(UC_ARM_REG_PC, (sleep.at + sleep.size) | 1u);
   }
   state_.sleep.reset();

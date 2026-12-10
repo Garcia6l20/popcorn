@@ -250,8 +250,13 @@ private:
   void drop_deferred(std::uint32_t number, security state) noexcept;
   [[nodiscard]] auto requested_priority_negative() const -> bool;
   auto               ignored_bus_error(address accessed) -> bool;
-  void               skip_instruction();
-  auto               derived_entry(
+  /** @brief Completes the load or store at pc whose bus error BFHFNMIGN ignores: its writeback,
+   * the IT advance, and an ICI value cleared, as a completed load or store multiple does. */
+  void skip_instruction();
+  /** @brief Advances the IT state in EPSR past the instruction at pc, as its completion does. An
+   * EPSR with IT[3:0] zero is left as it is, an ICI value included. */
+  void advance_it();
+  auto derived_entry(
       pending_exception  original,
       fault_cause const& cause,
       std::uint32_t      exc_return,

@@ -2,6 +2,7 @@
 
 #include "../../../native/src/core/machine_impl.hpp"
 
+#include "../support/it_block.hpp"
 #include "cortex_m.hpp"
 
 #include <popcorn/core/clock.hpp>
@@ -14,11 +15,13 @@
 #include <reflex/serde/bson.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1105,4 +1108,228 @@ TEST_CASE("a held core restored from its saved form into another machine stays h
   CHECK(ticks(other) == ticks(twin));
   CHECK(get(other, dwt_cyccnt) == get(twin, dwt_cyccnt));
   CHECK(get(other, syst_cvr) == get(twin, syst_cvr));
+}
+
+namespace
+{
+namespace it = popcorn::testing::it_block;
+
+constexpr address       wfi_table   = 0x2008'2000;
+constexpr address       wfi_handler = 0x2008'2400;
+constexpr std::uint16_t wfi_narrow  = 0xbf30;
+constexpr std::uint16_t wfe_narrow  = 0xbf20;
+constexpr std::uint32_t it_after    = 0x5800;
+constexpr std::uint32_t it_at_wfi   = 0x5c00;
+
+enum class waker : std::uint8_t
+{
+  handler,
+  masked,
+};
+
+auto sleeper(std::span<std::uint16_t const> code, waker wake) -> arch_fixture
+{
+  arch_fixture f{m33(), "timers", {}};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  it::prepare(*f.target, code, 0);
+  it::put(*f.target, wfi_handler, {it::bx_lr});
+  REQUIRE(f.target->mem().write(wfi_table + 4 * 15, 4, wfi_handler | 1u));
+  REQUIRE(f.target->mem().write(0xE000'ED08, 4, wfi_table));
+  REQUIRE(f.target->mem().write(syst_rvr, 4, 99));
+  REQUIRE(f.target->mem().write(syst_cvr, 4, 0));
+  REQUIRE(f.target->mem().write(syst_csr, 4, 7));
+  f.set("primask", wake == waker::masked ? 1 : 0);
+  return f;
+}
+
+auto run_to(arch_fixture const& f, address at) -> popcorn::stop
+{
+  return f.run_to_stop({.max_instructions = icount{1000}, .until = at});
+}
+
+auto it_bits(arch_fixture const& f) -> std::uint32_t
+{
+  return static_cast<std::uint32_t>(f.reg("xpsr")) & it::xpsr_it;
+}
+}
+
+TEST_CASE("a wake from a wfi inside an IT block advances the IT state past the wfi")
+{
+  for(bool const wide : {false, true})
+  {
+    for(auto const wake : {waker::handler, waker::masked})
+    {
+      CAPTURE(wide);
+      CAPTURE(wake == waker::handler);
+      std::vector<std::uint16_t> code{it::cmp_r1, it::itt_pl};
+      if(wide)
+      {
+        code.insert(code.end(), {0xf3af, 0x8003});
+      }
+      else
+      {
+        code.push_back(wfi_narrow);
+      }
+      code.insert(code.end(), {0x2901, it::add_r3_1, it::add_r3_1, it::add_r3_1, it::b_self});
+      auto       f   = sleeper(code, wake);
+      auto const end = it::code_at + 2 * static_cast<address>(code.size() - 1);
+      REQUIRE(run_to(f, end).reason == stop_reason::address);
+      CHECK(f.reg("r3") == 3);
+      CHECK(it_bits(f) == 0);
+    }
+  }
+}
+
+TEST_CASE("an itte block whose wfi wakes runs its then and else instructions on their conditions")
+{
+  constexpr std::array<std::uint16_t, 7> code{it::cmp_r1,   0xbf5a, wfi_narrow, it::add_r3_1,
+                                              it::add_r3_2, 0x3304, it::b_self};
+  for(auto const wake : {waker::handler, waker::masked})
+  {
+    CAPTURE(wake == waker::handler);
+    auto f = sleeper(code, wake);
+    REQUIRE(run_to(f, it::code_at + 12).reason == stop_reason::address);
+    CHECK(f.reg("r3") == 5);
+  }
+}
+
+TEST_CASE("a wfi wake inside an IT block stacks the IT state of the instruction after the wfi")
+{
+  constexpr std::array<std::uint16_t, 8> code{it::cmp_r1,   it::itt_pl,   wfi_narrow,   0x2901,
+                                              it::add_r3_1, it::add_r3_1, it::add_r3_1, it::b_self};
+  auto                                   f = sleeper(code, waker::handler);
+  REQUIRE(run_to(f, wfi_handler).reason == stop_reason::address);
+  auto const [pc, xpsr] = it::stacked(*f.target);
+  CHECK(pc == it::code_at + 6);
+  CHECK((xpsr & it::xpsr_it) == it_after);
+}
+
+TEST_CASE("a step over a wfi inside an IT block ends asleep, and the wake advances the IT state")
+{
+  constexpr std::array<std::uint16_t, 8> code{it::cmp_r1,   it::itt_pl,   wfi_narrow,   0x2901,
+                                              it::add_r3_1, it::add_r3_1, it::add_r3_1, it::b_self};
+  auto                                   f = sleeper(code, waker::masked);
+  REQUIRE(it::step(*f.target, 2).executed.value == 2);
+  auto const asleep = it::step(*f.target);
+  REQUIRE(asleep.stopped.has_value());
+  CHECK(asleep.stopped->where.pc == it::code_at + 6);
+  CHECK(f.module->idle());
+  CHECK(it_bits(f) == it_at_wfi);
+  REQUIRE(it::step(*f.target).executed.value == 1);
+  CHECK(f.reg("pc") == it::code_at + 8);
+  CHECK(it_bits(f) == 0);
+  REQUIRE(run_to(f, it::code_at + 14).reason == stop_reason::address);
+  CHECK(f.reg("r3") == 3);
+}
+
+TEST_CASE("a wfe inside an IT block and a wfi outside one leave the IT state as the engine set it")
+{
+  SUBCASE("wfe")
+  {
+    constexpr std::array<std::uint16_t, 8> code{it::cmp_r1,   it::itt_pl,   wfe_narrow,
+                                                0x2901,       it::add_r3_1, it::add_r3_1,
+                                                it::add_r3_1, it::b_self};
+    auto                                   f = sleeper(code, waker::handler);
+    REQUIRE(run_to(f, it::code_at + 14).reason == stop_reason::address);
+    CHECK(f.reg("r3") == 3);
+  }
+  SUBCASE("wfi outside a block")
+  {
+    constexpr std::array<std::uint16_t, 3> code{wfi_narrow, it::add_r3_1, it::b_self};
+    auto                                   f = sleeper(code, waker::masked);
+    REQUIRE(run_to(f, it::code_at + 2).reason == stop_reason::address);
+    CHECK(it_bits(f) == 0);
+    REQUIRE(run_to(f, it::code_at + 4).reason == stop_reason::address);
+    CHECK(f.reg("r3") == 1);
+  }
+}
+
+TEST_CASE("a wfi last in its IT block wakes with no IT state, and the next instruction sets flags")
+{
+  for(bool const wide : {false, true})
+  {
+    CAPTURE(wide);
+    std::vector<std::uint16_t> code{it::cmp_r1, 0xbf58};
+    if(wide)
+    {
+      code.insert(code.end(), {0xf3af, 0x8003});
+    }
+    else
+    {
+      code.push_back(wfi_narrow);
+    }
+    code.insert(code.end(), {it::add_r3_1, it::add_r3_1, it::b_self});
+    auto const after_wfi = it::code_at + 2 * static_cast<address>(code.size() - 3);
+    {
+      auto f = sleeper(code, waker::handler);
+      REQUIRE(run_to(f, wfi_handler).reason == stop_reason::address);
+      auto const [pc, xpsr] = it::stacked(*f.target);
+      CHECK(pc == after_wfi);
+      CHECK((xpsr & it::xpsr_it) == 0);
+    }
+    for(auto const wake : {waker::handler, waker::masked})
+    {
+      CAPTURE(wake == waker::handler);
+      auto f = sleeper(code, wake);
+      REQUIRE(run_to(f, after_wfi + 2).reason == stop_reason::address);
+      CHECK(f.reg("r3") == 1);
+      CHECK((f.reg("xpsr") & (1u << 30)) == 0);
+      CHECK(it_bits(f) == 0);
+      REQUIRE(run_to(f, after_wfi + 4).reason == stop_reason::address);
+      CHECK(f.reg("r3") == 2);
+    }
+  }
+}
+
+TEST_CASE("a wfi wake keeps an ICI value written into EPSR while the core sleeps")
+{
+  constexpr std::array<std::uint16_t, 3> code{wfi_narrow, it::add_r3_1, it::b_self};
+  constexpr std::uint32_t                ici    = 0xf000;
+  auto                                   f      = sleeper(code, waker::handler);
+  auto const                             asleep = it::step(*f.target);
+  REQUIRE(asleep.stopped.has_value());
+  REQUIRE(f.module->idle());
+  f.set("xpsr", static_cast<std::uint32_t>(f.reg("xpsr")) | ici);
+  REQUIRE(f.module->idle());
+  REQUIRE(run_to(f, wfi_handler).reason == stop_reason::address);
+  auto const [pc, xpsr] = it::stacked(*f.target);
+  CHECK(pc == it::code_at + 2);
+  CHECK((xpsr & it::xpsr_it) == ici);
+}
+
+TEST_CASE(
+    "a core asleep on a wfi inside an IT block wakes the same after a restore into a fresh machine")
+{
+  constexpr std::array<std::uint16_t, 8> code{it::cmp_r1,   it::itt_pl,   wfi_narrow,   0x2901,
+                                              it::add_r3_1, it::add_r3_1, it::add_r3_1, it::b_self};
+  auto                                   f = sleeper(code, waker::masked);
+  REQUIRE(it::step(*f.target, 2).executed.value == 2);
+  REQUIRE(it::step(*f.target).stopped.has_value());
+  REQUIRE(f.module->idle());
+  REQUIRE(it_bits(f) == it_at_wfi);
+  auto const bytes = core::encode_snapshot(f.target->snapshot().data());
+  auto       other = sleeper(code, waker::masked);
+  other.target->restore(core::snapshot{core::decode_snapshot(bytes)});
+  CHECK(other.module->idle());
+  REQUIRE(it::step(*other.target).executed.value == 1);
+  CHECK(other.reg("pc") == it::code_at + 8);
+  CHECK(it_bits(other) == 0);
+  REQUIRE(run_to(other, it::code_at + 14).reason == stop_reason::address);
+  CHECK(other.reg("r3") == 3);
+}
+
+TEST_CASE("a wfi skipped by its IT condition does not sleep and the block runs as a plain run")
+{
+  constexpr std::array<std::uint16_t, 8> code{it::cmp_r1,   it::itt_pl,   wfi_narrow,   0x2901,
+                                              it::add_r3_1, it::add_r3_1, it::add_r3_1, it::b_self};
+  auto                                   f = sleeper(code, waker::masked);
+  it::set(*f.target, "r1", 0xffff'ffff);
+  for(int n = 0; n < 7; ++n)
+  {
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    CHECK_FALSE(f.module->idle());
+  }
+  CHECK(f.reg("pc") == it::code_at + 14);
+  CHECK(f.reg("r3") == 3);
+  CHECK(it_bits(f) == 0);
 }
