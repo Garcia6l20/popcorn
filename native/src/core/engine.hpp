@@ -49,16 +49,24 @@ auto open_engine(arch::engine_spec const& spec) -> engine_handle;
 class exact_pc_hook
 {
 public:
+  /** @brief Memory hook callback the hook runs for each access it covers. */
+  using access_callback =
+      void (*)(uc_struct*, uc_mem_type, std::uint64_t, int, std::int64_t, void*) noexcept;
+
   /**
    * @brief Sets the engine and the guest ranges, inclusive, the hook covers once installed.
    * @param engine Engine to hook.
    * @param ranges First and last address of each MMIO range.
    * @param types Accesses the hook covers, loads and stores by default.
+   * @param callback Called by the hook for each access, with @p user, none by default.
+   * @param user User data of @p callback.
    */
   void configure(
       uc_struct*                                           engine,
       std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges,
-      int types = UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE);
+      int             types    = UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE,
+      access_callback callback = nullptr,
+      void*           user     = nullptr);
 
   /**
    * @brief Takes a reference, installing the hook on the first one.
@@ -86,5 +94,7 @@ private:
   std::vector<uc_hook>                                 hooks_{};
   std::uint32_t                                        users_{};
   int                                                  types_{};
+  access_callback                                      callback_{};
+  void*                                                user_{};
 };
 }

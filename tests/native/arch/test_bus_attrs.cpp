@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -1634,6 +1635,31 @@ TEST_CASE("an ignored precise BusFault keeps the base register write-back of its
       CHECK(r.f->reg("msp") == msp);
     }
   }
+}
+
+TEST_CASE("an ignored precise BusFault of a POP started with an ICI value clears it")
+{
+  constexpr std::uint16_t pop_r1   = 0xbc02;
+  constexpr std::uint32_t xpsr_ici = 0x0100'f000;
+  constexpr address       at       = testdev + data;
+  auto                    r        = booted(false, true);
+  r.firewall->verdict              = bus_verdict::bus_error;
+  set_bfhfnmign(r, true);
+  r.f->set("faultmask", 1);
+  r.f->set("msp", at);
+  REQUIRE(r.f->target->mem().write(code_at, 2, pop_r1));
+  REQUIRE(r.f->target->mem().write(code_at + 2, 2, bkpt));
+  r.f->set("pc", code_at | 1u);
+  r.f->set("xpsr", xpsr_ici);
+  REQUIRE((r.f->reg("xpsr") & 0x0600'fc00) == 0xf000);
+  auto const result =
+      r.f->run({.wall_budget = std::chrono::seconds{10}, .exact_instructions = icount{1}});
+  REQUIRE(result.stopped.has_value());
+  CHECK(result.stopped->reason == stop_reason::budget);
+  CHECK(r.f->reg("pc") == code_at + 2);
+  CHECK(r.f->reg("msp") == at + 4);
+  CHECK((r.f->reg("xpsr") & 0x0600'fc00) == 0);
+  CHECK((r.f->word(cfsr) & (cfsr_preciserr | cfsr_bfarvalid)) == (cfsr_preciserr | cfsr_bfarvalid));
 }
 
 TEST_CASE("a precise BusFault in the HardFault or NMI handler is ignored only with BFHFNMIGN set")

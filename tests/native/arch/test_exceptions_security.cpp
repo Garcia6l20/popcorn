@@ -2,6 +2,7 @@
 
 #include "../../../native/src/core/machine_impl.hpp"
 #include "../support/inert_model.hpp"
+#include "../support/it_block.hpp"
 #include "cortex_m.hpp"
 #include "exceptions.hpp"
 #include "frame.hpp"
@@ -2982,6 +2983,217 @@ TEST_CASE(
     {
       CHECK(ipsr(f) == 0);
       CHECK(f.reg("r1") == 0);
+    }
+  }
+}
+
+TEST_CASE(
+    "under TrustZone a stepped IT block takes a Secure and a Non-secure handler between steps")
+{
+  namespace it              = popcorn::testing::it_block;
+  constexpr std::uint32_t n = 5;
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    auto const make = [nonsecure] {
+      auto f = booted();
+      tables(f, 16 + n);
+      put(f, secure_handler, {nop, nop, nop, bx_lr});
+      put(f, ns_handler, {nop, nop, nop, bx_lr});
+      open_nonsecure_region(f);
+      engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+      poke(f, itns0, nonsecure ? 1u << n : 0u);
+      poke(f, iser0, 1u << n);
+      return f;
+    };
+    auto const pend = [](arch_fixture const& f) { poke(f, ispr0, 1u << n); };
+    for(auto const& body : it::bodies())
+    {
+      for(auto const r1 : it::conditions)
+      {
+        CAPTURE(body.name);
+        CAPTURE(r1);
+        it::check_interrupts(
+            make, pend, body.code, r1, nonsecure ? ns_handler : secure_handler, 4, not nonsecure);
+      }
+    }
+  }
+}
+
+TEST_CASE("under TrustZone until stops at a Secure or Non-secure handler entered before any step")
+{
+  constexpr std::uint32_t n = 5;
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    auto f = booted();
+    tables(f, 16 + n);
+    put(f, secure_handler, {nop, nop, nop, bx_lr});
+    put(f, ns_handler, {nop, nop, nop, bx_lr});
+    open_nonsecure_region(f);
+    engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+    poke(f, itns0, nonsecure ? 1u << n : 0u);
+    poke(f, iser0, 1u << n);
+    put(f, secure_code, {nop, 0xe7fe});
+    f.set("pc", secure_code | 1u);
+    poke(f, ispr0, 1u << n);
+    auto const handler = nonsecure ? ns_handler : secure_handler;
+    auto const result  = f.run(
+        {.max_instructions = icount{1000},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = handler,
+         .leave_until      = true});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(result.stopped->where.pc == handler);
+    CHECK(result.executed.value == 0);
+  }
+}
+
+TEST_CASE("SEVONPEND of the SCR bank an IRQ targets, by NVIC_ITNS, decides the WFE wake")
+{
+  constexpr std::uint32_t n   = 5;
+  constexpr std::uint16_t wfe = 0xbf20;
+  constexpr std::uint32_t sev = 1u << 4;
+  struct leg
+  {
+    bool nonsecure_target;
+    bool secure_sevonpend;
+    bool nonsecure_sevonpend;
+    bool wakes;
+  };
+  for(auto const one : {
+          leg{false, true,  false, true },
+          leg{false, false, true,  false},
+          leg{true,  false, true,  true },
+          leg{true,  true,  false, false}
+  })
+  {
+    CAPTURE(one.nonsecure_target);
+    CAPTURE(one.secure_sevonpend);
+    CAPTURE(one.nonsecure_sevonpend);
+    auto f = booted();
+    tables(f, 16 + n);
+    open_nonsecure_region(f);
+    engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+    poke(f, itns0, one.nonsecure_target ? 1u << n : 0u);
+    poke(f, iser0, 1u << n);
+    poke(f, scr, one.secure_sevonpend ? sev : 0u);
+    poke(f, scr + scs_ns, one.nonsecure_sevonpend ? sev : 0u);
+    put(f, secure_code, {wfe, wfe, nop, 0xe7fe});
+    f.set("pc", secure_code | 1u);
+    f.set("primask", 1);
+    std::ignore = f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+    REQUIRE(f.module->idle());
+    poke(f, ispr0, 1u << n);
+    auto const after = f.run(
+        {.max_instructions = icount{10},
+         .wall_budget      = std::chrono::seconds{10},
+         .exact_idle_stop  = true});
+    CHECK((after.executed.value > 0) == one.wakes);
+  }
+}
+
+TEST_CASE("SEVONPEND of the SCR bank BusFault targets, by AIRCR.BFHFNMINS, decides the WFE wake")
+{
+  constexpr std::uint16_t wfe             = 0xbf20;
+  constexpr std::uint32_t sev             = 1u << 4;
+  constexpr std::uint32_t busfault_pended = 1u << 14;
+  struct leg
+  {
+    bool nonsecure_target;
+    bool secure_sevonpend;
+    bool nonsecure_sevonpend;
+    bool wakes;
+  };
+  for(auto const one : {
+          leg{false, true,  false, true },
+          leg{false, false, true,  false},
+          leg{true,  false, true,  true },
+          leg{true,  true,  false, false}
+  })
+  {
+    CAPTURE(one.nonsecure_target);
+    CAPTURE(one.secure_sevonpend);
+    CAPTURE(one.nonsecure_sevonpend);
+    auto f = booted();
+    tables(f, armv8m::exc_busfault);
+    poke(f, aircr, one.nonsecure_target ? bfhfnmins : 0x05FA'0000u);
+    poke(f, scr, one.secure_sevonpend ? sev : 0u);
+    poke(f, scr + scs_ns, one.nonsecure_sevonpend ? sev : 0u);
+    put(f, secure_code, {wfe, wfe, nop, 0xe7fe});
+    f.set("pc", secure_code | 1u);
+    f.set("primask", 1);
+    std::ignore = f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+    REQUIRE(f.module->idle());
+    poke(f, shcsr, busfault_pended);
+    auto const after = f.run(
+        {.max_instructions = icount{10},
+         .wall_budget      = std::chrono::seconds{10},
+         .exact_idle_stop  = true});
+    CHECK((after.executed.value > 0) == one.wakes);
+  }
+}
+
+TEST_CASE("SEVONPEND sets the event only for an exception going from inactive to pending")
+{
+  constexpr std::uint16_t wfe = 0xbf20;
+  constexpr std::uint32_t sev = 1u << 4;
+  SUBCASE("Secure IRQs, the active one pended again leaves the WFE in its handler asleep")
+  {
+    constexpr std::uint32_t n = 5;
+    for(bool const same : {true, false})
+    {
+      CAPTURE(same);
+      auto f = booted();
+      tables(f, 16 + n);
+      poke(f, secure_table + 4 * (16 + n + 1), secure_handler | 1u);
+      put(f, secure_handler, {wfe, wfe, nop, 0xe7fe});
+      poke(f, iser0, 3u << n);
+      poke(f, scr, sev);
+      put(f, secure_code, {nop, 0xe7fe});
+      f.set("pc", secure_code | 1u);
+      poke(f, ispr0, 1u << n);
+      std::ignore =
+          f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+      REQUIRE(f.module->idle());
+      REQUIRE(engine_read(f, UC_ARM_REG_IPSR) == 16 + n);
+      poke(f, ispr0, 1u << (same ? n : n + 1));
+      auto const after = f.run(
+          {.max_instructions = icount{10},
+           .wall_budget      = std::chrono::seconds{10},
+           .exact_idle_stop  = true});
+      CHECK((after.executed.value > 0) == not same);
+    }
+  }
+  SUBCASE("Non-secure PendSV and SysTick, the active PendSV pended again")
+  {
+    constexpr std::uint32_t pendsvset = 1u << 28;
+    constexpr std::uint32_t pendstset = 1u << 26;
+    for(bool const same : {true, false})
+    {
+      CAPTURE(same);
+      auto f = booted();
+      tables(f, armv8m::exc_pendsv);
+      poke(f, ns_table + 4 * armv8m::exc_systick, ns_handler | 1u);
+      put(f, ns_handler, {wfe, wfe, nop, 0xe7fe});
+      open_nonsecure_region(f);
+      poke(f, scr + scs_ns, sev);
+      put(f, ns_code, {nop, 0xe7fe});
+      engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+      engine_write(f, UC_ARM_REG_SECURE, 0);
+      f.set("pc", ns_code | 1u);
+      poke(f, icsr + scs_ns, pendsvset);
+      std::ignore =
+          f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+      REQUIRE(f.module->idle());
+      REQUIRE(engine_read(f, UC_ARM_REG_IPSR) == armv8m::exc_pendsv);
+      poke(f, icsr + scs_ns, same ? pendsvset : pendstset);
+      auto const after = f.run(
+          {.max_instructions = icount{10},
+           .wall_budget      = std::chrono::seconds{10},
+           .exact_idle_stop  = true});
+      CHECK((after.executed.value > 0) == not same);
     }
   }
 }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <ranges>
 
@@ -182,14 +183,106 @@ void register_view::write(arch::cpu_register const& reg, std::uint64_t value) co
   machine_->run_->coverage.has_previous = false;
   auto* const engine                    = machine_->engine_.get();
   auto const  what                      = std::format("writing register {}", reg.name);
-  value                                 = machine_->arch_->host_register_value(reg, value);
-  if(reg.bits > 32)
+  auto const& run                       = *machine_->run_;
+  auto const  from                      = machine_->arch_->pc();
+  auto const  put                       = [engine, &reg, &what](std::uint64_t bits) {
+    if(reg.bits > 32)
+    {
+      check(uc_reg_write(engine, reg.engine_id, &bits), what);
+      return;
+    }
+    auto const narrow = static_cast<std::uint32_t>(bits);
+    check(uc_reg_write(engine, reg.engine_id, &narrow), what);
+  };
+  put(machine_->arch_->host_register_value(reg, value));
+  auto const to = machine_->arch_->pc();
+  if(to == from)
   {
-    check(uc_reg_write(engine, reg.engine_id, &value), what);
     return;
   }
-  auto const narrow = static_cast<std::uint32_t>(value);
-  check(uc_reg_write(engine, reg.engine_id, &narrow), what);
+  if(run.in_exception)
+  {
+    put(machine_->arch_->host_register_value(reg, from));
+    machine_->run_->fail_after_exception(
+        std::make_exception_ptr(emulation_error(
+            std::format(
+                "pc cannot be written during an exception entry or return: an exception entry or "
+                "return sets pc, write pc to {:#010x} from a stop",
+                to))));
+    return;
+  }
+  if(run.exception_return)
+  {
+    put(machine_->arch_->host_register_value(reg, from));
+    throw emulation_error(
+        std::format(
+            "pc cannot be written from a return hook that an exception return completes: the "
+            "exception return sets pc, write pc to {:#010x} from a stop",
+            to));
+  }
+  if(not run.in_engine)
+  {
+    machine_->arch_->leave_it_block();
+    return;
+  }
+  if(not run.drops_pc_write(from))
+  {
+    return;
+  }
+  put(machine_->arch_->host_register_value(reg, from));
+  if(run.exact_hook or run.pc_exact())
+  {
+    throw emulation_error(
+        std::format(
+            "pc cannot be written from a handler at {:#010x}, inside a Thumb IT block: the engine "
+            "runs the block to its end, write pc to {:#010x} from a stop or after the block",
+            from, to));
+  }
+  throw emulation_error(
+      std::format(
+          "pc cannot be written from a handler in the translated block at {:#010x}, which holds "
+          "a Thumb IT block: the engine runs the block to its end, write pc to {:#010x} from a "
+          "stop or after the block",
+          run.block_pc, to));
+}
+
+auto machine::run_state::drops_pc_write(address at) const -> bool
+{
+  if(it == it_step::inside or arch->in_it_block())
+  {
+    return true;
+  }
+  if(exact_hook or stepping)
+  {
+    return false;
+  }
+  if(exact_write or exact_pc.users() != 0)
+  {
+    return exact_access and exact_access->pc == at and exact_access->in_it;
+  }
+  if(block_starts_inside_it())
+  {
+    return true;
+  }
+  for(address next = block_pc + 2; next < block_pc + max_insn_bytes * block_size; next += 2)
+  {
+    auto const before = arch->instructions_between(block_pc, next);
+    if(before and *before >= block_size)
+    {
+      return false;
+    }
+    if(arch->inside_it_block(block_pc, next))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto machine::run_state::block_starts_inside_it() const -> bool
+{
+  std::uint32_t itstate = 0;
+  return uc_ctl_access_tb_itstate(engine, &itstate) == UC_ERR_OK and (itstate & 0xfu) != 0;
 }
 
 auto register_view::pc() const -> address

@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import gc
 import logging
+import struct
 import threading
 import time
 import weakref
@@ -19,7 +20,14 @@ from popcorn import Stop, StopReason, System, UartLink, _core
 from popcorn._system.goals import Goal
 from popcorn.units import VirtualDuration, VirtualTime, ms, s, us
 
-from .conftest import collected, wait_for_collections
+from .conftest import (
+    SCB_VTOR,
+    SYST_CSR,
+    SYST_CVR,
+    SYST_RVR,
+    collected,
+    wait_for_collections,
+)
 from .linked import Ticker, assert_raised_after_tick, logged, member, received, tick_due, ticker
 
 L = us(20)
@@ -284,9 +292,6 @@ def test_a_member_asleep_in_running_stands_at_a_member_stop_s_time(
             system.close()
     assert seen[0][0] == seen[0][1]
     assert seen[1] == seen[0]
-
-
-SYST_CSR, SYST_RVR, SYST_CVR = 0xE000_E010, 0xE000_E014, 0xE000_E018
 
 
 def test_a_member_run_on_to_a_member_stop_keeps_its_systick_period(
@@ -1293,3 +1298,39 @@ def test_a_member_budget_error_in_a_linked_system_names_the_given_budget(ping: B
         return error.budget, error.instructions
 
     across(ping, body)
+
+
+def test_a_sleeping_member_s_goal_until_a_handler_stops_at_its_entry(ping: Build) -> None:
+    code, handler, vectors, stack = 0x2004_0000, 0x2004_0800, 0x2004_1000, 0x2004_4000
+
+    async def body(system: System) -> object:
+        a = system.members["a"]
+        a.mem.write(code, struct.pack("<3H", 0xBF30, 0xBF00, 0xE7FC))
+        a.mem.write(handler, struct.pack("<4H", 0x3401, 0xBF00, 0xBF00, 0x4770))
+        a.mem.write(vectors, struct.pack("<128I", stack, *([handler | 1] * 127)))
+        a.mem.u32[SCB_VTOR] = vectors
+        a.reg.sp = stack
+        a.reg.pc = code
+        a.reg.xpsr = 0x0100_0000
+        a.reg.primask = 0
+        a.reg.r4 = 0
+        a.mem.u32[SYST_RVR] = 3999
+        a.mem.u32[SYST_CVR] = 0
+        a.mem.u32[SYST_CSR] = 7
+        asleep = await a.run(for_=us(300))
+        executed = a.executed
+        stop = await a.run(until=handler, for_=ms(10))
+        return (
+            asleep.reason,
+            asleep.pc,
+            stop.reason,
+            stop.pc,
+            stop.time,
+            a.executed - executed,
+            int(a.reg.r4),
+        )
+
+    result = across(ping, body)
+    assert isinstance(result, tuple)
+    assert result[:4] == (StopReason.TIME, code + 2, StopReason.ADDRESS, handler)
+    assert result[5:] == (0, 0)

@@ -104,10 +104,10 @@ struct memory_grant
  * @brief What the machine decided at an instruction the arch module emulates,
  *        machine_services::emulated_instruction(). `proceed`: counted, probed and covered, the
  *        module applies the instruction. `returned`: an intercept returned to the caller
- *        through arch::return_to_caller(), the module skips the instruction and completes
- *        arch::return_interrupt() itself, nothing counted. `stopped`: the run ends before the
- *        instruction, at a slice boundary or an intercept stop, the module leaves the core at
- *        it and resumes, then the trap hook ends the engine run, nothing counted.
+ *        through arch::return_to_caller() or its handler moved pc, the module skips the
+ *        instruction and completes arch::return_interrupt() itself, nothing counted. `stopped`: the
+ * run ends before the instruction, at a slice boundary or an intercept stop, the module leaves the
+ * core at it and resumes, then the trap hook ends the engine run, nothing counted.
  */
 enum class emulated_arrival : std::uint8_t
 {
@@ -236,9 +236,10 @@ public:
    *        instruction being executed, so the interrupt an access of that instruction made
    *        deliverable is taken before the next one, as the hardware does. For the arch's own
    *        memory windows, such as the Arm SCS, after a store that pends or unmasks an
-   *        exception. Inside a Thumb IT block the run ends after the block. Peripheral model
-   *        accesses need not call it: the machine checks them itself. No effect anywhere else,
-   *        such as a debugger access between slices.
+   *        exception. Inside a Thumb IT block a normal run ends after the block, a run that
+   *        single-steps for exact_instructions after the instruction. Peripheral model accesses
+   *        need not call it: the machine checks them itself. No effect anywhere else, such as a
+   *        debugger access between slices.
    */
   void end_after_instruction()
   {

@@ -523,6 +523,10 @@ auto machine::run_state::deliverable() noexcept -> bool
   {
     run.owner.clock_driver_.advance(icount{size});
   }
+  else if(run.stepped_block(engine, now))
+  {
+    return;
+  }
   if(run.spin_on) [[unlikely]]
   {
     run.spin_at_block();
@@ -535,6 +539,26 @@ auto machine::run_state::deliverable() noexcept -> bool
   {
     run.record_block();
   }
+}
+
+auto machine::run_state::stepped_block(uc_struct* engine, icount now) noexcept -> bool
+{
+  if(it != it_step::none)
+  {
+    if(block_pc != it_pc or std::exchange(it_charged, true))
+    {
+      stop_at_boundary(engine, now);
+      return true;
+    }
+    owner.clock_driver_.advance(icount{block_size});
+    return false;
+  }
+  if(guarded([this] { return before_it(block_pc); }))
+  {
+    stop_at_boundary(engine, now);
+    return true;
+  }
+  return false;
 }
 
 void machine::run_state::stop_at_boundary(uc_struct* engine, icount now) noexcept
@@ -652,14 +676,19 @@ void machine::run_state::record_block_slow(
 }
 
 void machine::run_state::on_step(
-    uc_struct* engine,
-    std::uint64_t,
+    uc_struct*    engine,
+    std::uint64_t addr,
     std::uint32_t,
     void* user) noexcept
 {
-  auto&      run = *static_cast<run_state*>(user);
+  auto& run = *static_cast<run_state*>(user);
+  if(run.it != it_step::none)
+  {
+    return;
+  }
   auto const now = run.owner.clock_driver_.exact_now();
-  if(run.step_ends(now))
+  if(run.guarded([&run, addr] { return run.before_it(static_cast<address>(addr)); })
+     or run.step_ends(now))
   {
     run.end_cause = run.failure            ? engine_end::other
                   : not run.stop_pending() ? engine_end::event
@@ -696,9 +725,12 @@ void machine::run_state::on_interrupt(uc_struct* engine, std::uint32_t intno, vo
       and run.arch->interrupt_returns(intno, target->ret)
       and run.stack_pointer() == target->sp;
     auto const handler_returns = run.spin_on and run.arch->interrupt_returns(intno, run.arch->pc());
-    auto const result          = run.owner.arch_->on_interrupt(intno);
-    auto const arrived         = std::exchange(run.arrival_stopped, false);
-    run.deadline               = std::min(run.deadline, run.owner.scheduler_.earliest());
+    auto const result          = [&run, intno] {
+      flag_scope const entering{run.in_exception, true};
+      return run.owner.arch_->on_interrupt(intno);
+    }();
+    auto const arrived = std::exchange(run.arrival_stopped, false);
+    run.deadline       = std::min(run.deadline, run.owner.scheduler_.earliest());
     if(result.resumes())
     {
       if(handler_returns)
@@ -720,6 +752,11 @@ void machine::run_state::on_interrupt(uc_struct* engine, std::uint32_t intno, vo
         return true;
       }
       if(run.until_thread and run.owner.arch_->thread_mode())
+      {
+        run.boundary_stop = true;
+        return true;
+      }
+      if(run.stepping and run.arch->in_it_block())
       {
         run.boundary_stop = true;
         return true;
@@ -881,6 +918,7 @@ void machine::run_state::clear_slice() noexcept
   }
   stale_code.clear();
   remove_step_hook();
+  it = it_step::none;
   reset_requested.reset();
   end_requested = false;
   trap.reset();
@@ -923,6 +961,30 @@ void machine::run_state::update_stepping(slice_request const& request)
   check(
       add_engine_hook<&on_step>(step_hook, UC_HOOK_CODE, *this, 1, 0), "adding the stepping hook");
   stepping = true;
+}
+
+auto machine::run_state::arm_it_step(slice_request const& request) -> bool
+{
+  auto const pc = arch->pc();
+  it            = arch->in_it_block()               ? it_step::inside
+                : arch->inside_it_block(pc, pc + 2) ? it_step::head
+                                                    : it_step::none;
+  if(it == it_step::none)
+  {
+    return false;
+  }
+  it_pc      = pc;
+  it_next    = pc + (arch->instructions_between(pc, pc + 2) == 1 ? 2 : 4);
+  it_charged = false;
+  auto list  = exit_list(request);
+  std::erase(list, pc);
+  if(not std::ranges::contains(list, it_next))
+  {
+    list.push_back(it_next);
+  }
+  set_exits(std::move(list));
+  deadline = std::min(deadline, add_sat(owner.clock_driver_.exact_now(), 1));
+  return true;
 }
 
 void machine::run_state::remove_step_hook() noexcept
@@ -1215,6 +1277,11 @@ auto machine::run_state::leaving_until(slice_request const& request) const -> bo
   return at_until(request, pc) and not std::ranges::contains(request.arrive_at, pc);
 }
 
+auto machine::run_state::arrival() const -> slice_end
+{
+  return slice_end{make_stop(stop_reason::address, {}, std::nullopt)};
+}
+
 void machine::run_state::step_off_until(slice_request const& request)
 {
   auto list = exit_list(request);
@@ -1251,6 +1318,7 @@ auto machine::run_state::bound_reached(slice_request const& request) -> std::opt
   }
   if((request.until or not request.until_also.empty())
      and at_until(request, owner.arch_->pc())
+     and not arch->idle()
      and not leaving_until(request))
   {
     return slice_end{make_stop(stop_reason::address, {}, std::nullopt)};
@@ -1517,6 +1585,7 @@ auto machine::run_state::count_progress() const noexcept -> icount
 
 auto machine::run_state::finish(slice_request const& request, slice_end end) -> slice_result
 {
+  rethrow_failure();
   idle_arrival        = {};
   event_dispatched_at = {};
   if(not end.stopped or end.stopped->reason == stop_reason::spin)
@@ -1525,6 +1594,10 @@ auto machine::run_state::finish(slice_request const& request, slice_end end) -> 
     {
       end.stopped = make_stop(asked->reason, asked->detail, std::nullopt);
     }
+  }
+  if(not end.stopped and arrived_at_until(request))
+  {
+    end = arrival();
   }
   flush_sinks();
   if(not end.stopped
@@ -1610,6 +1683,11 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
   {
     reset_pending.reset();
   }
+  auto const from  = std::exchange(arrival_from, std::nullopt);
+  entries_at_start = from ? from->entries : counters.entries;
+  resets_at_start  = from ? from->resets : resets;
+  asleep_at_start =
+      request.leave_until and (request.until or not request.until_also.empty()) and arch->idle();
   for(;;)
   {
     drain_stale_code();
@@ -1649,6 +1727,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
         end_loop_run(loop_ender::sleep);
       }
       spin.progress();
+      if(arrived_at_until(request))
+      {
+        return finish(request, arrival());
+      }
       if(auto end = idle_jump(request))
       {
         return finish(request, std::move(*end));
@@ -1658,7 +1740,12 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     auto const before      = coverage_on ? arch->pc() : address{};
     auto const spin_before = spin_on ? arch->pc() : address{};
     auto const spin_asleep = spin_on and arch->idle();
-    if(auto const entry = arch->deliver_pending(); not entry.resumes())
+    auto const entries     = counters.entries;
+    auto const entry       = [this] {
+      flag_scope const entering{in_exception, true};
+      return arch->deliver_pending();
+    }();
+    if(not entry.resumes())
     {
       return finish(request, stop_from(entry));
     }
@@ -1689,6 +1776,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
         spin.enter();
       }
     }
+    if(arrived_at_until(request))
+    {
+      return finish(request, arrival());
+    }
     if(idle_now)
     {
       if(not asleep_since)
@@ -1708,7 +1799,7 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
       }
       continue;
     }
-    if(resume_past and arch->pc() != resume_past->first)
+    if(resume_past and (arch->pc() != resume_past->first or counters.entries != entries))
     {
       resume_past.reset();
     }
@@ -1726,8 +1817,13 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     {
       step_off_until(request);
     }
-    auto const started = owner.clock_driver_.exact_now();
-    auto const err     = engine_run();
+    auto const it_armed = stepping and arm_it_step(request);
+    auto const started  = owner.clock_driver_.exact_now();
+    auto const err      = engine_run();
+    if(it_armed)
+    {
+      it = it_step::none;
+    }
     if(std::exchange(precise_exit, false))
     {
       take_precise_exit();
@@ -1736,7 +1832,8 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     if(coverage_on)
     {
       auto const pc = arch->pc();
-      coverage.leave(*arch, pc, std::ranges::contains(exit_list(request), pc));
+      coverage.leave(
+          *arch, pc, (it_armed and pc == it_next) or std::ranges::contains(exit_list(request), pc));
     }
     if(open_record_insns != 0)
     {
@@ -1748,7 +1845,7 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     {
       idle_asked = false;
     }
-    if(leaving)
+    if(leaving or it_armed)
     {
       set_exits(exit_list(request));
     }

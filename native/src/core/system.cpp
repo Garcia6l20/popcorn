@@ -2,6 +2,8 @@
 #include <popcorn/core/log.hpp>
 #include <popcorn/core/system.hpp>
 
+#include "machine_impl.hpp"
+
 #include <reflex/enum.hpp>
 #include <reflex/serde/bson.hpp>
 
@@ -117,6 +119,7 @@ struct goal_run
   bool                               system{};
   bool                               began{};
   bool                               requested{};
+  std::optional<arrival_counts>      arrival{};
 };
 
 using settled = std::expected<goal_reached, std::exception_ptr>;
@@ -521,6 +524,7 @@ public:
 
   void failed(machine& target, std::exception_ptr error) noexcept override
   {
+    machine_internals::drop_arrival(target);
     fail(target, std::move(error));
   }
 
@@ -856,6 +860,10 @@ private:
       request.leave_until        = one.goal->executed == 0;
       request.continues_count    = one.goal->began;
       one.goal->requested        = true;
+      if(one.goal->arrival)
+      {
+        machine_internals::arrive_from(*one.target, *one.goal->arrival);
+      }
       if(wanted.stop_when)
       {
         request.stop_when = std::ref(one.goal->goal.stop_when);
@@ -1714,9 +1722,14 @@ auto system::post_goal(held_system const&, std::size_t member, member_goal goal)
   {
     throw std::logic_error(std::format("member {} has a goal pending", one.ref.name));
   }
-  auto const held_host = one.ref.on->lock();
-  auto const at        = one.map.to_system(one.ref.on->member(held_host, 0).virtual_clock().time());
-  one.goal.emplace(goal_run{.goal = std::move(goal), .start = at});
+  auto const  held_host = one.ref.on->lock();
+  auto const& target    = one.ref.on->member(held_host, 0);
+  auto const  at        = one.map.to_system(target.virtual_clock().time());
+  one.goal.emplace(
+      goal_run{
+          .goal    = std::move(goal),
+          .start   = at,
+          .arrival = machine_internals::arrival_counts(target)});
   one.undecided = false;
   one.released  = false;
   return one.goal->promise.future();

@@ -107,8 +107,10 @@ public:
    *        the engine leaves before its end by an exception or a fault counts its full length:
    *        deterministic, not exact. A code site that returns or stops, and the callback of an
    *        intercept, read the count of the site's own instruction, equal to an `until` stop
-   *        there. A site inside a Thumb IT block counts the block's full length. Instructions
-   *        single-stepped for exact_instructions count one by one.
+   *        there. A site inside a Thumb IT block counts the block's full length in a normal run,
+   *        and its own instruction included in a run that single-steps for exact_instructions.
+   *        Instructions single-stepped for exact_instructions count one by one, an instruction
+   *        an IT condition skips included.
    *
    * The one exception is a block cut right after an access that made an interrupt deliverable:
    * the run loop takes back the instructions it did not run, see clock_driver::retract. now()

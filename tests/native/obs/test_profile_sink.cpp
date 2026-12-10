@@ -1,6 +1,8 @@
 #include "owned_sink.hpp"
 #include "profile_rig.hpp"
 
+#include "../support/it_block.hpp"
+
 #include <popcorn/core/description.hpp>
 #include <popcorn/core/host.hpp>
 #include <popcorn/core/machine.hpp>
@@ -1228,4 +1230,22 @@ TEST_CASE("a core rate that does not divide a second still converts each point e
 TEST_CASE("a reload tracker with a write log limit of 0 is refused")
 {
   CHECK_THROWS_AS(fed({}, tracker_options(0)), std::invalid_argument);
+}
+
+TEST_CASE("a profile of a stepped IT block counts the instructions the clock counts")
+{
+  namespace it = popcorn::testing::it_block;
+  for(auto const r1 : it::conditions)
+  {
+    CAPTURE(r1);
+    auto f = tim_machine();
+    it::prepare(*f->target, it::load_or_store().code, r1);
+    it::set(*f->target, "primask", 1);
+    auto const start = f->target->virtual_clock().now().value;
+    profiled   p{*f->target};
+    auto const states = it::walk(*f->target);
+    auto const result = p.take();
+    CHECK(result.instructions == f->target->virtual_clock().now().value - start);
+    CHECK(result.instructions == states.size() - 1);
+  }
 }

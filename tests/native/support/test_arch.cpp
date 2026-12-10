@@ -7,6 +7,7 @@
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/scheduler.hpp>
 #include <popcorn/core/services.hpp>
+#include <popcorn/core/trace.hpp>
 
 #include <reflex/enum.hpp>
 #include <reflex/serde/bson.hpp>
@@ -52,6 +53,8 @@ constexpr auto core_registers = [] consteval {
 }();
 
 constexpr std::uint32_t xpsr_thumb            = 0x0100'0000;
+constexpr std::uint32_t epsr_it_left          = 0x0600'0c00;
+constexpr std::uint32_t epsr_it_all           = 0x0600'fc00;
 constexpr std::uint32_t excp_bkpt             = 7;
 constexpr std::uint32_t excp_exception_exit   = 8;
 constexpr std::uint32_t exception_base        = 16;
@@ -427,6 +430,19 @@ auto test_arch::inside_it_block(address from, address to) const -> bool
   return covered != 0;
 }
 
+auto test_arch::in_it_block() const -> bool
+{
+  return (read(UC_ARM_REG_EPSR) & epsr_it_left) != 0;
+}
+
+void test_arch::leave_it_block()
+{
+  if(auto const epsr = read(UC_ARM_REG_EPSR); (epsr & epsr_it_all) != 0)
+  {
+    write(UC_ARM_REG_EPSR, epsr & ~epsr_it_all);
+  }
+}
+
 auto test_arch::instructions_between(address from, address to) const -> std::optional<std::uint32_t>
 {
   if(to < from or (to - from) % 2 != 0)
@@ -680,6 +696,13 @@ void test_arch::enter(std::uint32_t source)
   write(UC_ARM_REG_MSP, sp);
   write(UC_ARM_REG_LR, exc_return_thread_msp);
   write(UC_ARM_REG_IPSR, exception_base + source);
+  write(UC_ARM_REG_EPSR, xpsr_thumb);
+  services.trace({
+      .kind    = core::trace_kind::irq,
+      .flags   = 1,
+      .aux     = static_cast<std::uint16_t>(exception_base + source),
+      .payload = {0, 0, 0}
+  });
   write(UC_ARM_REG_PC, *vector | 1);
 }
 

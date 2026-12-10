@@ -88,10 +88,22 @@ auto machine::run_state::block_tail(address addr) const -> site_tail
 {
   if(stepping)
   {
-    return {};
+    switch(it)
+    {
+      case it_step::none:
+        return {};
+      case it_step::head:
+        return {.tail = 1};
+      case it_step::inside:
+        return {.in_it = true};
+    }
   }
   if(addr == block_pc)
   {
+    if(arch->in_it_block())
+    {
+      return {.in_it = true};
+    }
     return {.tail = block_size};
   }
   if(addr - block_pc >= max_insn_bytes * block_size)
@@ -103,7 +115,7 @@ auto machine::run_state::block_tail(address addr) const -> site_tail
   {
     return {};
   }
-  if(arch->inside_it_block(block_pc, addr))
+  if(arch->inside_it_block(block_pc, addr) or arch->in_it_block())
   {
     return {.in_it = true};
   }
@@ -242,11 +254,13 @@ void machine::run_state::refresh_return_watch() noexcept
 
 void machine::run_state::on_return_block(address addr)
 {
+  flag_scope const exact{exact_hook, true};
   complete_returns([addr](address ret) { return ret == addr; });
 }
 
 void machine::run_state::on_exception_return(std::uint32_t intno)
 {
+  flag_scope const returning{exception_return, true};
   complete_returns([this, intno](address ret) { return arch->interrupt_returns(intno, ret); });
 }
 
@@ -354,6 +368,7 @@ auto machine::run_state::visit_site(code_site& site, address addr, bool in_block
     intercept_result result = intercept_result::proceed();
     {
       handler_scope const  scope{in_handler};
+      flag_scope const     exact{exact_hook, true};
       intercept_call const call{owner, entry.at, arch->return_address(), entry.calls};
       ++entry.calls;
       entry.spent = entry.mode == intercept_mode::once;
@@ -402,16 +417,22 @@ void machine::run_state::on_code_site(
 {
   auto& site = *static_cast<code_site*>(user);
   auto& run  = *site.run;
-  if(run.stepping and run.step_ends(run.owner.clock_driver_.exact_now()))
+  if(run.stepping
+     and run.it == it_step::none
+     and (run.step_ends(run.owner.clock_driver_.exact_now()) or run.guarded([&run, addr] {
+           return run.before_it(static_cast<address>(addr));
+         })))
   {
     return;
   }
   std::optional<std::uint32_t> exit;
-  auto const                   stops = run.guarded([&] {
+  auto                         returned = false;
+  auto const                   stops    = run.guarded([&] {
     auto const visit = run.visit_site(site, static_cast<address>(addr), true);
     if(visit == site_visit::returned)
     {
-      exit = run.arch->return_interrupt();
+      returned = true;
+      exit     = run.arch->return_interrupt();
     }
     return visit == site_visit::stopped;
   });
@@ -419,10 +440,16 @@ void machine::run_state::on_code_site(
   {
     run.end_cause = engine_end::other;
     uc_emu_stop(engine);
+    return;
   }
-  else if(exit)
+  if(exit)
   {
     on_interrupt(engine, *exit, &run);
+  }
+  if(returned and run.stepping)
+  {
+    run.end_cause = engine_end::event;
+    uc_emu_stop(engine);
   }
 }
 
@@ -442,6 +469,7 @@ auto machine::run_state::arrive_emulated(address at) -> emulated_arrival
   {
     auto       visit = site_visit::proceed;
     auto const stops = guarded([&] {
+      flag_scope const user{in_exception, false};
       visit = visit_site(*found->second, at, false);
       return visit == site_visit::stopped;
     });
@@ -451,7 +479,7 @@ auto machine::run_state::arrive_emulated(address at) -> emulated_arrival
       arrival_stopped = true;
       return emulated_arrival::stopped;
     }
-    if(visit == site_visit::returned)
+    if(visit == site_visit::returned or arch->pc() != at)
     {
       return emulated_arrival::returned;
     }

@@ -60,10 +60,23 @@ public:
   [[nodiscard]] auto read(arch::cpu_register const& reg) const -> std::uint64_t;
 
   /**
-   * @brief Writes a register as a debugger does, through arch::arch::host_register_value: on
-   *        Cortex-M a pc write keeps the Thumb state whatever bit 0 of @p value.
+   * @brief Writes a register through arch::arch::host_register_value: on Cortex-M a pc write
+   *        keeps the Thumb state whatever bit 0 of @p value. A write outside an engine run
+   *        that moves pc, at a stop or from a model event between engine runs, leaves any
+   *        Thumb IT block, arch::arch::leave_it_block(), so to enter a block by hand write pc
+   *        first, then xPSR. Writing the current pc keeps it. A debugger on silicon leaves the
+   *        IT state to the user.
    * @param reg Register from list() or find().
    * @param value Value right-aligned to `reg.bits`.
+   * @throws emulation_error for a write that moves pc from a handler the engine calls at an
+   *         instruction inside a Thumb IT block, an intercept, a watch or a model access: the
+   *         engine runs the block to its end, and the write does not take effect. A model access
+   *         served without an exact pc, as on a machine with no watch, memory trace or coverage,
+   *         raises when its translated block holds an IT block or starts inside one, and the
+   *         message names the start of that block.
+   * @throws emulation_error for a write that moves pc from a return hook an exception return
+   *         completes, or from a handler during an exception entry or return, such as a model
+   *         access of its stacking or unstacking: the exception entry or return sets pc.
    * @throws machine_running while a slice runs, outside its handlers, and from a handler for
    *         a register arch::arch::translation_register names, such as the Cortex-M `secure`,
    *         `control_s` and `control_ns`, and `control` with TrustZone enabled: the code already

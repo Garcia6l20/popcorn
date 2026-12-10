@@ -145,7 +145,18 @@ auto cortex_m::wake_event() const -> bool
 
 void cortex_m::note_pending(std::uint32_t number) noexcept
 {
-  if((state_.scs.scr & scr_sevonpend) != 0 and not test_bit(state_.exceptions.pending, number))
+  if(((state_.scs.scr | state_.scs.nonsecure.scr) & scr_sevonpend) == 0)
+  {
+    return;
+  }
+  auto const& exceptions = state_.exceptions;
+  auto const  scr        = exception_target(exceptions, priority_config(), number, security::secure)
+                                == security::nonsecure
+                             ? state_.scs.nonsecure.scr
+                             : state_.scs.scr;
+  if((scr & scr_sevonpend) != 0
+     and not test_bit(exceptions.pending, number)
+     and not test_bit(exceptions.active, number))
   {
     state_.event_register = true;
   }
@@ -237,6 +248,7 @@ void cortex_m::wake_if_due()
   }
   if(sleep.size != 0 and raw_pc() == sleep.at)
   {
+    advance_it();
     write(UC_ARM_REG_PC, (sleep.at + sleep.size) | 1u);
   }
   state_.sleep.reset();

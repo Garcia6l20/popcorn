@@ -162,6 +162,7 @@ struct goal_run
   std::optional<icount>     left;
   icount                    executed{};
   std::uint64_t             resets{};
+  arrival_counts            arrival{};
   bool                      began = false;
 };
 
@@ -1297,10 +1298,12 @@ struct host_core
         give_back(*slot.engine);
       }
       at_boundary(slot);
+      machine_internals::arrive_from(*slot.engine, goal.arrival);
       result = slot.engine->run_slice(request);
     }
     catch(...)
     {
+      machine_internals::drop_arrival(*slot.engine);
       fail_goal(slot, done, std::current_exception());
       return;
     }
@@ -2356,6 +2359,7 @@ auto host::run(held_lock const& held, member_id who, run_goal goal) -> host_futu
   made->remaining       = goal.budget;
   made->left            = goal.exact;
   made->resets          = slot.engine->resets();
+  made->arrival         = machine_internals::arrival_counts(*slot.engine);
   made->goal            = std::move(goal);
   auto future           = made->promise.future();
   auto driver           = made->goal.driver;

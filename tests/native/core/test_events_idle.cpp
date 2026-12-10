@@ -557,7 +557,8 @@ TEST_CASE("an engine exit right after a wfi is not taken for the wfi")
   CHECK(f.target->virtual_clock().now().value - before.value == 1);
 }
 
-TEST_CASE("until right after an executed wfi stops with the core asleep")
+TEST_CASE(
+    "until right after an executed wfi stops at the wake, a slice started asleep sleeps first")
 {
   auto f = booted("idle");
   f.set("pc", sym("idle", "idle_budget"));
@@ -569,6 +570,11 @@ TEST_CASE("until right after an executed wfi stops with the core asleep")
   auto const stop = f.run_to_stop({.until = found + 2});
   REQUIRE(stop.reason == stop_reason::address);
   CHECK(f.target->regs().pc() == found + 2);
+  CHECK_FALSE(f.module->idle());
+  CHECK(f.target->mem().read(sym("idle", "ticks"), 4) == 1u);
+  REQUIRE(f.run_to_stop({.until = found}).reason == stop_reason::address);
+  REQUIRE(f.run({.wall_budget = long_wall, .exact_instructions = icount{1}}).executed.value == 1);
+  REQUIRE(f.module->idle());
   auto const before = f.target->virtual_clock().now();
   auto const slice  = f.run({.wall_budget = long_wall, .exact_instructions = icount{1}});
   CHECK(slice.executed.value == 1);

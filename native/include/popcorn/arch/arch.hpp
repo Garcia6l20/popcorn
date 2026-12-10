@@ -322,7 +322,10 @@ public:
   /**
    * @brief Takes the highest-priority deliverable interrupt or exception, called before every
    *        slice. Wakes an idle core when a pending interrupt is a wake-up event, even when
-   *        masked for delivery.
+   *        masked for delivery. The module reports every exception entry, made here or inside
+   *        the engine such as a tail chain or a fault entry, through machine_services::trace()
+   *        with an irq record of flags 1: the run loop counts them to stop a slice at an until
+   *        address that an entry reached before any instruction.
    * @return Resume, or a stop when entry itself failed, such as an Arm lockup.
    */
   virtual auto deliver_pending() -> trap_result = 0;
@@ -492,8 +495,11 @@ public:
    * @brief Whether the instruction at @p to lies inside a Thumb IT block that starts at or after
    *        @p from, decoding code memory. The instruction after the IT instruction is the first
    *        inside it, the IT instruction itself and the instruction after the block are outside.
-   *        The engine ends no run at an instruction inside such a block, and the IT state in the
-   *        CPU registers is not current at a code hook there.
+   *        The engine ends no run at an instruction inside such a block, except at an address
+   *        of its exit list. With @p to two bytes past @p from, it tells whether the instruction
+   *        at @p from is an IT instruction. It decodes from @p from only, so it cannot tell
+   *        whether the instruction lies inside a block that starts before @p from, as past a
+   *        page boundary or in a block the run resumes in: in_it_block() tells that.
    * @param from Address of the first instruction of the translated block.
    * @param to Address of an instruction after it.
    * @return Whether it lies inside an IT block, false when the arch has none or cannot decode.
@@ -503,6 +509,28 @@ public:
   {
     return false;
   }
+
+  /**
+   * @brief Whether the IT state of the core holds instructions still to run, so the instruction
+   *        at pc() lies inside a Thumb IT block. Read between engine runs or from a code hook on
+   *        that instruction, where the IT state in the CPU registers is current. The run loop
+   *        single-steps such an instruction alone, and refuses `returns` at a site there.
+   * @return Whether the core is inside an IT block, false for an arch without one. The default
+   *         has none.
+   */
+  [[nodiscard]] virtual auto in_it_block() const -> bool
+  {
+    return false;
+  }
+
+  /**
+   * @brief Leaves any Thumb IT block the core is in, for a host write that moves pc elsewhere:
+   *        the instructions at the new pc run unconditionally. register_view::write calls it
+   *        when a write at a stop moves pc. Cortex-M clears the IT and ICI bits of EPSR. The
+   *        default does nothing, for an arch without IT blocks.
+   */
+  virtual void leave_it_block()
+  {}
 
   /**
    * @brief Whether the instruction that ends at @p to ends the translated block holding it, by

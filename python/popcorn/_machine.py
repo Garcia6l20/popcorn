@@ -1083,8 +1083,18 @@ class Machine:
     def reg(self) -> Registers:
         """Core registers as typed attributes, `m.reg.r0`, or by `popcorn.arm.Reg`.
 
-        Writing `pc` keeps the Thumb state whatever bit 0 of the value, as a debugger's write
-        does on Cortex-M, so `m.sym(f)` and `m.fn_ptr(f)` give the same state.
+        Writing `pc` keeps the Thumb state whatever bit 0 of the value, so `m.sym(f)` and
+        `m.fn_ptr(f)` give the same state. At a stop, a pc write that moves pc clears the Thumb IT
+        state, IT and ICI in EPSR, so the code there runs unconditionally. Writing the current pc
+        keeps it. A debugger on silicon leaves the IT state to the user. To enter an IT block by
+        hand, write pc first, then xPSR. A model event callback between two instructions writes
+        pc as a stop does. From an intercept, a watch or a model access at an instruction inside
+        an IT block, a pc write that moves pc raises EmulationError and does not take effect: the
+        engine runs the block to its end. A model access served without an exact pc, as on a
+        machine with no watch, memory trace or coverage, raises when its translated block holds
+        an IT block or starts inside one. A pc write from a return hook that an exception return
+        completes raises EmulationError, and so does one from a model access during an
+        exception entry or return, such as its stacking: the entry or return sets pc.
 
         Reads and writes raise MachineRunning while the machine is busy, outside its callbacks:
         `m.read(m.ref.reg.r0)` and `m.write` access them then.
@@ -2500,7 +2510,13 @@ class Machine:
                 at it executes at least one instruction first, so a repeated
                 `run(until=hook)` goes on to the next hit, as a debugger's continue. An
                 interrupt pending at the start runs its handler first: a handler returning to
-                this address stops the run there again.
+                this address stops the run there again. An exception entry, or a reset under
+                `on_reset_request="reset"`, landing on the address stops the run, also before
+                the first instruction and from WFI or WFE. The instruction after a `wfi` is
+                reached at the wake when no exception is taken, else when the handler returns
+                there. With SLEEPONEXIT a handler returning to the address with the core asleep
+                again leaves the run going, to another bound or to a wake with no exception
+                entry.
                 `FrameReturn()` stops with RETURNED when the function running now returns,
                 detail `<function> returned`, see `FrameReturn`.
             budget: Stop with BUDGET at the first block boundary past this many instructions,
@@ -2573,6 +2589,10 @@ class Machine:
 
     async def step(self, n: int = 1) -> Stop:
         """Execute exactly `n` instructions, a BUDGET stop, or an earlier stop.
+
+        Each instruction of a Thumb IT block counts one, an instruction its condition skips
+        included, and a step can end between two of them: a pending interrupt is taken there,
+        and an intercept inside the block runs when its instruction runs.
 
         After a RESET_REQUEST stop it first applies that reset, as `run` does. A repeating timer
         of the machine's loop counts as something due, so while the core sleeps `step` does not

@@ -70,9 +70,10 @@ namespace popcorn::arch::armv8m
  * - A debugger `mem()` read of SYST_CSR clears COUNTFLAG, as a guest read does.
  * - WFE sleeps unless the event register is set or an SEV sits right before it: Unicorn runs SEV
  *   as a NOP, so an SEV elsewhere never wakes a WFE. The event register is set by exception
- *   entry and return, and by an exception becoming pending while SCR.SEVONPEND is set. WFE also
- *   wakes on the WFI condition with PRIMASK, BASEPRI and FAULTMASK respected, where WFI ignores
- *   PRIMASK. YIELD runs as a NOP.
+ *   entry and return, and by an exception going from inactive to pending while SEVONPEND is set
+ *   in the SCR of the Security state the exception targets. WFE also wakes on the WFI condition
+ *   with PRIMASK, BASEPRI and FAULTMASK respected, where WFI ignores PRIMASK. YIELD runs as a
+ *   NOP.
  * - A fault the engine raises as an exception, such as a fetch from the system region or a
  *   stack-limit violation, stops the engine run when it is pended, and the handler is entered at
  *   once in the same slice. An unprivileged access to any block of the private peripheral bus

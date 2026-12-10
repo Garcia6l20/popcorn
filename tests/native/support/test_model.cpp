@@ -33,6 +33,10 @@ auto test_model::on_read(
     std::uint8_t           size,
     periph::access_ctx     ctx) -> std::expected<std::uint32_t, bus_error>
 {
+  if(read_probe)
+  {
+    read_probe();
+  }
   if(record)
   {
     accesses.push_back(
@@ -128,6 +132,10 @@ auto test_model::on_write(
 
 void test_model::on_event(std::uint32_t kind, std::uint64_t payload)
 {
+  if(event_probe)
+  {
+    event_probe();
+  }
   if(reschedule_now)
   {
     std::ignore = context_.events.schedule(context_.clock.now(), kind, payload);

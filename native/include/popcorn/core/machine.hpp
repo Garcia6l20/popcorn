@@ -166,7 +166,9 @@ struct slice_request
   /** @brief Wall time after which the slice ends, read every 256 blocks. */
   std::chrono::nanoseconds wall_budget{std::chrono::milliseconds{1}};
   /** @brief Stop with stop_reason::address before executing this address. A slice that starts at
-   * this address stops at once, 0 instructions executed, unless leave_until is set. */
+   * this address stops at once, 0 instructions executed, unless leave_until is set. The address
+   * does not match while the core sleeps, such as the instruction after a wfi: it stops at the
+   * wake. */
   std::optional<address> until{};
   /** @brief Further addresses that stop the slice as until does, leave_until included. */
   std::vector<address> until_also{};
@@ -179,7 +181,9 @@ struct slice_request
   std::optional<icount> budget_left{};
   /** @brief Stop with stop_reason::budget after exactly this many instructions, for stepping.
    * Whole blocks run up to the last block boundary before the count, then the remaining
-   * instructions are single-stepped, which costs a per-instruction hook for those only. */
+   * instructions are single-stepped, which costs a per-instruction hook for those only. Each
+   * instruction of a Thumb IT block single-stepped runs as its own engine run, so the run can
+   * stop and take an interrupt after it. A normal run ends only after the block. */
   std::optional<icount> exact_instructions{};
   /** @brief Stop with stop_reason::time on reaching this virtual time since reset, also while
    * the core sleeps with no event pending: the clock jumps there. Without hold_from_until the
@@ -208,8 +212,10 @@ struct slice_request
   std::optional<frame_return> until_return{};
   /** @brief A slice that starts at until, or at an address of until_also, executes at least one
    * instruction before that address may stop it, so a run resuming from its own until address
-   * goes on to the next hit, unless the address is in arrive_at. The caller sets it until the run
-   * has executed an instruction. */
+   * goes on to the next hit, unless the address is in arrive_at. An exception entry or a reset
+   * that puts pc on such an address before the slice executed an instruction stops it there: the
+   * run arrived, it did not start there. The caller sets it until the run has executed an
+   * instruction. */
   bool leave_until{};
   /** @brief A stop_reason::time stop is the caller's bookkeeping, such as a host landing a
    * stamped command at until_time: the stop is returned with its pc unlocated and no trace stop
@@ -254,8 +260,9 @@ struct slice_result
    * bounds: a slice overshoots by up to one block. A block the engine leaves before its end by
    * an exception or a fault counts its full length: deterministic, not exact. An intercept that
    * returns or stops counts the instructions before its site, as an `until` stop does, except
-   * inside a Thumb IT block, which counts its full length. Instructions single-stepped for
-   * exact_instructions count one by one. */
+   * inside a Thumb IT block, which counts its full length in a normal run and up to the site's
+   * instruction included while single-stepping. Instructions single-stepped for
+   * exact_instructions count one by one, an instruction an IT condition skips included. */
   icount executed{};
   /** @brief Whether stopped is the stop_reason::user stop of the request's stop_when, not one
    * a model or handler requested. A requested stop wins over stop_when at the same boundary. */

@@ -88,7 +88,13 @@ if basic_firmware is not None:
 
 test_run_loop = add_doctest(
     "core-run-loop",
-    [here / "test_run_loop.cpp", here / "test_precise_exit.cpp", here / "test_budget_mode.cpp"],
+    [
+        here / "test_run_loop.cpp",
+        here / "test_precise_exit.cpp",
+        here / "test_budget_mode.cpp",
+        here / "test_it_step.cpp",
+        here / "test_until_entry.cpp",
+    ],
     [test_support_static, core_static],
     env=m33_env,
 )

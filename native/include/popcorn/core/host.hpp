@@ -130,7 +130,8 @@ struct single_slice
 {
   /** @brief Bounds of the slice, in place of the host's. */
   slice_bounds bounds{};
-  /** @brief slice_request::leave_until of the slice. */
+  /** @brief slice_request::leave_until of the slice. Set while the goal executed nothing, as
+   * host goals do, so a wake that a slice boundary separates from its stop still arrives. */
   bool leave_until{};
 };
 
