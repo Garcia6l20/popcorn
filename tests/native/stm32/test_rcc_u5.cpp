@@ -2639,6 +2639,85 @@ TEST_CASE("an output enable raised with a held field changed is checked with the
   }
 }
 
+TEST_CASE(
+    "RM0456 11.8.9, measured on an STM32U575 in range 3: PLL1MBOOST keeps its value on a write "
+    "while PLL1 is on and ready, and lands with PLL1 off")
+{
+  auto  f   = idle_fixture(strict_options(false));
+  auto& rcc = *f.model_of<stm32::booster_clock_source>("RCC");
+  set_range(f, 3);
+  configure_pll(f, 1, 105, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  auto const boost = bit_of("RCC_PLL1CFGR", "PLL1MBOOST");
+  auto const input = rcc.booster_input_hz();
+  REQUIRE(input == 4 * mhz);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * boost);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 0);
+  CHECK(rcc.booster_input_hz() == input);
+  write(
+      f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * boost | bit_of("RCC_PLL1CFGR", "PLL1REN"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 0);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1REN") == 1);
+  write(f, "RCC_CR", peek(f, "RCC_CR") & ~bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 0);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * boost);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 3);
+  CHECK(rcc.booster_input_hz() == 4 * mhz / 6);
+}
+
+TEST_CASE(
+    "RM0456 11.8.9, inferred: PLL1MBOOST keeps its value on a write while PLL1 is ready with "
+    "PLL1ON clear, a state only a poke reaches")
+{
+  auto f = idle_fixture(strict_options(false));
+  set_range(f, 3);
+  configure_pll(f, 1, 105, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  auto& regs = f.target->peripheral("RCC");
+  regs.poke(offset_of("RCC_CR"), peek(f, "RCC_CR") & ~bit_of("RCC_CR", "PLL1ON"));
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1ON") == 0);
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * bit_of("RCC_PLL1CFGR", "PLL1MBOOST"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 0);
+  regs.poke(offset_of("RCC_CR"), peek(f, "RCC_CR") & ~bit_of("RCC_CR", "PLL1RDY"));
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * bit_of("RCC_PLL1CFGR", "PLL1MBOOST"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 3);
+}
+
+TEST_CASE(
+    "RM0456 11.8.9, inferred: PLL1MBOOST keeps its value on a write between PLL1ON and PLL1RDY")
+{
+  auto f = idle_fixture(strict_options(false));
+  set_range(f, 3);
+  configure_pll(f, 1, 105, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 0);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 3u * bit_of("RCC_PLL1CFGR", "PLL1MBOOST"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1MBOOST") == 0);
+}
+
+TEST_CASE(
+    "RM0456 11.8.9, measured on an STM32U575: PLL2SRC and PLL3SRC take a write while PLL1 runs")
+{
+  auto f = idle_fixture(strict_options(false));
+  set_range(f, 3);
+  configure_pll(f, 1, 105, {1, 1, 1}, 0);
+  write(f, "RCC_CR", peek(f, "RCC_CR") | bit_of("RCC_CR", "PLL1ON"));
+  idle_until(f, std::chrono::microseconds{150});
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  write(f, "RCC_PLL2CFGR", 2u * bit_of("RCC_PLL2CFGR", "PLL2SRC"));
+  CHECK(f.field("RCC", "RCC_PLL2CFGR", "PLL2SRC") == 2);
+  write(f, "RCC_PLL3CFGR", 3u * bit_of("RCC_PLL3CFGR", "PLL3SRC"));
+  CHECK(f.field("RCC", "RCC_PLL3CFGR", "PLL3SRC") == 3);
+  write(f, "RCC_PLL1CFGR", peek(f, "RCC_PLL1CFGR") | 2u * bit_of("RCC_PLL1CFGR", "PLL1SRC"));
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1SRC") == 1);
+}
+
 TEST_CASE("a write to RCC_PLL1CFGR that only forces the SYSCLK enable raises no output check")
 {
   for(auto const strict : {false, true})

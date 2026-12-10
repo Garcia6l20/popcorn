@@ -242,6 +242,7 @@ struct pll_fields
   std::optional<field_ref>                              m;
   std::optional<field_ref>                              fracen;
   std::optional<field_ref>                              vcosel;
+  std::optional<field_ref>                              booster;
   field_ref                                             n;
   std::optional<field_ref>                              frac;
   std::array<field_ref, max_pll_outputs>                divider{};
@@ -295,9 +296,13 @@ template <typename Signal> struct bus_gate
  *        the hardware ignores: a clear of the ON bit of the SYSCLK source and of the PLL1 input
  *        while PLL1 drives SYSCLK, on the STM32H5 of the PLL1 input while PLL1ON stays set after
  *        the write, RM0481 11.8.1, a write of `PLLxSRC`, `PLLxM`, `PLLxRGE`, `PLLxN` and the output
- *        dividers while the PLL is on or ready, and on the STM32U5 and STM32L4 a clear of the PLL1
- *        output enable that feeds SYSCLK while it does. The STM32U5 `PLL1MBOOST` divides the PLL1
- *        input clock for the PWR booster countdown, see `PWR_VOSR.BOOSTRDY`, and stores the value.
+ *        dividers while the PLL is on or ready, on the STM32H5 a write of `PLLxVCOSEL` and on the
+ *        STM32U5 of `PLL1MBOOST` in the same state, measured with both bits set and inferred
+ *        otherwise, with the other parts of each family and the other voltage ranges, and on the
+ *        STM32U5 and STM32L4 a clear of the PLL1 output enable that feeds SYSCLK while it does.
+ *        The STM32U5 `PLL1MBOOST` divides the
+ *        PLL1 input clock for the PWR booster countdown, see `PWR_VOSR.BOOSTRDY`, and stores the
+ *        value.
  *        A selected SYSCLK source that runs at 0 Hz, such as a PLL1 output whose enable is clear,
  *        leaves the core clock at its rate and logs one warning
  *        per machine life. A started IWDG keeps the LSI on until the next reset, RM0456 section
@@ -490,6 +495,13 @@ template <typename Signal> struct bus_gate
  *   and on the STM32U5 and STM32L4 a clear of the PLL1 output enable that feeds SYSCLK. The STM32U5
  *   `PLL1MBOOST` divides the PLL1 input clock for the PWR booster countdown and changes nothing
  *   else. ST's CMSIS `SystemInit` run with PLL1 as SYSCLK logs nothing.
+ * - `PLLxVCOSEL` on the STM32H5 and `PLL1MBOOST` on the STM32U5 keep their value on a write while
+ *   their PLL is on or ready, as measured on an STM32H573I-DK for PLL1, PLL2 and PLL3 and on an
+ *   STM32U575 NUCLEO-U575ZI-Q in range 3, 2026-12-08, with `PLLxON` and `PLLxRDY` set. A write
+ *   while only one of `PLLxON` and `PLLxRDY` is set holds too, and so do the other parts of each
+ *   family and the other voltage ranges, inferred. RM0481 11.8.7 to 11.8.9 and
+ *   RM0456 11.8.9 say the fields are written before the PLL is enabled. The EPODboost condition of
+ *   the `PLL1MBOOST` write is not modelled, inferred. `Machine.poke` bypasses the hold.
  * - A switch to a SYSCLK source that runs at 0 Hz, such as a PLL1 output whose enable is clear,
  *   keeps the core clock at its last rate and logs one `model_warning` per machine.
  * - A PLL loads `PLLxFRACN` as its fraction when `PLLxON` sets with `PLLxFRACEN` 1, and runs in
@@ -828,7 +840,7 @@ private:
   std::array<std::uint64_t, output_count<Traits>> output_hz_{};
   std::shared_ptr<output_table> output_watchers_ = std::make_shared<output_table>();
   std::array<pll_fields, Traits::pll_nodes.size()>     pll_{};
-  std::optional<field_ref>                             booster_divider_;
+  std::optional<field_ref>                             booster_;
   field_table<rcc_role>                                names_;
   std::array<field_ref, Traits::signal_muxes.size()>   selects_{};
   std::array<field_ref, Traits::reset_flags.size()>    flags_{};
@@ -1234,23 +1246,20 @@ rcc_model<Traits>::rcc_model(
           "a field held while an oscillator is on in the register of its ON bit");
     }
   }
-  if constexpr(requires { Traits::booster_divider; })
-  {
-    booster_divider_ = field(Traits::pll_nodes[0].config, Traits::booster_divider);
-  }
   for(auto const& [index, node] : std::views::enumerate(Traits::pll_nodes))
   {
     auto const named = [&](std::string_view reg_name, std::string_view name) {
       return name.empty() ? std::nullopt : std::optional{field(reg_name, name)};
     };
-    auto& fields  = pll_[index];
-    fields.src    = field(node.config, node.src);
-    fields.range  = named(node.config, node.range);
-    fields.m      = named(node.config, node.m);
-    fields.fracen = named(node.config, node.fracen);
-    fields.vcosel = named(node.config, node.vcosel);
-    fields.n      = field(node.dividers, node.n);
-    fields.frac   = named(node.fraction, node.frac);
+    auto& fields   = pll_[index];
+    fields.src     = field(node.config, node.src);
+    fields.range   = named(node.config, node.range);
+    fields.m       = named(node.config, node.m);
+    fields.fracen  = named(node.config, node.fracen);
+    fields.vcosel  = named(node.config, node.vcosel);
+    fields.booster = named(node.config, node.booster);
+    fields.n       = field(node.dividers, node.n);
+    fields.frac    = named(node.fraction, node.frac);
     for(std::size_t output = 0; output < node.outputs; ++output)
     {
       fields.divider[output] = field(node.dividers, node.divider[output]);
@@ -1261,6 +1270,7 @@ rcc_model<Traits>::rcc_model(
           named(node.enables.empty() ? node.config : node.enables, node.output_enable[output]);
     }
   }
+  booster_ = pll_[0].booster;
   for(auto const& [index, name] : std::views::enumerate(Traits::reset_flags))
   {
     flags_[index] = field(Traits::reset_flags_register, name);
@@ -1411,7 +1421,7 @@ template <typename Traits> auto rcc_model<Traits>::pll_input(std::size_t pll) co
 
 template <typename Traits> auto rcc_model<Traits>::booster_input_hz() const -> std::uint64_t
 {
-  if(not booster_divider_)
+  if(not booster_)
   {
     return 0;
   }
@@ -1420,7 +1430,7 @@ template <typename Traits> auto rcc_model<Traits>::booster_input_hz() const -> s
   {
     return 0;
   }
-  auto const        code = std::min<std::uint32_t>(get(regs_, *booster_divider_), 8);
+  auto const        code = std::min<std::uint32_t>(get(regs_, *booster_), 8);
   rate_inputs const inputs{
       .regs = regs_, .names = names_, .options = options_, .hsi_divider = state_.hsi_divider};
   auto const divider = code == 0 ? std::uint64_t{1} : std::uint64_t{2} * code;
@@ -1906,6 +1916,13 @@ void rcc_model<Traits>::pll_config_written(std::uint32_t old, std::uint32_t now)
   }
   if(locked(Pll))
   {
+    for(auto const& kept : {fields.vcosel, fields.booster})
+    {
+      if(kept)
+      {
+        now = kept->with(now, kept->of(old));
+      }
+    }
     if constexpr(Traits::pll_nodes[Pll].config == Traits::pll_nodes[Pll].dividers)
     {
       now = fields.n.with(now, fields.n.of(old));

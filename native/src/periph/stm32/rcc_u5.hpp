@@ -285,7 +285,8 @@ constexpr std::array<pll_node<signal>, 3> pll_nodes{
          .m_decode       = &plus_one,
          .n_decode       = &plus_one,
          .output_decode  = {&plus_one, &plus_one, &plus_one},
-         .output_allowed = {nullptr, nullptr, &one_or_even}},
+         .output_allowed = {nullptr, nullptr, &one_or_even},
+         .booster        = "PLL1MBOOST"},
      {.config        = "RCC_PLL2CFGR",
          .dividers      = "RCC_PLL2DIVR",
          .fraction      = "RCC_PLL2FRACR",
@@ -444,9 +445,8 @@ struct u5_rcc
 
   static constexpr lsi_range lsi_limits = u5::lsi_limits;
 
-  static constexpr bool             msi_standby_ranges = true;
-  static constexpr bool             hsi_divider        = false;
-  static constexpr std::string_view booster_divider    = "PLL1MBOOST";
+  static constexpr bool msi_standby_ranges = true;
+  static constexpr bool hsi_divider        = false;
   /**
    * @brief RM0456 11.8.1: the ON bit of the PLL1 input is held only while PLL1 drives SYSCLK.
    */
