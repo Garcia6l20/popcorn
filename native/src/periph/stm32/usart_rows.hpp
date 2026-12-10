@@ -194,13 +194,8 @@ struct usart_variant
    *        locks are built read it: an `sci2` row never does.
    */
   std::string_view manual = "RM0456";
-  /** @brief CLKEN is written only with UE 0, RM0351 40.8.2. */
+  /** @brief CLKEN is written only with UE 0, measured on an STM32U575, STM32H573 and STM32L476. */
   bool clken_locked = false;
-  /**
-   * @brief ADD is written with UE 1 while RE is 0, RM0351 40.8.2 and 41.7.2, RM0481 57.7.3.
-   *        Without it ADD changes only with UE 0, RM0456 66.8.3 and 67.7.3, RM0481 56.8.3.
-   */
-  bool add_open_with_receiver_off = false;
   /**
    * @brief The peripheral has `CR3.DDRE`: with DDRE 0 and DMAR 1 a byte received with a framing,
    *        parity or noise error sets its flag and is not moved, RM0456 66.8.4. The STM32L1 has
@@ -216,9 +211,9 @@ struct usart_variant
 };
 
 /** @brief STM32U5 USART and UART, RM0456 66.8. */
-inline constexpr usart_variant with_views_usart{};
+inline constexpr usart_variant with_views_usart{.clken_locked = true};
 /** @brief STM32H5 USART and UART, RM0481 56.8. */
-inline constexpr usart_variant h5_usart{.manual = "RM0481"};
+inline constexpr usart_variant h5_usart{.manual = "RM0481", .clken_locked = true};
 /** @brief STM32U5 LPUART, RM0456 67.7, one `CR1` and one `ISR`. */
 inline constexpr usart_variant u5_lpuart{.mode_views = false};
 /** @brief STM32U535 and STM32U545 LPUART, RM0456 67.7: the SVDs of these lines name the LPUART
@@ -227,10 +222,7 @@ inline constexpr usart_variant u5_lpuart{.mode_views = false};
 inline constexpr usart_variant u535_u545_lpuart{};
 /** @brief STM32H5 LPUART, RM0481 57.7: the register views of the USART, and the CMSIS header
  *         names its line `LPUART1_IRQn` for the peripheral `LPUART`. */
-inline constexpr usart_variant h5_lpuart{
-    .irq_name                   = "LPUART1_IRQn",
-    .manual                     = "RM0481",
-    .add_open_with_receiver_off = true};
+inline constexpr usart_variant h5_lpuart{.irq_name = "LPUART1_IRQn", .manual = "RM0481"};
 /** @brief STM32L1 USART and UART, RM0038 27.6, clocked by the APB bus of their address. */
 inline constexpr usart_variant l1_usart{
     .mode_views           = false,
@@ -260,24 +252,22 @@ inline constexpr usart_variant l1_uart{
  *        control, RM0351 Table 251. The kernel clock is the CCIPR selection of the instance.
  */
 inline constexpr usart_variant l4_usart{
-    .mode_views                 = false,
-    .fifo                       = false,
-    .names                      = sci3_names,
-    .break_keeps_tc_low         = true,
-    .manual                     = "RM0351",
-    .clken_locked               = true,
-    .add_open_with_receiver_off = true};
+    .mode_views         = false,
+    .fifo               = false,
+    .names              = sci3_names,
+    .break_keeps_tc_low = true,
+    .manual             = "RM0351",
+    .clken_locked       = true};
 /**
  * @brief STM32L4 LPUART1, RM0351 41.7: the L4 USART registers with BRR[19:0], no OVER8 and no
  *        RQR.TXFRQ, the kernel clock the CCIPR.LPUART1SEL selection.
  */
 inline constexpr usart_variant l4_lpuart{
-    .mode_views                 = false,
-    .fifo                       = false,
-    .names                      = sci3_lpuart_names,
-    .break_keeps_tc_low         = true,
-    .manual                     = "RM0351",
-    .add_open_with_receiver_off = true};
+    .mode_views         = false,
+    .fifo               = false,
+    .names              = sci3_lpuart_names,
+    .break_keeps_tc_low = true,
+    .manual             = "RM0351"};
 
 /**
  * @brief Factory of the USART, UART and LPUART model, RM0456 sections 66 and 67.

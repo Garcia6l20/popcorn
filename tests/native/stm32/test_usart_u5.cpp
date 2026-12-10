@@ -397,6 +397,30 @@ TEST_CASE("a snapshot mid-transmission restores to the same remaining frames")
       == rest);
 }
 
+TEST_CASE("a snapshot after a BRR write with UE 1 restores the stored rate and the next frames")
+{
+  rig r{"brr_while_enabled"};
+  while(r.usart1->frames.size() < 2)
+  {
+    REQUIRE_FALSE(r.f->run({.max_instructions = icount{64}}).stopped.has_value());
+  }
+  auto const saved = r.f->target->snapshot();
+  auto const mark  = r.usart1->frames.size();
+  CHECK(r.f->field("USART1", "BRR", "BRR") == 416);
+  r.finish();
+  std::vector<periph::captured_frame> const rest{
+      r.usart1->frames.begin() + static_cast<long>(mark), r.usart1->frames.end()};
+  r.usart1->frames.resize(mark);
+  r.f->target->restore(saved);
+  CHECK(r.f->field("USART1", "BRR", "BRR") == 416);
+  r.finish();
+  CHECK(
+      std::vector<periph::captured_frame>{
+          r.usart1->frames.begin() + static_cast<long>(mark), r.usart1->frames.end()}
+      == rest);
+  REQUIRE(r.usart1->frames.size() == 3);
+}
+
 TEST_CASE("the transmit buffer holds one frame without FIFO mode and eight with it")
 {
   for(bool const with_fifo : {false, true})
@@ -632,29 +656,29 @@ struct locked_rig
 constexpr std::uint32_t ue = 1;
 }
 
-TEST_CASE("a BRR write with UE 1 keeps the baud rate and logs once, firmware")
+TEST_CASE(
+    "a BRR write with UE 1 is stored, measured on an STM32U575, and the next frame has the new "
+    "rate, inferred, firmware")
 {
   rig                           r{"brr_while_enabled"};
   std::vector<core::log_record> logged;
   auto const                    sink =
       r.f->target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
-  CHECK(r.finish() == std::vector<std::uint32_t>{35});
+  CHECK(r.finish() == std::vector<std::uint32_t>{416});
   CHECK(text(*r.usart1) == "ABC");
-  auto const frame = 10 * ps_per_second * 35 / 4'000'000;
+  auto const frame = 10 * ps_per_second * 416 / 4'000'000;
   REQUIRE(r.usart1->frames.size() == 3);
   auto const gap = r.usart1->frames[2].at.ps - r.usart1->frames[1].at.ps;
   CHECK(gap + instruction_ps >= frame);
   CHECK(gap <= frame + instruction_ps);
-  REQUIRE(logged.size() == 1);
-  CHECK(logged[0].peripheral == "USART1");
-  CHECK(logged[0].reg == "BRR");
+  CHECK(logged.empty());
 }
 
-TEST_CASE("a BRR write with UE 1 is a model_error under strict peripherals, firmware")
+TEST_CASE("a BRR write with UE 1 raises nothing under strict peripherals, firmware")
 {
   rig r{"brr_while_enabled", true};
-  CHECK_THROWS_WITH_AS(
-      static_cast<void>(r.f->run_to_stop()), doctest::Contains("USART1.BRR"), popcorn::model_error);
+  CHECK(r.finish() == std::vector<std::uint32_t>{416});
+  CHECK(text(*r.usart1) == "ABC");
 }
 
 TEST_CASE("UE-locked USART1 and LPUART1 fields keep their value on CPU writes with UE 1")
@@ -672,21 +696,19 @@ TEST_CASE("UE-locked USART1 and LPUART1 fields keep their value on CPU writes wi
     t.cpu("USART1", "CR3", (1u << 0) | (1u << 12));
     CHECK(t.read("USART1", "CR3") == 1u);
     t.cpu("USART1", "CR3", 1u | (3u << 17));
-    CHECK(t.read("USART1", "CR3") == 1u);
+    CHECK(t.read("USART1", "CR3") == (1u | (3u << 17)));
     t.cpu("USART1", "CR3", 1u);
     t.cpu("USART1", "BRR", 416);
-    CHECK(t.read("USART1", "BRR") == 0);
-    t.dma("USART1", "BRR", 416);
-    CHECK(t.read("USART1", "BRR") == 0);
+    CHECK(t.read("USART1", "BRR") == 416);
+    t.dma("USART1", "BRR", 417);
+    CHECK(t.read("USART1", "BRR") == 417);
     t.cpu("USART1", "PRESC", 3);
     CHECK(t.read("USART1", "PRESC") == 0);
-    REQUIRE(t.logged.size() == 5);
+    REQUIRE(t.logged.size() == 4);
     CHECK(t.logged[0].reg == "CR1");
-    t.cpu("USART1", "BRR", 0);
-    CHECK(t.logged.size() == 5);
     t.debugger("USART1", "BRR", 416);
     CHECK(t.read("USART1", "BRR") == 416);
-    CHECK(t.logged.size() == 5);
+    CHECK(t.logged.size() == 4);
     t.cpu("USART1", "CR1_enabled", 0);
     t.cpu("USART1", "BRR", 35);
     CHECK(t.read("USART1", "BRR") == 35);
@@ -695,21 +717,22 @@ TEST_CASE("UE-locked USART1 and LPUART1 fields keep their value on CPU writes wi
   {
     t.cpu("LPUART1", "CR1", ue);
     t.cpu("LPUART1", "CR1", ue | (1u << 12) | (1u << 29));
-    CHECK(t.read("LPUART1", "CR1") == (ue | (1u << 29)));
+    CHECK(t.read("LPUART1", "CR1") == ue);
     t.cpu("LPUART1", "CR2", 2u << 12);
     CHECK(t.read("LPUART1", "CR2") == 0);
     t.cpu("LPUART1", "BRR", 0x300);
-    CHECK(t.read("LPUART1", "BRR") == 0);
+    CHECK(t.read("LPUART1", "BRR") == 0x300);
   }
 }
 
-TEST_CASE("SCARCNT takes 0 with UE 1 and keeps a non-zero write, ABRMOD is locked only with ABREN")
+TEST_CASE(
+    "SCARCNT takes a write with UE 1, measured on an STM32U575, ABRMOD is locked only with ABREN")
 {
   locked_rig t;
   t.cpu("USART1", "CR3", 5u << 17);
   t.cpu("USART1", "CR1_enabled", ue);
   t.cpu("USART1", "CR3", 3u << 17);
-  CHECK(t.read("USART1", "CR3") == 5u << 17);
+  CHECK(t.read("USART1", "CR3") == 3u << 17);
   t.cpu("USART1", "CR3", 0);
   CHECK(t.read("USART1", "CR3") == 0);
   t.cpu("USART1", "CR2", 1u << 21);
@@ -721,13 +744,100 @@ TEST_CASE("SCARCNT takes 0 with UE 1 and keeps a non-zero write, ABRMOD is locke
   CHECK(t.read("USART1", "CR2") == 1u << 20);
 }
 
-TEST_CASE("a CR1 write of 0 with UE 1 clears UE and the locked fields, no log, no error")
+TEST_CASE(
+    "a CR1 write of 0 with UE 1 clears UE and keeps the locked fields, measured on an STM32U575, "
+    "no log, no error")
 {
   locked_rig t{true};
   t.cpu("USART1", "CR1_enabled", ue | (1u << 12));
   t.cpu("USART1", "CR1_enabled", 0);
-  CHECK(t.read("USART1", "CR1_enabled") == 0);
+  CHECK(t.read("USART1", "CR1_enabled") == (1u << 12));
   CHECK(t.logged.empty());
+}
+
+TEST_CASE(
+    "a CR1 word that clears UE keeps M0, PCE, OVER8 and FIFOEN and lands IDLEIE, a word that sets "
+    "UE takes them, measured on an STM32U575, no log, no strict error")
+{
+  constexpr std::uint32_t idleie = 1u << 4;
+  locked_rig              t{true};
+  for(auto const bit : {1u << 12, 1u << 10, 1u << 15, 1u << 29})
+  {
+    CAPTURE(bit);
+    t.cpu("USART1", "CR1_enabled", ue | bit);
+    CHECK(t.read("USART1", "CR1_enabled") == (ue | bit));
+    t.cpu("USART1", "CR1_enabled", idleie);
+    CHECK(t.read("USART1", "CR1_enabled") == (bit | idleie));
+    t.cpu("USART1", "CR1_enabled", 0);
+    CHECK(t.read("USART1", "CR1_enabled") == 0);
+  }
+  for(auto const bit : {1u << 12, 1u << 10, 1u << 29})
+  {
+    CAPTURE(bit);
+    t.cpu("LPUART1", "CR1", ue | bit);
+    t.cpu("LPUART1", "CR1", idleie);
+    CHECK(t.read("LPUART1", "CR1") == (bit | idleie));
+    t.cpu("LPUART1", "CR1", 0);
+    CHECK(t.read("LPUART1", "CR1") == 0);
+  }
+  CHECK(t.logged.empty());
+}
+
+TEST_CASE("CLKEN written with UE 1 keeps its value on U5 USART1, measured on an STM32U575")
+{
+  constexpr std::uint32_t clken = 1u << 11;
+  locked_rig              t;
+  t.cpu("USART1", "CR1_enabled", ue);
+  t.cpu("USART1", "CR2", clken);
+  CHECK(t.read("USART1", "CR2") == 0);
+  CHECK(t.logged.size() == 1);
+  t.cpu("USART1", "CR1_enabled", 0);
+  t.cpu("USART1", "CR2", clken);
+  CHECK(t.read("USART1", "CR2") == clken);
+}
+
+TEST_CASE("LPUART BRR written below 0x300 keeps the old value, 0x300 is stored, inferred on the U5")
+{
+  for(auto const enabled : {0u, ue})
+  {
+    CAPTURE(enabled);
+    locked_rig t;
+    t.cpu("LPUART1", "BRR", 0x345);
+    t.cpu("LPUART1", "CR1", enabled);
+    t.cpu("LPUART1", "BRR", 0x2FF);
+    CHECK(t.read("LPUART1", "BRR") == 0x345);
+    t.cpu("LPUART1", "BRR", 0);
+    CHECK(t.read("LPUART1", "BRR") == 0x345);
+    REQUIRE(t.logged.size() == 1);
+    CHECK(t.logged[0].reg == "BRR");
+    t.dma("LPUART1", "BRR", 0x100);
+    CHECK(t.read("LPUART1", "BRR") == 0x345);
+    t.cpu("LPUART1", "BRR", 0x300);
+    CHECK(t.read("LPUART1", "BRR") == 0x300);
+    t.debugger("LPUART1", "BRR", 0x10);
+    CHECK(t.read("LPUART1", "BRR") == 0x10);
+    locked_rig s{true};
+    s.cpu("LPUART1", "BRR", 0x345);
+    s.cpu("LPUART1", "CR1", enabled);
+    CHECK(s.refuses("LPUART1", "BRR", 0x2FF));
+    CHECK(s.read("LPUART1", "BRR") == 0x345);
+  }
+}
+
+TEST_CASE("a write of the BRR value an LPUART already holds logs nothing, UE 0 and UE 1")
+{
+  for(auto const enabled : {0u, ue})
+  {
+    CAPTURE(enabled);
+    locked_rig t{true};
+    t.cpu("LPUART1", "CR1", enabled);
+    t.cpu("LPUART1", "BRR", 0);
+    CHECK(t.read("LPUART1", "BRR") == 0);
+    t.cpu("LPUART1", "BRR", 0x345);
+    t.cpu("LPUART1", "BRR", 0x345);
+    CHECK(t.read("LPUART1", "BRR") == 0x345);
+    CHECK(t.logged.empty());
+  }
 }
 
 TEST_CASE("UESM written 1 on U5 USART1 logs once, a model_error under strict before the store")
@@ -2112,6 +2222,126 @@ TEST_CASE("a sampled linked frame is checked as sampled: same parity clean and t
   }
   CHECK(across(even, even, parity_values, 36) == same);
   CHECK(across(odd, even, parity_values, 36) == crossed);
+}
+
+TEST_CASE(
+    "a BRR write inside a transmitted frame: the model ends the frame at the old rate, the chip "
+    "sends the bits left at the new rate, measured on an STM32L476")
+{
+  parity_rig p{{}};
+  p.t.cpu("USART1", "TDR", 0x41);
+  p.advance(40 * us_ps);
+  p.t.cpu("USART1", "BRR", 70);
+  p.advance(300 * us_ps);
+  p.t.cpu("USART1", "TDR", 0x42);
+  p.advance(300 * us_ps);
+  REQUIRE(p.box->posts.size() == 2);
+  CHECK(p.box->posts[0].frame.frame_ps == 87'500'000);
+  CHECK(p.box->posts[0].frame.end.ps - p.box->posts[0].frame.start.ps == 87'500'000);
+  CHECK(p.box->posts[1].frame.frame_ps == 175'000'000);
+  CHECK(p.box->posts[1].frame.end.ps - p.box->posts[1].frame.start.ps == 175'000'000);
+}
+
+TEST_CASE(
+    "a BRR write inside a received host frame: the model finishes the frame at the old rate, the "
+    "chip samples the rest at the new rate, measured on an STM32L476")
+{
+  parity_rig                       p{{}};
+  std::vector<std::uint16_t> const one{0x5A};
+  p.t.r.port("USART1").receive(one);
+  p.advance(40 * us_ps);
+  p.t.cpu("USART1", "BRR", 70);
+  p.advance(45 * us_ps);
+  CHECK((p.isr() & isr_rxfne) == 0);
+  p.advance(10 * us_ps);
+  CHECK((p.isr() & isr_rxfne) != 0);
+  CHECK((p.isr() & isr_errors) == 0);
+  CHECK(p.rdr() == 0x5A);
+  p.t.cpu("USART1", "RQR", rqr_rxfrq);
+  p.t.r.port("USART1").receive(one);
+  p.advance(150 * us_ps);
+  CHECK((p.isr() & isr_rxfne) == 0);
+  p.advance(30 * us_ps);
+  CHECK((p.isr() & isr_rxfne) != 0);
+  CHECK(p.rdr() == 0x5A);
+}
+
+TEST_CASE(
+    "a BRR write inside a host frame with its own line format: the model samples it at the rate "
+    "the frame started with, the chip at the new rate, measured on an STM32L476")
+{
+  parity_rig                              p{{}, 40};
+  std::array<periph::host_frame, 1> const one{{{.data = 0x5A, .line = {.baud = 100'001}}}};
+  p.tagged(one);
+  p.advance(40 * us_ps);
+  p.t.cpu("USART1", "BRR", 80);
+  p.advance(300 * us_ps);
+  CHECK((p.isr() & isr_rxfne) != 0);
+  CHECK((p.isr() & isr_errors) == 0);
+  CHECK(p.rdr() == 0x5A);
+}
+
+TEST_CASE(
+    "a BRR write inside a frame received from another machine samples it at the new rate at its "
+    "end, a noisy wrong byte, the chip samples the rest of the frame at the new rate")
+{
+  parity_rig a{{}};
+  a.send(0x5A);
+  REQUIRE(a.box->posts.size() == 1);
+  parity_rig b{{}};
+  auto       frame = a.box->posts[0].frame;
+  auto const start = b.now() + 10 * us_ps;
+  frame.end        = vtime{start + (frame.end.ps - frame.start.ps)};
+  frame.start      = vtime{start};
+  b.t.r.port("USART1").receive_at(frame, 1);
+  b.advance(40 * us_ps);
+  b.t.cpu("USART1", "BRR", 70);
+  b.advance(300 * us_ps);
+  CHECK((b.isr() & isr_rxfne) != 0);
+  CHECK((b.isr() & isr_ne) != 0);
+  CHECK(b.rdr() == 0xFE);
+}
+
+TEST_CASE(
+    "a BRR write inside a transmitted break gives the stop time after it at the rate current when "
+    "the break ends, inferred on the U5 and H5")
+{
+  for(auto const change : {false, true})
+  {
+    CAPTURE(change);
+    parity_rig p{{}};
+    p.t.cpu("USART1", "RQR", 1u << 1);
+    p.t.cpu("USART1", "TDR", 0x42);
+    p.advance(40 * us_ps);
+    if(change)
+    {
+      p.t.cpu("USART1", "BRR", 70);
+    }
+    p.advance(2000 * us_ps);
+    REQUIRE(p.box->posts.size() == 2);
+    auto const& brk  = p.box->posts[0].frame;
+    auto const& data = p.box->posts[1].frame;
+    CHECK(brk.kind == periph::frame_kind::brk);
+    CHECK(brk.frame_ps == 87'500'000);
+    CHECK(data.frame_ps == (change ? 175'000'000 : 87'500'000));
+    CHECK(data.start.ps - brk.end.ps == 4 * data.frame_ps / 20);
+  }
+}
+
+TEST_CASE(
+    "a BRR write inside a host frame puts the IDLE one frame at the new rate after its end, "
+    "inferred on the U5 and H5")
+{
+  parity_rig                       p{{}};
+  std::vector<std::uint16_t> const one{0x5A};
+  p.t.r.port("USART1").receive(one);
+  p.advance(40 * us_ps);
+  p.t.cpu("USART1", "BRR", 70);
+  p.advance(160 * us_ps);
+  CHECK((p.isr() & isr_rxfne) != 0);
+  CHECK((p.isr() & isr_idle) == 0);
+  p.advance(70 * us_ps);
+  CHECK((p.isr() & isr_idle) != 0);
 }
 
 TEST_CASE("PE raises USART1_IRQn with PEIE only and PECF clears it")
@@ -4407,7 +4637,7 @@ TEST_CASE("the U5 lock warning names RM0456 on USART1 and LPUART1")
     CAPTURE(unit_name);
     locked_rig t;
     t.cpu(unit_name, reg_name, ue);
-    t.cpu(unit_name, "BRR", 0x345);
+    t.cpu(unit_name, "CR2", 2u << 12);
     auto const found = std::ranges::find_if(t.logged, [](core::log_record const& record) {
       return record.message.find("written with UE 1") != std::string::npos;
     });
@@ -4442,8 +4672,7 @@ TEST_CASE(
   }
 }
 
-TEST_CASE(
-    "RM0456 66.8 and 67.7: FIFOEN written with UE 1 is held on the USART, taken on the LPUART")
+TEST_CASE("FIFOEN written with UE 1 is held on the USART and the LPUART, measured on an STM32U575")
 {
   constexpr std::uint32_t fifoen = 1u << 29;
   locked_rig              t;
@@ -4452,6 +4681,11 @@ TEST_CASE(
   CHECK(t.read("USART1", "CR1_enabled") == ue);
   t.cpu("LPUART1", "CR1", ue);
   t.cpu("LPUART1", "CR1", ue | fifoen);
+  CHECK(t.read("LPUART1", "CR1") == ue);
+  t.cpu("LPUART1", "CR1", 0);
+  t.cpu("LPUART1", "CR1", fifoen);
+  t.cpu("LPUART1", "CR1", ue | fifoen);
+  t.cpu("LPUART1", "CR1", ue);
   CHECK(t.read("LPUART1", "CR1") == (ue | fifoen));
 }
 
@@ -4466,13 +4700,12 @@ TEST_CASE(
     std::uint32_t    value;
     std::uint32_t    enable;
   };
-  for(auto const& entry : std::array<leg, 6>{
+  for(auto const& entry : std::array<leg, 5>{
           {{"USART1", "CR1_enabled", "CR1_enabled", 1u << 12, ue},
            {"USART1", "CR1_enabled", "CR2", 2u << 12, ue},
            {"USART1", "CR1_enabled", "CR3", 1u << 15, ue},
-           {"USART1", "CR1_enabled", "BRR", 416, ue},
            {"USART1", "CR1_enabled", "PRESC", 3, ue},
-           {"LPUART1", "CR1", "BRR", 0x300, ue}}
+           {"LPUART1", "CR1", "CR2", 2u << 12, ue}}
   })
   {
     CAPTURE(entry.unit_name);
@@ -4490,16 +4723,15 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("RM0456 66.8.6: BRR written with UE 1 is held on UART4, its own row")
+TEST_CASE("BRR written with UE 1 is stored on UART4, inferred, its own row")
 {
   locked_rig t;
   t.set_bit("RCC", "RCC_APB1ENR1", 19);
   t.cpu("UART4", "BRR", 0x345);
   t.cpu("UART4", "CR1_enabled", ue);
   t.cpu("UART4", "BRR", 0x400);
-  CHECK(t.read("UART4", "BRR") == 0x345);
-  CHECK(t.logged.size() == 1);
-  CHECK(t.logged[0].peripheral == "UART4");
+  CHECK(t.read("UART4", "BRR") == 0x400);
+  CHECK(t.logged.empty());
 }
 
 namespace
