@@ -32,17 +32,18 @@ the same.
 
 An intercept or a probe stands at a code site inside its block. The block start has charged the
 whole block when the site runs, so the site takes the instructions from itself to the block end
-back before it reads the clock, `clock_driver::rewind`, and charges them again when the run
-goes on through the block. A callback reads the time of its site and a stop or a return at the
-site counts the instructions before it, as an `until` stop at the same address does. A fault or
-an exception inside a block counts the block in full. A site inside a Thumb IT block, found by
-decoding the block from its first instruction, keeps the full charge in a normal run: the engine
-ends no run inside an IT block, except at an address of its exit list, so a stop there lands
-after the block, and `returns` there raises `EmulationError`. A single-stepped run takes each
-instruction of an IT block alone, see "Bounds of a slice". A site inside the block then reads the
-count with its own instruction, a stop lands right after that instruction, and `returns` still
-raises `EmulationError`. A site on the IT instruction itself reads the count before it, as any
-other site does.
+back before it reads the clock, `clock_driver::rewind`, and charges them again when the run goes
+on through the block. A callback reads the time of its site and a stop or a return at the site
+counts the instructions before it, as an `until` stop at the same address does. A fault or an
+exception inside a block counts the block in full. A site inside a Thumb IT block, found by
+decoding the block from its first instruction, or by the IT state the engine shows the code hook
+for a block that starts inside an IT block, such as past a page boundary, keeps the full charge
+in a normal run: the engine ends no run inside an IT block, except at an address of its exit
+list, so a stop there lands after the block, and `returns` there raises `EmulationError`. A
+single-stepped run takes each instruction of an IT block alone, see "Bounds of a slice". A site
+inside the block then reads the count with its own instruction, a stop lands right after that
+instruction, and `returns` still raises `EmulationError`. A site on the IT instruction itself
+reads the count before it, as any other site does.
 
 An access error recorded inside an IT block ends the run by one of two paths, and the block is
 counted in full either way. While single-stepping, the block is the one instruction, so the access

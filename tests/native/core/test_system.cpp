@@ -5589,7 +5589,6 @@ TEST_CASE("a sleeping member's goal until the reset handler stops at a reset tak
         (second.stopped.reason == stop_reason::address
          and second.stopped.where.pc == reset_handler));
     CHECK(executed_by(r, 0) > before);
-    CHECK(executed_by(r, 0) > before);
     if(reference)
     {
       CHECK(seen == *reference);

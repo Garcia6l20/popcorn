@@ -139,6 +139,86 @@ TEST_CASE("an IT block that a page boundary splits steps as a continuous run")
   }
 }
 
+TEST_CASE(
+    "an intercept past a page split inside an IT block cannot return, a stop lands as unsplit")
+{
+  constexpr address page = 0x2008'5000;
+  auto const        code = it::load_or_store().code;
+  for(bool const live : {false, true})
+  {
+    CAPTURE(live);
+    auto const made = [&code, live](address start) {
+      fixture f;
+      core::machine_internals::set_budget_off(*f.target, live);
+      it::prepare(*f.target, code, 0, start);
+      return f;
+    };
+    auto const returns = [](core::intercept_call const&) {
+      return core::intercept_result::returns(std::nullopt);
+    };
+    auto const stop_at = [&made](address start, address offset) {
+      auto       f      = made(start);
+      auto const from   = f.target->virtual_clock().now().value;
+      auto const hook   = f.target->add_intercept(start + offset, [](core::intercept_call const&) {
+        return core::intercept_result::stop(stop_reason::user);
+      });
+      auto const result = run_until(f, start + 16, std::chrono::milliseconds{1000});
+      REQUIRE(result.stopped.has_value());
+      CHECK(result.stopped->reason == stop_reason::user);
+      return std::pair{
+          it::reg(*f.target, "pc") - start, f.target->virtual_clock().now().value - from};
+    };
+    for(address const before : {4u, 6u})
+    {
+      for(address const offset : {6u, 10u})
+      {
+        CAPTURE(before);
+        CAPTURE(offset);
+        auto const start = page - before;
+        {
+          auto       f      = made(start);
+          auto const budget = core::machine_internals::counters(*f.target).budget_runs;
+          auto const hook   = f.target->add_intercept(start + offset, returns);
+          CHECK_THROWS_AS(
+              std::ignore = run_until(f, start + 16, std::chrono::milliseconds{1000}),
+              popcorn::emulation_error);
+          CHECK((core::machine_internals::counters(*f.target).budget_runs > budget) == not live);
+        }
+        CHECK(stop_at(start, offset) == stop_at(it::code_at, offset));
+      }
+    }
+    for(address const start : {page - 4, page - 6, it::code_at})
+    {
+      CAPTURE(start);
+      auto       f       = made(start);
+      auto       visited = 0;
+      auto const inside =
+          f.target->add_intercept(start + 10, [&visited](core::intercept_call const&) {
+            ++visited;
+            return core::intercept_result::proceed();
+          });
+      auto const past   = f.target->add_intercept(start + 12, returns);
+      auto const result = run_until(f, it::return_at + 2, std::chrono::milliseconds{1000});
+      REQUIRE(result.stopped.has_value());
+      CHECK(result.stopped->reason == stop_reason::address);
+      CHECK(it::reg(*f.target, "pc") == it::return_at + 2);
+      CHECK(visited == 1);
+    }
+    for(address const offset : {4u, 6u})
+    {
+      CAPTURE(offset);
+      auto f = made(it::code_at);
+      REQUIRE(
+          run_until(f, it::code_at + 4, std::chrono::milliseconds{1000}).stopped->reason
+          == stop_reason::address);
+      auto const hook = f.target->add_intercept(it::code_at + offset, returns);
+      CHECK_THROWS_AS(
+          std::ignore = run_until(f, it::code_at + 16, std::chrono::milliseconds{1000}),
+          popcorn::emulation_error);
+    }
+  }
+}
+
 TEST_CASE("an IT block at the end of a region steps to the first unmapped address, then faults")
 {
   constexpr std::array<std::uint16_t, 4> code{it::cmp_r1, 0xbf04, it::add_r3_1, it::add_r3_2};

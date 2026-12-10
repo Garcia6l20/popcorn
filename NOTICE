@@ -343,6 +343,16 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     stores and loads inside a Non-secure window above a Secure page base,
     VLDR and VSTR of D0 across the boundary, and an access that is the
     second instruction of its block.
+  2026-12-09, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - qemu/target/arm/translate.c: a UC_HOOK_CODE callback on an instruction
+    inside a Thumb IT block reads the IT state of that instruction in XPSR.
+    The translator stores it before the hook call and 0 after it, so no
+    later block starts from a stale IT state. Upstream reads IT bits 0
+    there, since a block keeps condexec_bits 0 until its end.
+  - tests/unit/test_arm.c: added test_arm_it_state_at_code_hook,
+    test_arm_it_state_at_code_hook_page_split,
+    test_arm_it_state_after_hooked_last_insn and
+    test_arm_it_state_skipped_insns.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.

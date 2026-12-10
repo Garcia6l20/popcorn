@@ -100,6 +100,10 @@ auto machine::run_state::block_tail(address addr) const -> site_tail
   }
   if(addr == block_pc)
   {
+    if(arch->in_it_block())
+    {
+      return {.in_it = true};
+    }
     return {.tail = block_size};
   }
   if(addr - block_pc >= max_insn_bytes * block_size)
@@ -111,7 +115,7 @@ auto machine::run_state::block_tail(address addr) const -> site_tail
   {
     return {};
   }
-  if(arch->inside_it_block(block_pc, addr))
+  if(arch->inside_it_block(block_pc, addr) or arch->in_it_block())
   {
     return {.in_it = true};
   }

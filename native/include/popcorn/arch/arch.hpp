@@ -496,10 +496,10 @@ public:
    *        @p from, decoding code memory. The instruction after the IT instruction is the first
    *        inside it, the IT instruction itself and the instruction after the block are outside.
    *        The engine ends no run at an instruction inside such a block, except at an address
-   *        of its exit list, and the IT state in the CPU registers is not current at a code hook
-   *        there. With @p to two bytes past @p from, it tells whether the instruction at @p from
-   *        is an IT instruction. It decodes from @p from only, so it cannot tell whether pc lies
-   *        inside a block the run resumes in: in_it_block() tells that.
+   *        of its exit list. With @p to two bytes past @p from, it tells whether the instruction
+   *        at @p from is an IT instruction. It decodes from @p from only, so it cannot tell
+   *        whether the instruction lies inside a block that starts before @p from, as past a
+   *        page boundary or in a block the run resumes in: in_it_block() tells that.
    * @param from Address of the first instruction of the translated block.
    * @param to Address of an instruction after it.
    * @return Whether it lies inside an IT block, false when the arch has none or cannot decode.
@@ -512,8 +512,9 @@ public:
 
   /**
    * @brief Whether the IT state of the core holds instructions still to run, so the instruction
-   *        at pc() lies inside a Thumb IT block. Read between engine runs, where the IT state in
-   *        the CPU registers is current. The run loop single-steps such an instruction alone.
+   *        at pc() lies inside a Thumb IT block. Read between engine runs or from a code hook on
+   *        that instruction, where the IT state in the CPU registers is current. The run loop
+   *        single-steps such an instruction alone, and refuses `returns` at a site there.
    * @return Whether the core is inside an IT block, false for an arch without one. The default
    *         has none.
    */

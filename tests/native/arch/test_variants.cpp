@@ -7,6 +7,7 @@
 
 #include <popcorn/arch/armv8m/armv8m.hpp>
 #include <popcorn/core/clock.hpp>
+#include <popcorn/core/errors.hpp>
 #include <popcorn/core/intercept.hpp>
 #include <popcorn/core/machine.hpp>
 #include <popcorn/core/snapshot.hpp>
@@ -1034,6 +1035,27 @@ TEST_CASE("an NVIC pend store inside a stepped IT block enters the handler at th
   CHECK(it::capture(*f.target).pc == states.back().pc);
   CHECK(it::capture(*f.target).r3 == 3);
   CHECK(f.target->virtual_clock().now().value == states.back().count + it_handler_n);
+}
+
+TEST_CASE("on M33 an intercept past a page split inside an IT block cannot return")
+{
+  constexpr address page = 0x2008'5000;
+  for(address const before : {4u, 6u})
+  {
+    CAPTURE(before);
+    auto       f     = it_machine(nullptr);
+    auto const start = page - before;
+    it::prepare(*f.target, it::load_or_store().code, 0, start);
+    auto const hook = f.target->add_intercept(start + 6, [](core::intercept_call const&) {
+      return core::intercept_result::returns(std::nullopt);
+    });
+    CHECK_THROWS_AS(
+        std::ignore = f.run(
+            {.max_instructions = icount{100},
+             .wall_budget      = std::chrono::seconds{10},
+             .until            = start + 16}),
+        popcorn::emulation_error);
+  }
 }
 
 TEST_CASE("until at the first address past a region stops a run started at its last instruction")
