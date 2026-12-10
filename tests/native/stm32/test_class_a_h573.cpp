@@ -1,6 +1,7 @@
 #include "../support/inert_model.hpp"
 #include "model_base.hpp"
 #include "stm32_fixture.hpp"
+#include "usart_rx_dma.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/machine.hpp>
@@ -645,3 +646,26 @@ TEST_CASE("DBGMCU_IDCODE reads DEV_ID 0x484 and ignores writes")
   r.write("DBGMCU", "CR", 0x6);
   CHECK(r.read("DBGMCU", "CR") == 0x6);
 }
+
+namespace
+{
+auto h573_scene() -> usart_rx_dma::scene
+{
+  return {
+      popcorn::testing::stm32_fixture{
+                                      popcorn::testing::h573(), "h573_boot_ll", usart_rx_dma::scene::options("CRC")},
+      usart_rx_dma::part{
+                                      .usart           = "USART6",
+                                      .dma             = "GPDMA1",
+                                      .probed          = "CRC",
+                                      .kind            = usart_rx_dma::dma_kind::gpdma,
+                                      .channel         = 1,
+                                      .selection_field = {},
+                                      .selection_code  = 0,
+                                      .has_fifo        = true,
+                                      .freeze_prefix   = "DBG_GPDMA1_"}
+  };
+}
+}
+
+USART_RX_DMA_CASES("GPDMA1 on an STM32H573 with USART6, measured 2026-12-09", h573_scene())

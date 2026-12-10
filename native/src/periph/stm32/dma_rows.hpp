@@ -51,6 +51,12 @@ struct dma_l1l4_variant
    * @brief Whether `EN` cannot be set while the channel's `TEIFx` is set, RM0351 11.4.7.
    */
   bool error_blocks_enable = false;
+  /**
+   * @brief Whether a CPU read of a requester's data register made while its request level is
+   *        high, with no channel enabled for it, leaves one pending request that the next
+   *        enable serves. Measured on an STM32L476 with the USART receive request.
+   */
+  bool stale_request = false;
 };
 
 /**
@@ -170,7 +176,8 @@ inline constexpr dma_l1l4_variant l4_dma1{
     .selection_register  = "CSELR",
     .word_only           = true,
     .config_locked       = true,
-    .error_blocks_enable = true};
+    .error_blocks_enable = true,
+    .stale_request       = true};
 /** @brief STM32L47x/L48x DMA2, as DMA1 with its own table. */
 inline constexpr dma_l1l4_variant l4_dma2{
     .channels            = 7,
@@ -179,7 +186,8 @@ inline constexpr dma_l1l4_variant l4_dma2{
     .selection_register  = "CSELR",
     .word_only           = true,
     .config_locked       = true,
-    .error_blocks_enable = true};
+    .error_blocks_enable = true,
+    .stale_request       = true};
 
 /**
  * @brief Factory of the classic channel DMA model, RM0038 section 11.

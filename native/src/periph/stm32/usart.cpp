@@ -595,10 +595,23 @@ struct lock
  *   nothing, and that NE and PE count as FE does for the byte behind, are inferred.
  * - RXFRQ and UE 0 then 1 discard a queued dropped byte without raising its flag, and RXFT counts
  *   it as a character, measured on an STM32H573IIK3Q (USART6, FIFO on), 2026-12-08.
- * - With DMAR cleared and set again while the DMA channel is disabled, the chip raises no request
- *   for a byte waiting in RDR, clean or errored, measured on an STM32H573IIK3Q (USART6, FIFO on).
- *   The model raises the request at once and the DMA moves the byte when the channel is enabled.
- *   With the channel enabled the request returns, as modelled.
+ * - The receive request is a level the DMA controller keeps a memory of, on GPDMA1 of an
+ *   STM32H573IIK3Q (USART6) and an STM32U575ZIT6Q (USART2), 2026-12-09, and on DMA1 of an
+ *   STM32L476RG (USART3), see GPDMA and DMA. With DMAR cleared and set again while the channel is
+ *   disabled and a byte waits in RDR, GPDMA1 raises no request for it until the CPU reads that
+ *   byte and another follows, queued or new, a byte into an empty RDR is served at once. DMA1
+ *   moves the byte at the enable. DMAR set for the first time stalls nothing, and with the
+ *   channel enabled the request returns.
+ * - A CPU read of RDR made with DMAR 1 while no channel is enabled leaves one pending request,
+ *   served at the next enable with RDR as it stands: GPDMA1 moves one more item than there are
+ *   bytes, DMA1 merges it with the request of the byte. DMAR 0 at the read leaves none. Clearing
+ *   DMAR cancels it, inferred. A UE 0, an RXFRQ and a reset of the USART or the controller clear
+ *   it and a stall, inferred. LPDMA1, LPUART1 and DMA2 take the rules, inferred. The other USART
+ *   and UART instances, the other parts of each family, a suspended channel, which does not serve,
+ *   and the byte RDR keeps after RXFRQ are inferred too.
+ * - RDR keeps the last byte read when the receive buffer is empty, measured for a DMA read on
+ *   GPDMA1, inferred for a CPU read and for DMA1. It reads 0 after a reset and UE 0 and keeps its
+ *   byte after RXFRQ. The STM32L1 reads 0.
  * - CMF sets with RXNE when a received character equal to ADD[7:0] reaches RDR, the compare on the
  *   RDR character zero extended: the parity bit counts where it sits at bit 7 or below, bit 8 of a
  *   9-bit word and ADDM7 do not. CMF stays until ICR.CMCF, a byte that does not match neither sets
@@ -768,6 +781,7 @@ private:
   auto               raise_flags(rx_entry const& entry) -> bool;
   auto               settle_head() -> bool;
   void               update_rx_request();
+  [[nodiscard]] auto rx_request_level() const -> bool;
   [[nodiscard]] auto next_host_frame() -> std::optional<host_frame>;
   [[nodiscard]] auto entry_of(host_frame const& frame) -> rx_entry;
   [[nodiscard]] auto sampled_entry(host_frame const& frame, std::optional<std::uint64_t> next_start)
@@ -1470,6 +1484,7 @@ void usart::restore_reset_values(bool keep_host)
   sequence_               = 0;
   tx_dma_.resolve();
   rx_dma_.resolve();
+  rx_dma_.notify(request_event::cleared);
   flags();
 }
 
@@ -1724,21 +1739,39 @@ void usart::flags()
   put(tx_ack_, enabled() and get(regs_, transmit_) != 0 ? 1 : 0);
   put(rx_ack_, enabled() and get(regs_, receive_) != 0 ? 1 : 0);
   put(cts_, cts_on() and state_.cts_ready ? 1 : 0);
-  regs_.poke(rdr_.offset, state_.rx_fifo.empty() ? 0 : state_.rx_fifo.front().data);
+  if(not state_.rx_fifo.empty())
+  {
+    regs_.poke(rdr_.offset, state_.rx_fifo.front().data);
+  }
+  else if(sci2_)
+  {
+    regs_.poke(rdr_.offset, 0);
+  }
   interrupts();
   auto const tx_wanted = get(regs_, dma_transmit_) != 0 and get(regs_, transmit_) != 0;
   tx_dma_.set(enabled() and tx_wanted and get(regs_, tx_not_full_) != 0);
   update_rx_request();
 }
 
-void usart::update_rx_request()
+auto usart::rx_request_level() const -> bool
 {
   auto const wanted = get(regs_, dma_receive_) != 0 and get(regs_, receive_) != 0;
   auto const masked =
       bit(dma_disable_) != 0
       and (get(regs_, framing_) != 0 or get(regs_, noise_) != 0 or get(regs_, parity_) != 0);
-  rx_dma_.set(
-      enabled() and wanted and get(regs_, rx_not_empty_) != 0 and (not masked or state_.dma_grant));
+  return enabled()
+     and wanted
+     and get(regs_, rx_not_empty_) != 0
+     and (not masked or state_.dma_grant);
+}
+
+void usart::update_rx_request()
+{
+  if(enabled() and get(regs_, dma_receive_) == 0)
+  {
+    rx_dma_.notify(request_event::dropped);
+  }
+  rx_dma_.set(rx_request_level());
 }
 
 void usart::interrupts()
@@ -1792,7 +1825,9 @@ void usart::control_written(std::uint32_t, std::uint32_t)
     }
     state_.tx_fifo.clear();
     state_.rx_fifo.clear();
-    state_.dma_grant     = false;
+    state_.dma_grant = false;
+    rx_dma_.notify(request_event::cleared);
+    regs_.poke(rdr_.offset, 0);
     state_.receiving     = false;
     state_.idle_pending  = false;
     state_.break_pending = false;
@@ -1957,6 +1992,7 @@ void usart::request_written(std::uint32_t, std::uint32_t now)
   {
     state_.rx_fifo.clear();
     state_.dma_grant = false;
+    rx_dma_.notify(request_event::cleared);
     resume_host();
   }
   if(flush_tx_ and flush_tx_->of(now) != 0)
@@ -1985,6 +2021,10 @@ auto usart::on_read(register_file& regs, std::uint32_t offset, std::uint8_t size
   if(ctx.by == initiator::debugger or state_.rx_fifo.empty())
   {
     return dispatch_model::on_read(regs, offset, size, ctx);
+  }
+  if(ctx.by == initiator::cpu and rx_request_level())
+  {
+    rx_dma_.notify(request_event::read_by_cpu);
   }
   auto const value = state_.rx_fifo.front().data;
   state_.rx_fifo.erase(state_.rx_fifo.begin());
@@ -2454,6 +2494,7 @@ auto usart::settle_head() -> bool
   if(not state_.rx_fifo.empty())
   {
     raised = raise_flags(state_.rx_fifo.front()) or raised;
+    rx_dma_.notify(request_event::loaded);
   }
   return raised;
 }

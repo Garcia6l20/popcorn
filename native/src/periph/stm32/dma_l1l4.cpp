@@ -45,6 +45,7 @@ struct dma_l1l4_state
 {
   std::array<dma_l1l4_channel, max_channels> channel{};
   std::array<std::uint8_t, max_requests>     request{};
+  std::array<std::uint8_t, max_requests>     stale{};
   std::uint32_t                              generation{};
   bool                                       scheduled{};
   std::uint64_t                              due_ps{};
@@ -192,6 +193,13 @@ enum class unsupported : std::uint8_t
  *   channel's `CxS` holds the request's code. A request with another code reaches nothing. A signal
  *   the tables list on two channels, such as `SAI1_A` on DMA2 channels 1 and 6, reaches both. The
  *   I2C4, DCMI and HASH requests of the STM32L49x/L4Ax have no row.
+ * - STM32L4: a CPU read of the USART receive data register made with DMAR 1 while no channel is
+ *   enabled for the request leaves one pending request, measured on an STM32L476RG, DMA1 channel
+ *   3 with USART3, 2026-12-09. The next transfer of the channel serves it together with the
+ *   request of a byte that is waiting, one transfer for both, and a pending request alone makes
+ *   one transfer. DMAR cleared and set again stalls nothing, the byte moves at the enable.
+ *   DMA2 takes the rules and a clear of DMAR cancels the request, inferred. The STM32L1 has none
+ *   of them.
  * - STM32L4: a firmware byte or halfword write to a DMA register logs one `model_warning` per
  *   controller and, under `strict`, raises `ModelError` before the store, after RM0351 11.6 "The
  *   DMA registers have to be accessed by words (32-bit)". Without `strict` it lands. ES0250 2.4.2
@@ -216,6 +224,7 @@ public:
   void reset(register_file& regs, reset_kind kind) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   void on_request(std::uint32_t request, bool level) override;
+  void on_request_event(std::uint32_t request, request_event event) override;
   void load(std::span<std::byte const> in) override;
   auto on_write(
       register_file& regs,
@@ -235,6 +244,7 @@ public:
 private:
   [[nodiscard]] auto ready(std::size_t ch) const -> bool;
   [[nodiscard]] auto requested(std::size_t ch) const -> bool;
+  [[nodiscard]] auto serving(std::size_t r) const -> bool;
   [[nodiscard]] auto routed(std::size_t r, std::size_t ch) const -> bool;
   [[nodiscard]] auto first_of(std::size_t r) const -> std::uint32_t;
   [[nodiscard]] auto winner() const -> std::optional<std::size_t>;
@@ -425,7 +435,19 @@ auto dma_l1l4::requested(std::size_t ch) const -> bool
 {
   for(std::size_t r = 0; r < variant_.requests.size() and r < max_requests; ++r)
   {
-    if(routed(r, ch) and state_.request[r] != 0)
+    if(routed(r, ch) and (state_.request[r] != 0 or state_.stale[r] != 0))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto dma_l1l4::serving(std::size_t r) const -> bool
+{
+  for(std::size_t ch = 0; ch < variant_.channels; ++ch)
+  {
+    if(routed(r, ch) and get(regs_, ch_[ch].enable) != 0 and get(regs_, ch_[ch].count) != 0)
     {
       return true;
     }
@@ -584,6 +606,13 @@ void dma_l1l4::transfer(std::size_t ch)
   update(regs_, c.count, left);
   if(hardware)
   {
+    for(std::size_t r = 0; r < variant_.requests.size() and r < max_requests; ++r)
+    {
+      if(routed(r, ch))
+      {
+        state_.stale[r] = 0;
+      }
+    }
     for(std::size_t r = 0; r < variant_.requests.size() and r < max_requests; ++r)
     {
       if(routed(r, ch) and state_.request[r] != 0)
@@ -785,6 +814,32 @@ void dma_l1l4::on_request(std::uint32_t request, bool level)
   if(level)
   {
     schedule(ctx_.clock.time().ps);
+  }
+}
+
+void dma_l1l4::on_request_event(std::uint32_t request, request_event event)
+{
+  if(request >= max_requests or request >= variant_.requests.size())
+  {
+    return;
+  }
+  auto const signal = variant_.requests[request].signal;
+  auto const level  = state_.request[request] != 0;
+  auto const read   = event == request_event::read_by_cpu
+                and variant_.stale_request
+                and level
+                and not serving(request);
+  auto const cleared = event == request_event::cleared or event == request_event::dropped;
+  if(not read and not cleared)
+  {
+    return;
+  }
+  for(std::size_t r = 0; r < variant_.requests.size() and r < max_requests; ++r)
+  {
+    if(variant_.requests[r].signal == signal)
+    {
+      state_.stale[r] = read ? 1 : 0;
+    }
   }
 }
 }

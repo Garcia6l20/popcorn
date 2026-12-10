@@ -1,6 +1,7 @@
 #include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
 #include "usart_rows.hpp"
+#include "usart_rx_dma.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/log.hpp>
@@ -6511,3 +6512,25 @@ TEST_CASE("CMF survives a snapshot and a restore")
   CHECK(cmf(*p) == 1);
   CHECK((p->isr() & isr_rxfne) != 0);
 }
+
+namespace
+{
+auto u575_scene() -> usart_rx_dma::scene
+{
+  return {
+      popcorn::testing::stm32_fixture{u575(), "usart_ll", usart_rx_dma::scene::options("DAC1")},
+      usart_rx_dma::part{
+                                      .usart           = "USART2",
+                                      .dma             = "GPDMA1",
+                                      .probed          = "DAC1",
+                                      .kind            = usart_rx_dma::dma_kind::gpdma,
+                                      .channel         = 1,
+                                      .selection_field = {},
+                                      .selection_code  = 0,
+                                      .has_fifo        = true,
+                                      .freeze_prefix   = "DBG_GPDMA"}
+  };
+}
+}
+
+USART_RX_DMA_CASES("GPDMA1 on an STM32U575 with USART2, measured 2026-12-09", u575_scene())

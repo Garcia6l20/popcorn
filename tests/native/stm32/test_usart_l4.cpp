@@ -1,5 +1,6 @@
 #include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
+#include "usart_rx_dma.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/log.hpp>
@@ -1187,3 +1188,27 @@ TEST_CASE("RM0351 41.7: the L4 LPUART claims no GTPR and no AUTOCR, the USART cl
   CHECK_FALSE(std::ranges::contains(claimed("LPUART1"), std::string{"GTPR"}));
   CHECK_FALSE(std::ranges::contains(claimed("LPUART1"), std::string{"AUTOCR"}));
 }
+
+namespace
+{
+auto l476_scene() -> usart_rx_dma::scene
+{
+  return {
+      popcorn::testing::stm32_fixture{
+                                      l476rc(), "l476_l4_usart_ll", usart_rx_dma::scene::options("TSC")},
+      usart_rx_dma::part{
+                                      .usart           = "USART2",
+                                      .dma             = "DMA1",
+                                      .probed          = "TSC",
+                                      .kind            = usart_rx_dma::dma_kind::classic,
+                                      .channel         = 6,
+                                      .selection_field = "C6S",
+                                      .selection_code  = 2,
+                                      .has_fifo        = false}
+  };
+}
+}
+
+USART_RX_DMA_CASES(
+    "DMA1 on an STM32L476 with USART2, measured with USART3 on 2026-12-09",
+    l476_scene())

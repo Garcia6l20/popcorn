@@ -105,6 +105,13 @@ reads and on `CR3.DDRE`, RM0456 66.8.4:
 - With DDRE 1, an errored byte that reaches RDR by a DMA read while no error flag is set is moved
   although its own flag rises, and the byte behind it waits for the clear. Errored bytes in a row
   therefore move one, then two with the first clear, then the byte behind them with the next.
+- With CR3.DMAR cleared and set again while the DMA channel is disabled and a byte waits in RDR,
+  GPDMA1 serves nothing until the CPU reads that byte and a byte follows, measured on an
+  STM32U575 and an STM32H573. DMA1 of the STM32L476 moves the byte at the enable.
+- A CPU read of RDR made with DMAR 1 while no channel is enabled leaves one pending request. The
+  next enable of a GPDMA1 channel moves one item more than there are bytes, RDR keeping the last
+  byte, and a DMA1 channel moves it together with the request of the byte waiting. DMAR 0 at the
+  read leaves none.
 - The RX FIFO and RDR hold nine characters, RXFF rises at the ninth and ORE after the tenth.
 - CMF sets with RXNE when a received character equals `CR2.ADD`, a dropped one sets it with its
   flag and RXNE stays 0. CMIE raises the interrupt and `ICR.CMCF` clears the flag. Mute mode is not
