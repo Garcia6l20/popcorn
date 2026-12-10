@@ -147,6 +147,10 @@ public:
   static constexpr address event_pc = 0x0800'1234;
   /** @brief Called at the start of every on_write. */
   std::move_only_function<void()> write_probe{};
+  /** @brief Called at the start of every on_read. */
+  std::move_only_function<void()> read_probe{};
+  /** @brief Called at the start of every on_event. */
+  std::move_only_function<void()> event_probe{};
 
 private:
   void note(std::string message, address pc = 0) const;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import struct
 import traceback
 from collections.abc import Awaitable, Callable
 
@@ -102,6 +103,79 @@ def test_step_executes_exactly_n_instructions(machines: Machines) -> None:
     stop = asyncio.run(m.step(10))
     assert stop.reason is popcorn.StopReason.BUDGET
     assert stop.instructions == before + 10
+
+
+IT_CODE = 0x2008_6000
+IT_ELSEWHERE = 0x2008_6900
+IT_DATA = 0x2008_7000
+EPSR_IT = 0x0600_FC00
+
+
+def _halfwords(m: popcorn.Machine, at: int, halves: list[int]) -> None:
+    m.mem.write(at, struct.pack(f"<{len(halves)}H", *halves))
+
+
+def test_a_pc_write_at_a_stop_inside_an_it_block_leaves_the_block(machines: Machines) -> None:
+    m = machines()
+    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
+    _halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0x3301, 0xE7FE])
+    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
+    m.reg.r0 = IT_DATA
+    m.reg.r1 = 0xFFFF_FFFF
+    m.reg.r3 = 0
+    m.reg.pc = IT_CODE
+    stop = asyncio.run(m.run(until=IT_CODE + 4, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert int(m.reg.xpsr) & EPSR_IT == 0x0400_5C00
+    m.reg.pc = IT_ELSEWHERE
+    assert int(m.reg.xpsr) & EPSR_IT == 0
+    stop = asyncio.run(m.run(until=IT_ELSEWHERE + 6, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert int(m.reg.r3) == 3
+
+
+def test_a_pc_write_from_an_intercept_inside_an_it_block_raises(machines: Machines) -> None:
+    m = machines()
+    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
+    _halfwords(m, IT_ELSEWHERE, [0x3301, 0xE7FE])
+    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
+    m.reg.r0 = IT_DATA
+    m.reg.r1 = 0
+    m.reg.pc = IT_CODE
+
+    def moves_pc(call: popcorn.Call) -> popcorn.Return:
+        m.reg.pc = IT_ELSEWHERE
+        return call.proceed()
+
+    m.intercept(IT_CODE + 6, moves_pc)
+    with pytest.raises(popcorn.EmulationError, match="inside a Thumb IT block"):
+        asyncio.run(m.run(until=IT_CODE + 16, budget=100))
+
+
+def test_a_pc_write_posted_while_running_from_inside_an_it_block_leaves_the_block(
+    machines: Machines,
+) -> None:
+    m = machines()
+    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
+    _halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0xE7FE])
+    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
+    m.reg.r0 = IT_DATA
+    m.reg.r1 = 0xFFFF_FFFF
+    m.reg.r3 = 0
+    m.reg.pc = IT_CODE
+    stop = asyncio.run(m.run(until=IT_CODE + 4, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert int(m.reg.xpsr) & EPSR_IT != 0
+
+    async def posted() -> None:
+        async with m.running():
+            await m.write((m.ref.reg.pc, IT_ELSEWHERE))
+
+    asyncio.run(posted())
+    stop = asyncio.run(m.run(until=IT_ELSEWHERE + 4, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert int(m.reg.r3) == 2
+    assert int(m.reg.xpsr) & EPSR_IT == 0
 
 
 def test_wait_for_reached_stops_exactly(machines: Machines, driver: popcorn.Image) -> None:

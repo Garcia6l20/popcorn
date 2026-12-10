@@ -353,6 +353,22 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     test_arm_it_state_at_code_hook_page_split,
     test_arm_it_state_after_hooked_last_insn and
     test_arm_it_state_skipped_insns.
+  2026-12-10, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - qemu/target/arm/translate.c: an executed ISB or SB inside an IT block
+    stores the IT state of the next instruction before it ends its block,
+    so the instructions after it follow their IT condition. Upstream
+    translates the next block with no IT state, so an else instruction
+    after the ISB runs.
+  - include/unicorn/unicorn.h, include/uc_priv.h, uc.c,
+    qemu/accel/tcg/cputlb.c: added UC_CTL_ACCESS_TB_ITSTATE, read through
+    uc_ctl_access_tb_itstate: the IT state the block making the current
+    MMIO or bus filter access was translated with. It fails with
+    UC_ERR_ARG outside an access and on other architectures.
+  - tests/unit/test_arm.c: added
+    test_arm_it_state_across_block_ending_insns,
+    test_arm_it_state_at_exception_insns and the
+    test_arm_access_tb_itstate tests after an ISB, past a page split,
+    outside the IT block, for a load and through the bus filter.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.

@@ -254,11 +254,13 @@ void machine::run_state::refresh_return_watch() noexcept
 
 void machine::run_state::on_return_block(address addr)
 {
+  flag_scope const exact{exact_hook, true};
   complete_returns([addr](address ret) { return ret == addr; });
 }
 
 void machine::run_state::on_exception_return(std::uint32_t intno)
 {
+  flag_scope const returning{exception_return, true};
   complete_returns([this, intno](address ret) { return arch->interrupt_returns(intno, ret); });
 }
 
@@ -366,6 +368,7 @@ auto machine::run_state::visit_site(code_site& site, address addr, bool in_block
     intercept_result result = intercept_result::proceed();
     {
       handler_scope const  scope{in_handler};
+      flag_scope const     exact{exact_hook, true};
       intercept_call const call{owner, entry.at, arch->return_address(), entry.calls};
       ++entry.calls;
       entry.spent = entry.mode == intercept_mode::once;
@@ -466,6 +469,7 @@ auto machine::run_state::arrive_emulated(address at) -> emulated_arrival
   {
     auto       visit = site_visit::proceed;
     auto const stops = guarded([&] {
+      flag_scope const user{in_exception, false};
       visit = visit_site(*found->second, at, false);
       return visit == site_visit::stopped;
     });
@@ -475,7 +479,7 @@ auto machine::run_state::arrive_emulated(address at) -> emulated_arrival
       arrival_stopped = true;
       return emulated_arrival::stopped;
     }
-    if(visit == site_visit::returned)
+    if(visit == site_visit::returned or arch->pc() != at)
     {
       return emulated_arrival::returned;
     }

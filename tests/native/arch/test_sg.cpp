@@ -775,6 +775,36 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "an intercept at an SG veneer that moves pc and proceeds goes on at the new pc in "
+    "Non-secure state, SG not executed")
+{
+  constexpr address other = ns_code + 0x40;
+  auto              f     = booted();
+  open_regions(f);
+  secure_function(f);
+  put(f, ns_code, {blx_r1, bkpt});
+  put(f, other, {movs_42, bkpt});
+  auto const hook = f.target->add_intercept(veneer, [](core::intercept_call const& c) {
+    auto const registers = c.target().regs();
+    registers.write(*registers.find("pc"), other | 1u);
+    return core::intercept_result::proceed();
+  });
+  auto const body = f.target->add_probe(veneer + 4);
+  f.set("r1", veneer | 1u);
+  f.set("r0", 0);
+  engine_write(f, UC_ARM_REG_SECURE, 0);
+  f.set("pc", ns_code | 1u);
+  auto const before  = f.target->virtual_clock().now().value;
+  auto const stopped = resume(f, 20);
+  CHECK(stopped.reason == stop_reason::user);
+  CHECK(f.reg("pc") == other + 4);
+  CHECK(f.reg("r0") == 42);
+  CHECK_FALSE(secure_now(f));
+  CHECK(body.hits->count() == 0);
+  CHECK(stopped.instructions.value - before == 3);
+}
+
 TEST_CASE("an intercept stop at an SG veneer stops before SG, the resume enters once")
 {
   auto f = booted();

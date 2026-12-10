@@ -33,8 +33,19 @@ time of that instruction. An exception or a fault in the block counts the whole 
 An address inside a Thumb IT block stops after the block, with the block counted in full, and an
 instruction the IT condition skips never reaches its handler. `call.returns()` at such an address
 raises `EmulationError` once the handler has returned, its side effects stay: the engine runs an IT
-block to its end, so the return cannot take effect at the site. The IT instruction itself and the
-instruction after the block are ordinary sites.
+block to its end, so the return cannot take effect at the site. A write of `m.reg.pc` that moves pc
+from a handler at such an address raises `EmulationError` too, and so does one from a watch or a
+model access on an instruction inside a block. A model access served without an exact pc, as on a
+machine with no watch, memory trace or coverage, raises when its translated block holds an IT block
+or starts inside one. A model event callback between two instructions writes pc as a stop does: it
+leaves the block. The IT instruction itself and the instruction after the block are ordinary sites.
+
+A write of `m.reg.pc` that moves pc from a return hook that an exception return completes raises
+`EmulationError`, and so does one from a model access during an exception entry or return, such as
+the stacking of a frame into a peripheral window: the exception entry or return sets pc. The
+entry or return finishes first, then the run stops with the error. A Secure `blxns` with its stack
+inside a peripheral window stores its return frame through the model, and a pc write from that
+access is lost with no error: the `blxns` sets pc to its target after it.
 
 An access to unmapped memory inside an IT block stops the run as a fault with the block counted in
 full. The engine runs the block as one instruction: a faulting load stops at the load, while after

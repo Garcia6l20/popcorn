@@ -8,6 +8,7 @@
 
 #include "../fake_services.hpp"
 #include "../support/inert_model.hpp"
+#include "../support/it_block.hpp"
 #include "../support/machine_fixture.hpp"
 
 #include <doctest/doctest.h>
@@ -18,10 +19,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -61,9 +65,18 @@ public:
   {
     return filtering;
   }
+  [[nodiscard]] auto memory_page(address, std::uint32_t, address, bus_attrs, memory_op)
+      -> periph::page_verdict override
+  {
+    return {.filter_data = filter_pages};
+  }
   auto check_memory(address at, std::uint8_t size, bus_attrs, memory_op) -> bus_verdict override
   {
     ++checks;
+    if(on_check)
+    {
+      on_check(at);
+    }
     auto const hit = at <= refused_last and at + size - 1u >= refused_first;
     if(hit and throws)
     {
@@ -95,16 +108,18 @@ public:
     return {.first = first, .last = last};
   }
 
-  core::machine_services& services;
-  bool                    filtering{};
-  std::size_t             checks{};
-  bus_verdict             verdict = bus_verdict::allow;
-  bool                    access_only{};
-  address                 broken_shift{};
-  address                 refused_first = 1;
-  address                 refused_last  = 0;
-  bus_verdict             refused       = bus_verdict::allow;
-  bool                    throws{};
+  core::machine_services&                services;
+  bool                                   filtering{};
+  std::size_t                            checks{};
+  bus_verdict                            verdict = bus_verdict::allow;
+  bool                                   access_only{};
+  address                                broken_shift{};
+  address                                refused_first = 1;
+  address                                refused_last  = 0;
+  bus_verdict                            refused       = bus_verdict::allow;
+  bool                                   throws{};
+  std::move_only_function<void(address)> on_check{};
+  bool                                   filter_pages{};
 };
 
 struct rig
@@ -686,5 +701,62 @@ TEST_CASE(
     }
     CHECK(out == expected);
     CHECK(r.firewall->checks == 2);
+  }
+}
+
+TEST_CASE("a pc write from a firewall check of a store in a block an isb starts inside an IT block")
+{
+  namespace it                = popcorn::testing::it_block;
+  constexpr address code      = it::code_at;
+  constexpr address target    = it::data_at;
+  constexpr address elsewhere = 0x2008'6900;
+  auto const        armed     = [](rig& r, std::initializer_list<std::uint16_t> halves) {
+    auto& m                  = *r.f->target;
+    r.firewall->access_only  = true;
+    r.firewall->filter_pages = true;
+    it::put(m, code, halves);
+    it::put(m, elsewhere, {it::add_r3_1, it::b_self});
+    it::set(m, "r0", 0x55);
+    it::set(m, "r1", 1);
+    it::set(m, "r2", target);
+    it::set(m, "r3", 0);
+    it::set(m, "pc", code | 1u);
+    it::set(m, "xpsr", it::xpsr_thumb);
+    r.firewall->on_check = [&m](address at) {
+      if(at == target)
+      {
+        it::set(m, "pc", elsewhere | 1u);
+      }
+    };
+  };
+  SUBCASE("the block starts inside the IT block: raises naming it")
+  {
+    auto r = booted(true);
+    armed(r, {it::cmp_r1, 0xbf1c, 0xf3bf, 0x8f6f, 0x6010, it::nop, it::b_self});
+    try
+    {
+      std::ignore = r.f->run(
+          {.max_instructions = popcorn::icount{100},
+           .wall_budget      = std::chrono::seconds{10},
+           .until            = code + 12});
+      FAIL("the pc write from the firewall check did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains("IT block"));
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", code + 8)));
+    }
+  }
+  SUBCASE("no IT block: pc moves")
+  {
+    auto r = booted(true);
+    armed(r, {0x6010, it::nop, it::b_self});
+    auto const result = r.f->run(
+        {.max_instructions = popcorn::icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = elsewhere + 2});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == popcorn::stop_reason::address);
+    CHECK(it::reg(*r.f->target, "r3") == 1);
   }
 }

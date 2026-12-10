@@ -132,6 +132,8 @@ public:
   [[nodiscard]] auto inside_it_block(address from, address to) const -> bool override;
   /** @brief Whether IT[3:0] of EPSR is not zero. */
   [[nodiscard]] auto in_it_block() const -> bool override;
+  /** @brief Clears IT[7:0] and ICI of EPSR. */
+  void               leave_it_block() override;
   [[nodiscard]] auto ends_block_before(address from, address to) const
       -> std::optional<bool> override;
   [[nodiscard]] auto resume_address() const -> address override;

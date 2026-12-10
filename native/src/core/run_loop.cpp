@@ -725,9 +725,12 @@ void machine::run_state::on_interrupt(uc_struct* engine, std::uint32_t intno, vo
       and run.arch->interrupt_returns(intno, target->ret)
       and run.stack_pointer() == target->sp;
     auto const handler_returns = run.spin_on and run.arch->interrupt_returns(intno, run.arch->pc());
-    auto const result          = run.owner.arch_->on_interrupt(intno);
-    auto const arrived         = std::exchange(run.arrival_stopped, false);
-    run.deadline               = std::min(run.deadline, run.owner.scheduler_.earliest());
+    auto const result          = [&run, intno] {
+      flag_scope const entering{run.in_exception, true};
+      return run.owner.arch_->on_interrupt(intno);
+    }();
+    auto const arrived = std::exchange(run.arrival_stopped, false);
+    run.deadline       = std::min(run.deadline, run.owner.scheduler_.earliest());
     if(result.resumes())
     {
       if(handler_returns)
@@ -1582,6 +1585,7 @@ auto machine::run_state::count_progress() const noexcept -> icount
 
 auto machine::run_state::finish(slice_request const& request, slice_end end) -> slice_result
 {
+  rethrow_failure();
   idle_arrival        = {};
   event_dispatched_at = {};
   if(not end.stopped or end.stopped->reason == stop_reason::spin)
@@ -1737,7 +1741,11 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     auto const spin_before = spin_on ? arch->pc() : address{};
     auto const spin_asleep = spin_on and arch->idle();
     auto const entries     = counters.entries;
-    if(auto const entry = arch->deliver_pending(); not entry.resumes())
+    auto const entry       = [this] {
+      flag_scope const entering{in_exception, true};
+      return arch->deliver_pending();
+    }();
+    if(not entry.resumes())
     {
       return finish(request, stop_from(entry));
     }

@@ -173,7 +173,8 @@ void machine::run_state::map_peripherals()
       };
     }
   }
-  exact_pc.configure(engine, std::move(ranges));
+  exact_pc.configure(
+      engine, std::move(ranges), UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, &on_exact_access, this);
   std::vector<std::pair<std::uint64_t, std::uint64_t>> clock_ranges;
   for(auto const& window : windows)
   {
@@ -185,9 +186,24 @@ void machine::run_state::map_peripherals()
   clock_ranges.append_range(bit_band_clock_ranges());
   if(not clock_ranges.empty())
   {
-    clock_pc.configure(engine, std::move(clock_ranges), UC_HOOK_MEM_WRITE);
+    clock_pc.configure(engine, std::move(clock_ranges), UC_HOOK_MEM_WRITE, &on_exact_access, this);
     clock_pc.acquire();
   }
+}
+
+void machine::run_state::on_exact_access(
+    uc_struct*,
+    uc_mem_type,
+    std::uint64_t,
+    int,
+    std::int64_t,
+    void* user) noexcept
+{
+  auto& run   = *static_cast<run_state*>(user);
+  std::ignore = run.guarded([&run] {
+    run.exact_access = block_entry{.pc = run.arch->pc(), .in_it = run.arch->in_it_block()};
+    return false;
+  });
 }
 
 auto machine::run_state::map_raz_wi(std::uint32_t page)

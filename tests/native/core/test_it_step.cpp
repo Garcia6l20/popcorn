@@ -18,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -79,6 +80,18 @@ auto walk_of(std::span<std::uint16_t const> code, std::uint32_t r1 = 0) -> std::
 {
   auto f = prepared(code, r1);
   return it::walk(*f.target);
+}
+
+auto ran_to_end(core::machine& target) -> it::state
+{
+  return {
+      .pc    = it::code_at + 16,
+      .xpsr  = it::reg(target, "xpsr") & ~it::xpsr_it,
+      .count = target.virtual_clock().now().value,
+      .ps    = target.virtual_clock().time().ps,
+      .r3    = it::data_start | 1u,
+      .data  = it::data_start | 1u,
+  };
 }
 
 auto run_until(fixture const& f, address at, std::chrono::milliseconds wall) -> core::slice_result
@@ -207,15 +220,534 @@ TEST_CASE(
     for(address const offset : {4u, 6u})
     {
       CAPTURE(offset);
-      auto f = made(it::code_at);
-      REQUIRE(
-          run_until(f, it::code_at + 4, std::chrono::milliseconds{1000}).stopped->reason
-          == stop_reason::address);
+      auto       f       = made(it::code_at);
+      auto const resumed = run_until(f, it::code_at + 4, std::chrono::milliseconds{1000});
+      REQUIRE(resumed.stopped.has_value());
+      REQUIRE(resumed.stopped->reason == stop_reason::address);
       auto const hook = f.target->add_intercept(it::code_at + offset, returns);
       CHECK_THROWS_AS(
           std::ignore = run_until(f, it::code_at + 16, std::chrono::milliseconds{1000}),
           popcorn::emulation_error);
     }
+  }
+}
+
+TEST_CASE("a pc write from an intercept inside an IT block raises, one past the block moves pc")
+{
+  constexpr address elsewhere = 0x2008'6900;
+  auto const        writes_pc = [](core::intercept_call const& c) {
+    it::set(c.target(), "pc", elsewhere | 1u);
+    return core::intercept_result::proceed();
+  };
+  for(auto const offset : {6u, 10u})
+  {
+    CAPTURE(offset);
+    auto f = prepared(it::load_or_store().code);
+    it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+    auto const hook = f.target->add_intercept(it::code_at + offset, writes_pc);
+    try
+    {
+      std::ignore = run_until(f, it::code_at + 16, std::chrono::milliseconds{1000});
+      FAIL("the pc write inside the IT block did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains("IT block"));
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", it::code_at + offset)));
+    }
+    CHECK(it::capture(*f.target) == ran_to_end(*f.target));
+  }
+  auto f = prepared(it::load_or_store().code);
+  it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+  auto const hook   = f.target->add_intercept(it::code_at + 12, writes_pc);
+  auto const result = run_until(f, elsewhere + 2, std::chrono::milliseconds{1000});
+  REQUIRE(result.stopped.has_value());
+  CHECK(result.stopped->reason == stop_reason::address);
+  CHECK(it::reg(*f.target, "pc") == elsewhere + 2);
+}
+
+TEST_CASE("an intercept that catches its refused pc write inside an IT block reads the site")
+{
+  constexpr address elsewhere = 0x2008'6900;
+  constexpr address site      = it::code_at + 6;
+  auto const        states    = walk_of(it::load_or_store().code);
+  auto const        at_site   = std::ranges::find(states, site, &it::state::pc);
+  REQUIRE(at_site != states.end());
+  REQUIRE((at_site->xpsr & it::xpsr_it) != 0);
+  auto f = prepared(it::load_or_store().code);
+  it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+  std::optional<std::pair<std::uint32_t, std::uint32_t>> seen;
+  auto const hook   = f.target->add_intercept(site, [&seen](core::intercept_call const& c) {
+    try
+    {
+      it::set(c.target(), "pc", elsewhere | 1u);
+    }
+    catch(popcorn::emulation_error const&)
+    {
+      seen = std::pair{it::reg(c.target(), "pc"), it::reg(c.target(), "xpsr")};
+    }
+    return core::intercept_result::proceed();
+  });
+  auto const result = run_until(f, it::code_at + 16, std::chrono::milliseconds{1000});
+  REQUIRE(seen);
+  CHECK(seen->first == site);
+  CHECK((seen->second & it::xpsr_it) == (at_site->xpsr & it::xpsr_it));
+  REQUIRE(result.stopped.has_value());
+  CHECK(result.stopped->reason == stop_reason::address);
+  CHECK(it::capture(*f.target) == ran_to_end(*f.target));
+}
+
+TEST_CASE("a pc write from a watch on a load inside an IT block raises, the block runs to its end")
+{
+  constexpr address elsewhere = 0x2008'6900;
+  auto              f         = prepared(it::load_or_store().code);
+  it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+  auto* const target = f.target.get();
+  auto const  watch =
+      f.target->add_watch(it::data_at, 4, core::watch_kind::read, [target](core::watch_hit const&) {
+        it::set(*target, "pc", elsewhere | 1u);
+        return core::watch_action::resume;
+      });
+  try
+  {
+    std::ignore = run_until(f, it::code_at + 16, std::chrono::milliseconds{1000});
+    FAIL("the pc write from the watch did not raise");
+  }
+  catch(popcorn::emulation_error const& error)
+  {
+    CHECK(std::string_view{error.what()}.contains("IT block"));
+    CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", it::code_at + 4)));
+  }
+  CHECK(it::capture(*f.target) == ran_to_end(*f.target));
+}
+
+TEST_CASE("a pc write from a model callback on a store inside an IT block raises")
+{
+  constexpr address                      elsewhere  = 0x2008'6900;
+  constexpr std::uint16_t                strpl_ctrl = 0x65d5;
+  constexpr std::array<std::uint16_t, 7> code{it::cmp_r1,   it::ittt_pl, it::add_r3_1, strpl_ctrl,
+                                              it::add_r3_2, it::nop,     it::b_self};
+  auto const                             armed = [&](fixture& f) {
+    it::prepare(*f.target, code, 0, it::code_at, testdev);
+    it::set(*f.target, "r5", 0);
+    it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+  };
+  auto const raises = [](fixture const& f, address named) {
+    try
+    {
+      std::ignore = run_until(f, it::code_at + 12, std::chrono::milliseconds{1000});
+      FAIL("the pc write from the model callback did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains("IT block"));
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", named)));
+    }
+  };
+  SUBCASE("with the exact pc a watch holds, the message names the store")
+  {
+    fixture f;
+    armed(f);
+    auto const watch =
+        f.target->add_watch(it::data_at, 4, core::watch_kind::read, [](core::watch_hit const&) {
+          return core::watch_action::resume;
+        });
+    raises(f, it::code_at + 6);
+  }
+  SUBCASE("in budget mode the message names the start of the translated block")
+  {
+    fixture f;
+    armed(f);
+    raises(f, it::code_at);
+  }
+  SUBCASE("in budget mode, a block resumed inside the IT block")
+  {
+    fixture f;
+    armed(f);
+    f.model().write_probe = nullptr;
+    REQUIRE(run_until(f, it::code_at + 6, std::chrono::milliseconds{1000}).stopped.has_value());
+    REQUIRE(it::reg(*f.target, "pc") == it::code_at + 6);
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    raises(f, it::code_at + 6);
+  }
+  auto const moves = [](fixture const& f) {
+    auto const result = run_until(f, elsewhere + 2, std::chrono::milliseconds{1000});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(it::reg(*f.target, "pc") == elsewhere + 2);
+  };
+  auto const watched = [](fixture const& f) {
+    return f.target->add_watch(it::data_at, 4, core::watch_kind::read, [](core::watch_hit const&) {
+      return core::watch_action::resume;
+    });
+  };
+  SUBCASE("in budget mode a store in a block with no IT block moves pc")
+  {
+    fixture f;
+    armed(f);
+    it::put(*f.target, it::code_at, {strpl_ctrl, it::add_r3_2, it::b_self});
+    moves(f);
+  }
+  constexpr std::uint16_t b_to_target = 0xe00e;
+  constexpr address       target      = it::code_at + 0x20;
+  auto const              literal     = [&](bool exact) {
+    fixture f;
+    armed(f);
+    it::put(*f.target, it::code_at, {b_to_target});
+    it::put(*f.target, target - 2, {0xbf8c, it::nop, strpl_ctrl, it::nop, it::b_self});
+    auto const watch = exact ? std::optional{watched(f)} : std::nullopt;
+    moves(f);
+  };
+  SUBCASE("in budget mode a literal halfword encoding IT right before a branch target")
+  {
+    literal(false);
+  }
+  SUBCASE("with the exact pc a literal halfword encoding IT right before a branch target")
+  {
+    literal(true);
+  }
+  SUBCASE("with the exact pc a watch holds, a store before the IT block of its block moves pc")
+  {
+    fixture f;
+    armed(f);
+    it::put(
+        *f.target, it::code_at,
+        {strpl_ctrl, it::cmp_r1, it::ittt_pl, it::add_r3_1, it::add_r3_1, it::add_r3_1, it::nop,
+         it::b_self});
+    auto const watch = watched(f);
+    moves(f);
+  }
+  SUBCASE("with the exact pc a watch holds, a block resumed inside the IT block")
+  {
+    fixture f;
+    armed(f);
+    auto const watch      = watched(f);
+    f.model().write_probe = nullptr;
+    REQUIRE(run_until(f, it::code_at + 6, std::chrono::milliseconds{1000}).stopped.has_value());
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    raises(f, it::code_at + 6);
+  }
+  SUBCASE("with the exact pc a watch holds, resumed at the last instruction of the IT block")
+  {
+    fixture f;
+    armed(f);
+    it::put(
+        *f.target, it::code_at,
+        {it::cmp_r1, it::ittt_pl, it::add_r3_1, it::add_r3_1, it::add_r3_1, strpl_ctrl,
+         it::b_self});
+    auto const watch      = watched(f);
+    f.model().write_probe = nullptr;
+    REQUIRE(run_until(f, it::code_at + 8, std::chrono::milliseconds{1000}).stopped.has_value());
+    REQUIRE((it::reg(*f.target, "xpsr") & it::xpsr_it) != 0);
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    moves(f);
+  }
+  SUBCASE("with the exact pc, a watch past the IT block after a store inside it moves pc")
+  {
+    fixture f;
+    armed(f);
+    it::put(
+        *f.target, it::code_at,
+        {it::cmp_r1, it::ittt_pl, it::add_r3_1, strpl_ctrl, it::add_r3_2, it::ldr_r3, it::b_self});
+    f.model().write_probe = nullptr;
+    auto const watch      = f.target->add_watch(
+        it::data_at, 4, core::watch_kind::read, [target = f.target.get()](core::watch_hit const&) {
+          it::set(*target, "pc", elsewhere | 1u);
+          return core::watch_action::resume;
+        });
+    moves(f);
+  }
+  SUBCASE("in budget mode, a block that a page boundary starts at the fourth instruction")
+  {
+    constexpr address       page     = 0x2008'5000;
+    constexpr std::uint16_t itttt_pl = 0xbf5f;
+    fixture                 f;
+    armed(f);
+    it::put(
+        *f.target, page - 16,
+        {it::cmp_r1, itttt_pl, 0xea43, 0x0302, 0xea43, 0x0302, 0xea43, 0x0302, strpl_ctrl, it::nop,
+         it::b_self});
+    it::set(*f.target, "pc", (page - 16) | 1u);
+    try
+    {
+      std::ignore = run_until(f, page + 4, std::chrono::milliseconds{1000});
+      FAIL("the pc write from the model callback did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", page)));
+    }
+  }
+  auto const after_ending = [&](std::uint16_t first, std::uint16_t second) {
+    constexpr std::uint16_t itt_ne     = 0xbf1c;
+    constexpr std::uint16_t strne_ctrl = 0x65d5;
+    fixture                 f;
+    armed(f);
+    it::put(
+        *f.target, it::code_at,
+        {it::cmp_r1, itt_ne, first, second, strne_ctrl, it::nop, it::b_self});
+    it::set(*f.target, "r1", 0x20);
+    try
+    {
+      std::ignore = run_until(f, it::code_at + 12, std::chrono::milliseconds{1000});
+      FAIL("the pc write from the model callback did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", it::code_at + 8)));
+    }
+  };
+  SUBCASE("in budget mode, a block that an msr inside the IT block ends before the store")
+  {
+    after_ending(0xf381, 0x8811);
+  }
+  SUBCASE("in budget mode, a block that an isb inside the IT block ends before the store")
+  {
+    after_ending(0xf3bf, 0x8f6f);
+  }
+  SUBCASE("under step(1), a store before the IT block of its translated block moves pc")
+  {
+    fixture f;
+    armed(f);
+    it::put(
+        *f.target, it::code_at,
+        {strpl_ctrl, it::cmp_r1, it::ittt_pl, it::add_r3_1, it::add_r3_1, it::add_r3_1, it::nop,
+         it::b_self});
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    CHECK(it::reg(*f.target, "pc") == elsewhere);
+  }
+  SUBCASE("in budget mode, a block that a 32-bit store across a page boundary starts")
+  {
+    constexpr address       page   = 0x2008'5000;
+    constexpr std::uint16_t itt_ne = 0xbf1c;
+    fixture                 f;
+    armed(f);
+    it::put(
+        *f.target, page - 8,
+        {it::cmp_r1, itt_ne, it::add_r3_1, 0xf8c2, 0x505c, it::nop, it::b_self});
+    it::set(*f.target, "r1", 1);
+    it::set(*f.target, "pc", (page - 8) | 1u);
+    try
+    {
+      std::ignore = run_until(f, page + 4, std::chrono::milliseconds{1000});
+      FAIL("the pc write from the model callback did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", page - 2)));
+    }
+  }
+  SUBCASE("in budget mode, a block an exception return resumes inside the IT block")
+  {
+    constexpr std::uint16_t itttt_pl = 0xbf5f;
+    constexpr std::uint16_t strpl_go = 0x65d5;
+    fixture                 f;
+    armed(f);
+    f.model().write_probe = nullptr;
+    f.model().raise_on_go = true;
+    it::put(
+        *f.target, it::code_at,
+        {it::cmp_r1, itttt_pl, it::add_r3_1, strpl_go, it::add_r3_2, strpl_ctrl, it::b_self});
+    it::set(*f.target, "r5", 1);
+    REQUIRE(it::step(*f.target, 5).executed.value == 5);
+    REQUIRE(it::reg(*f.target, "pc") == sym("irq", "irq_handler") + 2);
+    f.model().raise_on_go = false;
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    try
+    {
+      std::ignore = run_until(f, it::code_at + 12, std::chrono::milliseconds{1000});
+      FAIL("the pc write from the model callback did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains(std::format("{:#010x}", it::code_at + 8)));
+    }
+  }
+}
+
+TEST_CASE("a pc write from a return hook an exception return completes raises")
+{
+  constexpr address       elsewhere = 0x2008'6900;
+  constexpr std::uint16_t str_go    = 0x65d5;
+  fixture                 f;
+  f.model().raise_on_go = true;
+  it::prepare(
+      *f.target, std::array<std::uint16_t, 4>{str_go, it::nop, it::nop, it::b_self}, 0, it::code_at,
+      testdev);
+  it::set(*f.target, "r5", 1);
+  it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+  std::uint64_t returns = 0;
+  auto const    hook    = f.target->add_return_hook(
+      sym("irq", "irq_handler"), {}, popcorn::arch::value_kind::i32,
+      [&returns, target = f.target.get()](core::returned_call const&) {
+        ++returns;
+        it::set(*target, "pc", elsewhere | 1u);
+      });
+  try
+  {
+    std::ignore = run_until(f, it::code_at + 6, std::chrono::milliseconds{1000});
+    FAIL("the pc write from the return hook did not raise");
+  }
+  catch(popcorn::emulation_error const& error)
+  {
+    CHECK(std::string_view{error.what()}.contains("exception return"));
+  }
+  CHECK(returns == 1);
+}
+
+TEST_CASE("a pc write from a model event between engine runs inside an IT block leaves the block")
+{
+  constexpr address elsewhere = 0x2008'6900;
+  struct seen
+  {
+    std::uint32_t pc{};
+    std::uint32_t xpsr{};
+  };
+  auto const armed = [](fixture& f, std::uint64_t delay, std::optional<seen>& at) {
+    it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+    it::set(*f.target, "primask", 1);
+    f.model().go_delay    = delay;
+    f.model().event_probe = [target = f.target.get(), &at] {
+      it::set(*target, "pc", elsewhere | 1u);
+      at = seen{.pc = it::reg(*target, "pc"), .xpsr = it::reg(*target, "xpsr")};
+    };
+    REQUIRE(f.target->mem().write(testdev + test_model::ctrl_offset, 4, 1));
+  };
+  SUBCASE("under step(1), at the instruction the event is due at")
+  {
+    auto                f = prepared(it::load_or_store().code);
+    std::optional<seen> at;
+    armed(f, 3, at);
+    REQUIRE(it::step(*f.target, 2).executed.value == 2);
+    REQUIRE(not at);
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    REQUIRE(at);
+    CHECK(at->pc == elsewhere);
+    CHECK((at->xpsr & it::xpsr_it) == 0);
+    CHECK(it::reg(*f.target, "pc") == elsewhere);
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    CHECK(it::reg(*f.target, "pc") == elsewhere + 2);
+    CHECK(it::reg(*f.target, "r3") == it::data_start + 1);
+  }
+  SUBCASE("at the start of a slice resumed inside the block")
+  {
+    auto f = prepared(it::load_or_store().code);
+    REQUIRE(run_until(f, it::code_at + 6, std::chrono::milliseconds{1000}).stopped.has_value());
+    REQUIRE((it::reg(*f.target, "xpsr") & it::xpsr_it) != 0);
+    std::optional<seen> at;
+    armed(f, 0, at);
+    auto const result = run_until(f, elsewhere + 2, std::chrono::milliseconds{1000});
+    REQUIRE(at);
+    CHECK(at->pc == elsewhere);
+    CHECK((at->xpsr & it::xpsr_it) == 0);
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(it::reg(*f.target, "r3") == it::data_start + 1);
+  }
+}
+
+TEST_CASE("a stepped isb or msr inside an IT block keeps the IT state for the else instruction")
+{
+  constexpr std::uint16_t ite_ne  = 0xbf14;
+  constexpr std::uint16_t addeq_1 = 0x3301;
+  for(auto const& [name, first, second] : {
+          std::tuple{std::string_view{"isb"},         std::uint16_t{0xf3bf}, std::uint16_t{0x8f6f}},
+          std::tuple{
+                     std::string_view{"msr basepri"}, std::uint16_t{0xf380}, std::uint16_t{0x8811}}
+  })
+  {
+    CAPTURE(name);
+    auto f = prepared(
+        std::array<std::uint16_t, 7>{
+            it::cmp_r1, ite_ne, first, second, addeq_1, it::nop, it::b_self},
+        1);
+    it::set(*f.target, "r0", 0);
+    for(int n = 0; n < 4; ++n)
+    {
+      REQUIRE(it::step(*f.target).executed.value == 1);
+    }
+    CHECK(it::reg(*f.target, "pc") == it::code_at + 10);
+    CHECK(it::reg(*f.target, "r3") == 0);
+  }
+}
+
+TEST_CASE("a pc write from a model access during exception stacking or unstacking raises")
+{
+  constexpr address elsewhere = 0x2008'6900;
+  constexpr address frame_top = testdev + test_model::data_offset + 8;
+  auto const        pending   = [](fixture& f) {
+    it::put(*f.target, it::code_at, {it::nop, it::nop, it::nop, it::b_self});
+    it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+    it::set(*f.target, "pc", it::code_at | 1u);
+    it::set(*f.target, "sp", frame_top);
+    it::set(*f.target, "r1", 0);
+    it::set(*f.target, "r2", testdev);
+    it::set(*f.target, "r3", it::code_at);
+    f.model().raise_on_go = true;
+    REQUIRE(f.target->mem().write(testdev + test_model::ctrl_offset, 4, 1));
+  };
+  auto const raises = [](fixture const& f, address until) {
+    try
+    {
+      std::ignore = f.run(
+          {.max_instructions = icount{100'000},
+           .wall_budget      = std::chrono::seconds{1},
+           .until            = until,
+           .leave_until      = true});
+      FAIL("the pc write from the model access did not raise");
+    }
+    catch(popcorn::emulation_error const& error)
+    {
+      CHECK(std::string_view{error.what()}.contains("exception entry or return sets pc"));
+    }
+  };
+  auto const entered = [](fixture const& f, std::uint64_t count) {
+    CHECK(it::reg(*f.target, "pc") == sym("irq", "irq_handler"));
+    CHECK((it::reg(*f.target, "xpsr") & 0x1ffu) != 0);
+    CHECK(f.target->virtual_clock().now().value == count);
+  };
+  auto const refused_entry = [&](address until) {
+    fixture f;
+    pending(f);
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    auto const count      = f.target->virtual_clock().now().value;
+    raises(f, until);
+    entered(f, count);
+  };
+  SUBCASE("a store of the entry's stacking")
+  {
+    refused_entry(it::code_at + 6);
+  }
+  SUBCASE("a store of the entry's stacking, until at the handler")
+  {
+    refused_entry(sym("irq", "irq_handler"));
+  }
+  SUBCASE("a store of the entry's stacking that writes r0")
+  {
+    fixture f;
+    pending(f);
+    f.model().write_probe = [target = f.target.get()] { it::set(*target, "r0", 0x55); };
+    auto const result = run_until(f, sym("irq", "irq_handler"), std::chrono::milliseconds{1000});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(it::reg(*f.target, "pc") == sym("irq", "irq_handler"));
+  }
+  SUBCASE("a load of the return's unstacking")
+  {
+    fixture f;
+    pending(f);
+    REQUIRE(it::step(*f.target).executed.value == 1);
+    REQUIRE(it::reg(*f.target, "pc") == sym("irq", "irq_handler") + 2);
+    REQUIRE((it::reg(*f.target, "xpsr") & 0x1ffu) != 0);
+    REQUIRE(it::step(*f.target, 2).executed.value == 2);
+    auto const count     = f.target->virtual_clock().now().value + 1;
+    f.model().read_probe = [target = f.target.get()] { it::set(*target, "pc", elsewhere | 1u); };
+    raises(f, it::code_at + 6);
+    CHECK((it::reg(*f.target, "xpsr") & 0x1ffu) == 0);
+    CHECK(it::reg(*f.target, "pc") == it::code_at);
+    CHECK(it::reg(*f.target, "r3") == it::code_at);
+    CHECK(f.target->virtual_clock().now().value == count);
   }
 }
 
@@ -532,6 +1064,26 @@ TEST_CASE("a return hook whose function returns to an IT instruction reports onc
     CHECK(it::reg(*f.target, "r3") == 2);
     CHECK(values == std::vector<std::uint64_t>{7});
   }
+}
+
+TEST_CASE("a pc write from a return hook at an IT instruction moves pc")
+{
+  constexpr address                      function_at = it::code_at + 0x40;
+  constexpr address                      elsewhere   = 0x2008'6900;
+  constexpr std::array<std::uint16_t, 7> caller{0xf000,       0xf81e,  0xbf0c,    it::add_r3_1,
+                                                it::add_r3_2, it::nop, it::b_self};
+  auto                                   f = prepared(caller);
+  it::put(*f.target, function_at, {0x2007, it::bx_lr});
+  it::put(*f.target, elsewhere, {it::add_r3_1, it::b_self});
+  auto const hook = f.target->add_return_hook(
+      function_at, {}, popcorn::arch::value_kind::i32,
+      [target = f.target.get()](core::returned_call const&) {
+        it::set(*target, "pc", elsewhere | 1u);
+      });
+  auto const result = run_until(f, elsewhere + 2, std::chrono::milliseconds{1000});
+  REQUIRE(result.stopped.has_value());
+  CHECK(result.stopped->reason == stop_reason::address);
+  CHECK(it::reg(*f.target, "r3") == 1);
 }
 
 TEST_CASE("an intercept that returns at an IT instruction lets step(1) run one caller instruction")

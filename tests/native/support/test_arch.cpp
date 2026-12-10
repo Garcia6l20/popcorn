@@ -54,6 +54,7 @@ constexpr auto core_registers = [] consteval {
 
 constexpr std::uint32_t xpsr_thumb            = 0x0100'0000;
 constexpr std::uint32_t epsr_it_left          = 0x0600'0c00;
+constexpr std::uint32_t epsr_it_all           = 0x0600'fc00;
 constexpr std::uint32_t excp_bkpt             = 7;
 constexpr std::uint32_t excp_exception_exit   = 8;
 constexpr std::uint32_t exception_base        = 16;
@@ -432,6 +433,14 @@ auto test_arch::inside_it_block(address from, address to) const -> bool
 auto test_arch::in_it_block() const -> bool
 {
   return (read(UC_ARM_REG_EPSR) & epsr_it_left) != 0;
+}
+
+void test_arch::leave_it_block()
+{
+  if(auto const epsr = read(UC_ARM_REG_EPSR); (epsr & epsr_it_all) != 0)
+  {
+    write(UC_ARM_REG_EPSR, epsr & ~epsr_it_all);
+  }
 }
 
 auto test_arch::instructions_between(address from, address to) const -> std::optional<std::uint32_t>

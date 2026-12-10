@@ -81,6 +81,8 @@ Symbols, probes and calls:
   `until`.
 - In a CMSE build an entry's name is its SG veneer, in both ELFs. `__acle_se_<name>` is the
   function behind it.
+- An intercept at an SG veneer runs before the SG. A handler that writes `m.reg.pc` and proceeds
+  goes on at that pc in the caller's state, and the SG does not run.
 - `m.probe(target, state=)` with `"secure"` or `"nonsecure"` counts the arrivals in that state
   only. `state` on a machine without TrustZone is a ConfigError.
 - `m.call` runs in the core's current state. An entry, a return sentinel or an arena part of

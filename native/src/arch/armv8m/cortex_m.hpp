@@ -65,6 +65,7 @@ public:
       -> std::optional<std::uint32_t> override;
   [[nodiscard]] auto inside_it_block(address from, address to) const -> bool override;
   [[nodiscard]] auto in_it_block() const -> bool override;
+  void               leave_it_block() override;
   [[nodiscard]] auto ends_block_before(address from, address to) const
       -> std::optional<bool> override;
   [[nodiscard]] auto resume_address() const -> address override;

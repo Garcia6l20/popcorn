@@ -1083,8 +1083,18 @@ class Machine:
     def reg(self) -> Registers:
         """Core registers as typed attributes, `m.reg.r0`, or by `popcorn.arm.Reg`.
 
-        Writing `pc` keeps the Thumb state whatever bit 0 of the value, as a debugger's write
-        does on Cortex-M, so `m.sym(f)` and `m.fn_ptr(f)` give the same state.
+        Writing `pc` keeps the Thumb state whatever bit 0 of the value, so `m.sym(f)` and
+        `m.fn_ptr(f)` give the same state. At a stop, a pc write that moves pc clears the Thumb IT
+        state, IT and ICI in EPSR, so the code there runs unconditionally. Writing the current pc
+        keeps it. A debugger on silicon leaves the IT state to the user. To enter an IT block by
+        hand, write pc first, then xPSR. A model event callback between two instructions writes
+        pc as a stop does. From an intercept, a watch or a model access at an instruction inside
+        an IT block, a pc write that moves pc raises EmulationError and does not take effect: the
+        engine runs the block to its end. A model access served without an exact pc, as on a
+        machine with no watch, memory trace or coverage, raises when its translated block holds
+        an IT block or starts inside one. A pc write from a return hook that an exception return
+        completes raises EmulationError, and so does one from a model access during an
+        exception entry or return, such as its stacking: the entry or return sets pc.
 
         Reads and writes raise MachineRunning while the machine is busy, outside its callbacks:
         `m.read(m.ref.reg.r0)` and `m.write` access them then.

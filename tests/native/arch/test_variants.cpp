@@ -1058,6 +1058,103 @@ TEST_CASE("on M33 an intercept past a page split inside an IT block cannot retur
   }
 }
 
+TEST_CASE("a pc write at a stop inside an IT block leaves the block, the same pc keeps it")
+{
+  constexpr address       elsewhere      = 0x2008'6900;
+  constexpr std::uint16_t cmp_r1_r1      = 0x4289;
+  constexpr std::uint16_t beq_skip       = 0xd000;
+  auto const              stopped_inside = [](std::uint32_t r1) {
+    auto f = it_machine(nullptr);
+    it::prepare(*f.target, it::load_or_store().code, r1);
+    it::put(
+        *f.target, elsewhere,
+        {cmp_r1_r1, beq_skip, it::add_r3_1, it::add_r3_2, it::add_r3_2, it::b_self});
+    auto const stop = f.run(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = it::code_at + 4});
+    REQUIRE(stop.stopped.has_value());
+    REQUIRE(stop.stopped->reason == stop_reason::address);
+    REQUIRE((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0x0400'5c00);
+    return f;
+  };
+  SUBCASE("another pc runs unconditionally, a conditional branch included")
+  {
+    auto f = stopped_inside(0xffff'ffff);
+    it::set(*f.target, "pc", elsewhere | 1u);
+    CHECK((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0);
+    auto const ran = f.run(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = elsewhere + 10});
+    REQUIRE(ran.stopped.has_value());
+    CHECK(ran.stopped->reason == stop_reason::address);
+    CHECK(ran.executed.value == 4);
+    CHECK(it::reg(*f.target, "r3") == 4);
+  }
+  SUBCASE("the same pc keeps the block")
+  {
+    auto f = stopped_inside(0xffff'ffff);
+    it::set(*f.target, "pc", it::code_at + 4);
+    CHECK((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0x0400'5c00);
+    it::set(*f.target, "pc", (it::code_at + 4) | 1u);
+    CHECK((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0x0400'5c00);
+    auto const ran = f.run(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = it::code_at + 16});
+    REQUIRE(ran.stopped.has_value());
+    CHECK(ran.executed.value == 5);
+    CHECK(it::reg(*f.target, "r3") == 0);
+    CHECK(f.target->mem().read(it::data_at, 4) == it::data_start);
+  }
+  SUBCASE("a call made at the stop keeps the block")
+  {
+    auto f = stopped_inside(0xffff'ffff);
+    it::put(*f.target, elsewhere + 0x40, {it::nop, it::bx_lr});
+    arch::call_frame frame{.entry = elsewhere + 0x40, .return_sentinel = 0x3000'0000};
+    REQUIRE(f.target->call(frame, icount{100}).stopped.reason == stop_reason::returned);
+    CHECK(it::reg(*f.target, "pc") == it::code_at + 4);
+    CHECK((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0x0400'5c00);
+    auto const ran = f.run(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = it::code_at + 16});
+    REQUIRE(ran.stopped.has_value());
+    CHECK(ran.executed.value == 5);
+    CHECK(it::reg(*f.target, "r3") == 0);
+    CHECK(f.target->mem().read(it::data_at, 4) == it::data_start);
+  }
+  SUBCASE("a pc write from an intercept inside the block raises")
+  {
+    auto       f    = stopped_inside(0);
+    auto const hook = f.target->add_intercept(it::code_at + 6, [](core::intercept_call const& c) {
+      it::set(c.target(), "pc", elsewhere | 1u);
+      return core::intercept_result::proceed();
+    });
+    CHECK_THROWS_AS(
+        std::ignore = f.run(
+            {.max_instructions = icount{100},
+             .wall_budget      = std::chrono::seconds{10},
+             .until            = it::code_at + 16}),
+        popcorn::emulation_error);
+  }
+  SUBCASE("pc then xPSR enters a block by hand")
+  {
+    auto f = stopped_inside(0);
+    it::set(*f.target, "pc", it::code_at + 10);
+    it::set(*f.target, "xpsr", it::xpsr_thumb | 0x8000'0000 | 0x5800);
+    CHECK((it::reg(*f.target, "xpsr") & it::xpsr_it) == 0x5800);
+    it::set(*f.target, "r3", 0x55);
+    auto const ran = f.run(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = it::code_at + 16});
+    REQUIRE(ran.stopped.has_value());
+    CHECK(f.target->mem().read(it::data_at, 4) == it::data_start);
+  }
+}
+
 TEST_CASE("until at the first address past a region stops a run started at its last instruction")
 {
   constexpr address region_end = 0x200c'0000;

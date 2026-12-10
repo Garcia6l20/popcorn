@@ -525,8 +525,9 @@ public:
 
   /**
    * @brief Leaves any Thumb IT block the core is in, for a host write that moves pc elsewhere:
-   *        the instructions at the new pc run unconditionally. The default does nothing, for an
-   *        arch without IT blocks.
+   *        the instructions at the new pc run unconditionally. register_view::write calls it
+   *        when a write at a stop moves pc. Cortex-M clears the IT and ICI bits of EPSR. The
+   *        default does nothing, for an arch without IT blocks.
    */
   virtual void leave_it_block()
   {}

@@ -1223,6 +1223,17 @@ struct machine::run_state
     request_engine_exit();
   }
 
+  /** @brief Keeps @p error as the slice's failure unless one is kept already, and ends the
+   * slice once the exception entry or return in progress has finished. */
+  void fail_after_exception(std::exception_ptr error) noexcept
+  {
+    if(not failure)
+    {
+      failure = std::move(error);
+    }
+    raise_stop();
+  }
+
   /** @brief Clears the engine thread's bit, leaving a mail bit set. */
   void clear_internal_stop() noexcept
   {
@@ -1322,6 +1333,27 @@ struct machine::run_state
   /** @brief Whether the MMIO write being served comes from the CPU through a window whose model
    * drives the core clock, so that pc is exact. */
   bool exact_write = false;
+  /** @brief Whether a code-site handler or a return hook completed at its return block runs,
+   * where pc and the IT state the arch reads are those of that instruction. */
+  bool exact_hook = false;
+  /** @brief Whether return hooks an exception return completes run: pc holds the exception
+   * return value the arch reads next, so register_view::write refuses a pc write there. */
+  bool exception_return = false;
+  /** @brief Whether the arch enters or returns from an exception, stacking or unstacking
+   * included: the entry or return sets pc next, so register_view::write refuses a pc write
+   * there. */
+  bool in_exception = false;
+  /** @brief An instruction and whether it lies inside a Thumb IT block. */
+  struct block_entry
+  {
+    /** @brief Address of the instruction. */
+    address pc{};
+    /** @brief Whether it lies inside an IT block. */
+    bool in_it{};
+  };
+  /** @brief pc and IT state the exact pc hooks read at the last access they saw, synced there.
+   * The MMIO callback that follows reads IT state 0. */
+  std::optional<block_entry> exact_access{};
 
   /** @brief pc of the CPU access a callback serves: exact outside the engine, while stepping,
    * while the exact pc hook is held and for a write that exact_write marks, else block_pc, the
@@ -2308,6 +2340,35 @@ struct machine::run_state
     return stop_pending() or now >= deadline or now >= owner.scheduler_.earliest();
   }
 
+  /**
+   * @brief Whether the engine run would drop a pc write a handler makes now, because the
+   *        instruction it serves lies inside a Thumb IT block, which the engine runs to its end.
+   *        A code site, a return hook at its return block and a memory hook read the IT state
+   *        of their instruction. An MMIO or bus filter callback reads IT state 0, which the
+   *        engine keeps inside a translated block: with an exact pc it takes the state the
+   *        exact pc hook recorded at the access, exact_access, while stepping the IT step
+   *        tells. Without an exact pc any instruction of the translated block inside an IT
+   *        block counts, and a block that starts inside one, by the IT state the engine
+   *        translated it with. An access outside an MMIO or bus filter callback, such as the
+   *        stacking of an exception entry, reads no start state: register_view::write refuses
+   *        a pc write during an exception entry or return before it asks. The FNC_RETURN
+   *        frame a BLXNS stores is no exception entry: a model access of it, with a Secure
+   *        stack inside a modelled window, writes pc and the BLXNS then sets pc to its target,
+   *        so the write is lost with no error.
+   * @param at pc before the write.
+   * @return Whether the engine drops the write.
+   */
+  [[nodiscard]] auto drops_pc_write(address at) const -> bool;
+  /** @brief Whether the translated block making the access being served starts inside a Thumb
+   * IT block, by the IT state the engine translated it with, false outside an access. */
+  [[nodiscard]] auto block_starts_inside_it() const -> bool;
+  /** @brief Whether the pc an MMIO callback reads is that of its access: while stepping, for a
+   * write exact_write marks, or while the exact pc hook is held. */
+  [[nodiscard]] auto pc_exact() const noexcept -> bool
+  {
+    return stepping or exact_write or exact_pc.users() != 0;
+  }
+
   /** @brief Whether stepping reaches the IT instruction at @p at outside an IT step, so the
    * engine run ends before it and the next one runs it alone. */
   [[nodiscard]] auto before_it(address at) const -> bool
@@ -3056,6 +3117,14 @@ struct machine::run_state
   static void
       on_step(uc_struct* engine, std::uint64_t addr, std::uint32_t size, void* user) noexcept;
   static void on_interrupt(uc_struct* engine, std::uint32_t intno, void* user) noexcept;
+  /** @brief The exact pc hooks' memory hook: records exact_access. */
+  static void on_exact_access(
+      uc_struct*    engine,
+      uc_mem_type   type,
+      std::uint64_t addr,
+      int           size,
+      std::int64_t  value,
+      void*         user) noexcept;
   static auto on_invalid_insn(uc_struct* engine, void* user) noexcept -> bool;
   static auto on_bad_access(
       uc_struct*    engine,
