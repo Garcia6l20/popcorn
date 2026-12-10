@@ -2510,7 +2510,13 @@ class Machine:
                 at it executes at least one instruction first, so a repeated
                 `run(until=hook)` goes on to the next hit, as a debugger's continue. An
                 interrupt pending at the start runs its handler first: a handler returning to
-                this address stops the run there again.
+                this address stops the run there again. An exception entry, or a reset under
+                `on_reset_request="reset"`, landing on the address stops the run, also before
+                the first instruction and from WFI or WFE. The instruction after a `wfi` is
+                reached at the wake when no exception is taken, else when the handler returns
+                there. With SLEEPONEXIT a handler returning to the address with the core asleep
+                again leaves the run going, to another bound or to a wake with no exception
+                entry.
                 `FrameReturn()` stops with RETURNED when the function running now returns,
                 detail `<function> returned`, see `FrameReturn`.
             budget: Stop with BUDGET at the first block boundary past this many instructions,
@@ -2583,6 +2589,10 @@ class Machine:
 
     async def step(self, n: int = 1) -> Stop:
         """Execute exactly `n` instructions, a BUDGET stop, or an earlier stop.
+
+        Each instruction of a Thumb IT block counts one, an instruction its condition skips
+        included, and a step can end between two of them: a pending interrupt is taken there,
+        and an intercept inside the block runs when its instruction runs.
 
         After a RESET_REQUEST stop it first applies that reset, as `run` does. A repeating timer
         of the machine's loop counts as something due, so while the core sleeps `step` does not

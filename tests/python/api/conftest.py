@@ -41,6 +41,51 @@ def grant_fp(m: popcorn.Machine) -> None:
     m.mem.u32[CPACR] = CPACR_CP10_CP11
 
 
+SCB_VTOR = 0xE000_ED08
+NVIC_ISER0 = 0xE000_E100
+NVIC_ISPR0 = 0xE000_E200
+SYST_CSR, SYST_RVR, SYST_CVR = 0xE000_E010, 0xE000_E014, 0xE000_E018
+EPSR_IT = 0x0600_FC00
+IT_CODE = 0x2008_6000
+IT_END = IT_CODE + 16
+IT_ELSEWHERE = 0x2008_6900
+IT_HANDLER = 0x2008_6800
+IT_VECTORS = 0x2008_6C00
+IT_DATA = 0x2008_7000
+IT_STACK = 0x2008_7800
+IT_IRQ = 5
+IT_BODY = [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE]
+
+
+def halfwords(m: popcorn.Machine, at: int, halves: Sequence[int]) -> None:
+    """Writes `halves` as little-endian halfwords from `at` on."""
+    m.mem.write(at, struct.pack(f"<{len(halves)}H", *halves))
+
+
+def it_block(m: popcorn.Machine, r1: int = 0) -> None:
+    """Writes IT_BODY at IT_CODE, `cmp r1, #0; ittt pl; ldrpl r3, [r0]; orrpl r3, r3, r2;
+    strpl r3, [r0]; nop; nop; b .`, and 0x100 at IT_DATA, and sets r0 IT_DATA, r1 `r1`, r2 1,
+    r3 0, pc IT_CODE and xPSR with only the Thumb bit."""
+    halfwords(m, IT_CODE, IT_BODY)
+    m.mem.u32[IT_DATA] = 0x100
+    m.reg.r0 = IT_DATA
+    m.reg.r1 = r1
+    m.reg.r2 = 1
+    m.reg.r3 = 0
+    m.reg.pc = IT_CODE
+    m.reg.xpsr = 0x0100_0000
+
+
+def it_handler(m: popcorn.Machine) -> None:
+    """Points every vector at IT_HANDLER, which adds 0x10 to the word at r0, sets sp IT_STACK and
+    enables IRQ IT_IRQ."""
+    halfwords(m, IT_HANDLER, [0x6803, 0x3310, 0x6003, 0x4770])
+    m.mem.write(IT_VECTORS, struct.pack("<128I", IT_STACK, *([IT_HANDLER | 1] * 127)))
+    m.mem.u32[SCB_VTOR] = IT_VECTORS
+    m.mem.u32[NVIC_ISER0] = 1 << IT_IRQ
+    m.reg.sp = IT_STACK
+
+
 def run_bounded[T](coroutine: Coroutine[object, object, T], seconds: float = 2) -> T:
     """Run `coroutine` like `asyncio.run`, failing the test instead of hanging past `seconds`."""
 

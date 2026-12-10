@@ -25,6 +25,15 @@ runs, so `presses` is still 0 when the callback is reached. A run that starts at
 executes at least one instruction first, so calling `run(until=...)` again goes on to the next
 hit, as a debugger's continue does. Here the second call finds no new press and ends with TIME.
 
+An exception entry, or a reset under `on_reset_request="reset"`, that lands on the address stops the
+run there, also when it comes before the first instruction and when the core was asleep in WFI or
+WFE. The reset a run applies after a RESET_REQUEST stop is the run's start, so the run leaves the
+address first. A run that starts at the address with an interrupt pending runs the handler first
+and stops when it returns to the address. With `until` the instruction after a `wfi`, the run stops
+at the wake when no exception is taken, else when the handler returns there. With SCR.SLEEPONEXIT,
+a handler that returns to the address and puts the core back to sleep leaves the run going: it ends
+on another bound, IDLE or TIME, or at the address on a wake with no exception entry.
+
 ## Symbol names
 
 A C++ symbol has three names. `Machine.sym`, `run(until=)`, the hooks, `call`, `watch`, `probe`,
@@ -94,7 +103,13 @@ not restart it.
 ```
 
 `step(n)` executes exactly `n` instructions and stops with BUDGET, or stops earlier for another
-reason.
+reason. The conditional instructions of a Thumb IT block count one each, those the condition skips
+included, and a step can end after any of them, so a pending interrupt is taken between two of them.
+
+At a stop, writing `m.reg.pc` to another address leaves any IT block: the code there runs
+unconditionally. To enter a block by hand, write pc first, then xPSR. A write of pc that moves it
+from an intercept, a watch or a model access inside a block raises `EmulationError`, see
+[Hooks](hooks.md).
 
 ## Budgets count instructions, not sleep
 

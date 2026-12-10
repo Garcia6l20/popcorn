@@ -10,7 +10,17 @@ import popcorn
 import pytest
 from popcorn.units import VirtualTime, ms
 
-from .conftest import BOARD_ELF, CALLEE_ELF, ISR_ELF, collected, run_bounded
+from .conftest import (
+    BOARD_ELF,
+    CALLEE_ELF,
+    EPSR_IT,
+    ISR_ELF,
+    IT_CODE,
+    Machines,
+    collected,
+    it_block,
+    run_bounded,
+)
 
 
 def call(m: popcorn.Machine, fn: str, *args: int) -> popcorn.CallResult:
@@ -504,3 +514,58 @@ def test_returning_at_the_it_instruction_and_after_the_block_is_allowed(
     except popcorn.EmulationError as error:
         assert "Thumb IT block" not in str(error)
     assert hits == [callee.sym("__aeabi_i2d") + offset]
+
+
+IT_ORR = IT_CODE + 6
+
+
+def _it_block(machines: Machines) -> popcorn.Machine:
+    m = machines()
+    it_block(m)
+    return m
+
+
+def _continuous(machines: Machines, until: int) -> popcorn.Machine:
+    m = _it_block(machines)
+    stop = asyncio.run(m.run(until=until, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    return m
+
+
+def test_an_intercept_inside_an_it_block_under_step_reads_its_own_instruction_counted(
+    machines: Machines,
+) -> None:
+    m = _it_block(machines)
+    seen: list[tuple[int, VirtualTime]] = []
+
+    def counts(call: popcorn.Call) -> popcorn.Return:
+        seen.append((m.instructions, m.time))
+        return call.proceed()
+
+    m.intercept(IT_ORR, counts)
+    for _ in range(4):
+        assert asyncio.run(m.step(1)).reason is popcorn.StopReason.BUDGET
+    after = _continuous(machines, IT_ORR + 4)
+    assert seen == [(after.instructions, after.time)]
+    assert m.reg.pc == IT_ORR + 4
+
+
+def test_an_intercept_stop_inside_an_it_block_under_step_lands_after_its_instruction(
+    machines: Machines,
+) -> None:
+    m = _it_block(machines)
+    m.intercept(IT_ORR, lambda call: call.stop())
+    stop = asyncio.run(m.step(10))
+    after = _continuous(machines, IT_ORR + 4)
+    assert stop.reason is popcorn.StopReason.USER
+    assert stop.pc == IT_ORR + 4
+    assert stop.instructions == after.instructions
+    assert int(m.reg.r3) == 0x101
+    assert int(m.reg.xpsr) & EPSR_IT == int(after.reg.xpsr) & EPSR_IT != 0
+
+
+def test_an_intercept_returning_inside_an_it_block_under_step_raises(machines: Machines) -> None:
+    m = _it_block(machines)
+    m.intercept(IT_ORR, lambda call: call.returns())
+    with pytest.raises(popcorn.EmulationError, match="IT block"):
+        asyncio.run(m.step(10))

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import struct
 import traceback
 from collections.abc import Awaitable, Callable
 
@@ -12,10 +11,28 @@ import popcorn
 import pytest
 from popcorn.units import MHz, VirtualDuration, VirtualTime, ms
 
-from .conftest import CALLEE_ELF, ISR_ELF, Machines, run_bounded
+from .conftest import (
+    CALLEE_ELF,
+    EPSR_IT,
+    ISR_ELF,
+    IT_CODE,
+    IT_DATA,
+    IT_ELSEWHERE,
+    IT_END,
+    IT_HANDLER,
+    IT_IRQ,
+    NVIC_ISPR0,
+    SYST_CSR,
+    SYST_CVR,
+    SYST_RVR,
+    Machines,
+    halfwords,
+    it_block,
+    it_handler,
+    run_bounded,
+)
 
 M33_RESET_CLOCK = MHz(4)
-NVIC_ISPR0 = 0xE000_E200
 ISR_FIRST_IRQ = 1
 
 
@@ -105,25 +122,10 @@ def test_step_executes_exactly_n_instructions(machines: Machines) -> None:
     assert stop.instructions == before + 10
 
 
-IT_CODE = 0x2008_6000
-IT_ELSEWHERE = 0x2008_6900
-IT_DATA = 0x2008_7000
-EPSR_IT = 0x0600_FC00
-
-
-def _halfwords(m: popcorn.Machine, at: int, halves: list[int]) -> None:
-    m.mem.write(at, struct.pack(f"<{len(halves)}H", *halves))
-
-
 def test_a_pc_write_at_a_stop_inside_an_it_block_leaves_the_block(machines: Machines) -> None:
     m = machines()
-    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
-    _halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0x3301, 0xE7FE])
-    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
-    m.reg.r0 = IT_DATA
-    m.reg.r1 = 0xFFFF_FFFF
-    m.reg.r3 = 0
-    m.reg.pc = IT_CODE
+    it_block(m, 0xFFFF_FFFF)
+    halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0x3301, 0xE7FE])
     stop = asyncio.run(m.run(until=IT_CODE + 4, budget=100))
     assert stop.reason is popcorn.StopReason.ADDRESS
     assert int(m.reg.xpsr) & EPSR_IT == 0x0400_5C00
@@ -136,12 +138,8 @@ def test_a_pc_write_at_a_stop_inside_an_it_block_leaves_the_block(machines: Mach
 
 def test_a_pc_write_from_an_intercept_inside_an_it_block_raises(machines: Machines) -> None:
     m = machines()
-    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
-    _halfwords(m, IT_ELSEWHERE, [0x3301, 0xE7FE])
-    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
-    m.reg.r0 = IT_DATA
-    m.reg.r1 = 0
-    m.reg.pc = IT_CODE
+    it_block(m)
+    halfwords(m, IT_ELSEWHERE, [0x3301, 0xE7FE])
 
     def moves_pc(call: popcorn.Call) -> popcorn.Return:
         m.reg.pc = IT_ELSEWHERE
@@ -149,20 +147,86 @@ def test_a_pc_write_from_an_intercept_inside_an_it_block_raises(machines: Machin
 
     m.intercept(IT_CODE + 6, moves_pc)
     with pytest.raises(popcorn.EmulationError, match="inside a Thumb IT block"):
-        asyncio.run(m.run(until=IT_CODE + 16, budget=100))
+        asyncio.run(m.run(until=IT_END, budget=100))
+
+
+def _it_race(machines: Machines) -> popcorn.Machine:
+    """The IT block of `it_block` with IRQ IT_IRQ enabled, whose handler adds 0x10 to the word
+    the block reads and writes."""
+    m = machines()
+    it_handler(m)
+    it_block(m)
+    return m
+
+
+@pytest.mark.parametrize(
+    ("before", "word"),
+    [(0, 0x111), (1, 0x111), (2, 0x111), (3, 0x101), (4, 0x101), (5, 0x111)],
+    ids=["cmp", "it", "ldrpl", "orrpl", "strpl", "after"],
+)
+def test_an_interrupt_pended_at_each_step_of_an_it_block_is_taken_there(
+    machines: Machines, before: int, word: int
+) -> None:
+    stepped, continuous = _it_race(machines), _it_race(machines)
+    for m in (stepped, continuous):
+        if before:
+            asyncio.run(m.step(before))
+        m.mem.u32[NVIC_ISPR0] = 1 << IT_IRQ
+    for _ in range(20):
+        if stepped.reg.pc == IT_END:
+            break
+        assert asyncio.run(stepped.step(1)).reason is popcorn.StopReason.BUDGET
+    stop = asyncio.run(continuous.run(until=IT_END, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert stepped.reg.pc == IT_END
+    assert stepped.mem.u32[IT_DATA] == continuous.mem.u32[IT_DATA] == word
+    assert stepped.instructions == continuous.instructions
+    assert stepped.time == continuous.time
+
+
+@pytest.mark.parametrize("asleep", [True, False], ids=["from_wfi", "awake"])
+def test_until_a_handler_stops_at_an_entry_before_the_first_instruction(
+    machines: Machines, asleep: bool
+) -> None:
+    m = _it_race(machines)
+    halfwords(m, IT_ELSEWHERE, [0xBF30 if asleep else 0xBF00, 0xBF00, 0xE7FC])
+    m.reg.pc = IT_ELSEWHERE
+    first = asyncio.run(m.run(budget=10))
+    assert first.reason is (popcorn.StopReason.IDLE if asleep else popcorn.StopReason.BUDGET)
+    before = m.instructions, m.executed
+    m.mem.u32[NVIC_ISPR0] = 1 << IT_IRQ
+    stop = asyncio.run(m.run(until=IT_HANDLER, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert stop.pc == IT_HANDLER
+    assert (stop.instructions, m.executed) == before
+    assert m.mem.u32[IT_DATA] == 0x100
+
+
+@pytest.mark.parametrize("masked", [True, False], ids=["masked", "taken"])
+def test_until_the_instruction_after_a_wfi_stops_at_the_wake(
+    machines: Machines, masked: bool
+) -> None:
+    m = _it_race(machines)
+    halfwords(m, IT_ELSEWHERE, [0xBF30, 0xBF00, 0xE7FC])
+    m.reg.pc = IT_ELSEWHERE
+    m.reg.primask = int(masked)
+    m.mem.u32[SYST_RVR] = 999
+    m.mem.u32[SYST_CVR] = 0
+    m.mem.u32[SYST_CSR] = 7
+    start = m.instructions
+    stop = asyncio.run(m.run(until=IT_ELSEWHERE + 2, budget=100))
+    assert stop.reason is popcorn.StopReason.ADDRESS
+    assert stop.pc == IT_ELSEWHERE + 2
+    assert 1000 <= stop.instructions - start < 2000
+    assert m.mem.u32[IT_DATA] == (0x100 if masked else 0x110)
 
 
 def test_a_pc_write_posted_while_running_from_inside_an_it_block_leaves_the_block(
     machines: Machines,
 ) -> None:
     m = machines()
-    _halfwords(m, IT_CODE, [0x2900, 0xBF5E, 0x6803, 0xEA43, 0x0302, 0x6003, 0xBF00, 0xBF00, 0xE7FE])
-    _halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0xE7FE])
-    m.mem.write(IT_DATA, (0x100).to_bytes(4, "little"))
-    m.reg.r0 = IT_DATA
-    m.reg.r1 = 0xFFFF_FFFF
-    m.reg.r3 = 0
-    m.reg.pc = IT_CODE
+    it_block(m, 0xFFFF_FFFF)
+    halfwords(m, IT_ELSEWHERE, [0x3301, 0x3301, 0xE7FE])
     stop = asyncio.run(m.run(until=IT_CODE + 4, budget=100))
     assert stop.reason is popcorn.StopReason.ADDRESS
     assert int(m.reg.xpsr) & EPSR_IT != 0
