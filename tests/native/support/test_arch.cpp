@@ -7,6 +7,7 @@
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/scheduler.hpp>
 #include <popcorn/core/services.hpp>
+#include <popcorn/core/trace.hpp>
 
 #include <reflex/enum.hpp>
 #include <reflex/serde/bson.hpp>
@@ -687,6 +688,12 @@ void test_arch::enter(std::uint32_t source)
   write(UC_ARM_REG_LR, exc_return_thread_msp);
   write(UC_ARM_REG_IPSR, exception_base + source);
   write(UC_ARM_REG_EPSR, xpsr_thumb);
+  services.trace({
+      .kind    = core::trace_kind::irq,
+      .flags   = 1,
+      .aux     = static_cast<std::uint16_t>(exception_base + source),
+      .payload = {0, 0, 0}
+  });
   write(UC_ARM_REG_PC, *vector | 1);
 }
 

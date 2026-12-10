@@ -969,15 +969,16 @@ constexpr address       it_handler   = 0x2008'2400;
 constexpr std::uint32_t it_irq       = 5;
 constexpr std::uint64_t it_handler_n = 4;
 
-auto it_machine(core_variant const* v) -> arch_fixture
+auto it_machine(core_variant const* v, core::machine_options options = {}) -> arch_fixture
 {
-  auto f = v == nullptr ? [] {
+  auto f = v == nullptr ? [&options] {
     arch_fixture m33_booted{
-        m33_with([](popcorn::part_description& d) { d.core.num_irqs = 20; }), "exceptions", {}};
+        m33_with([](popcorn::part_description& d) { d.core.num_irqs = 20; }), "exceptions",
+        std::move(options)};
     REQUIRE(m33_booted.run_to_stop().reason == stop_reason::user);
     return m33_booted;
   }()
-                        : booted("exceptions", *v);
+                        : booted("exceptions", *v, std::move(options));
   for(std::uint32_t entry = 1; entry < 16 + 20; ++entry)
   {
     REQUIRE(f.target->mem().write(it_table + 4 * entry, 4, it_handler | 1u));
@@ -1096,4 +1097,142 @@ TEST_CASE(
   CHECK(
       plain[1] == std::tuple{std::uint64_t{1}, caller_at + 4, std::uint32_t{2}, std::uint64_t{2}});
   CHECK(ici == plain);
+}
+
+namespace
+{
+auto run_until_entry(arch_fixture const& f, address at)
+    -> std::pair<std::optional<popcorn::stop>, std::uint64_t>
+{
+  std::uint64_t executed = 0;
+  for(int slice = 0; slice < 1000; ++slice)
+  {
+    auto const result = f.run(
+        {.max_instructions = icount{10'000},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = at,
+         .leave_until      = true});
+    executed += result.executed.value;
+    if(result.stopped)
+    {
+      return {result.stopped, executed};
+    }
+  }
+  return {std::nullopt, executed};
+}
+
+void pend_irq(arch_fixture const& f, std::uint32_t irq)
+{
+  REQUIRE(f.target->mem().write(0xE000'E100, 4, (1u << it_irq) | (1u << (it_irq + 1))));
+  REQUIRE(f.target->mem().write(0xE000'E200, 4, 1u << irq));
+}
+}
+
+TEST_CASE("M33, M4 and M3 stop at a handler entered before the first instruction, awake or asleep")
+{
+  for(auto const* const v : {static_cast<core_variant const*>(nullptr), &cm4, &cm3})
+  {
+    CAPTURE((v == nullptr ? std::string_view{"CM33"} : v->cpu));
+    for(bool const asleep : {false, true})
+    {
+      CAPTURE(asleep);
+      auto f = it_machine(v);
+      it::put(*f.target, it::code_at, {0xbf30, it::b_self});
+      f.set("pc", it::code_at | 1u);
+      if(asleep)
+      {
+        std::ignore =
+            f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+        REQUIRE(f.module->idle());
+      }
+      pend_irq(f, it_irq);
+      auto const [stopped, executed] = run_until_entry(f, it_handler);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(stopped->where.pc == it_handler);
+      CHECK(executed == 0);
+    }
+  }
+}
+
+TEST_CASE("M33 stops at a handler entered from WFE, from sleep on exit and from a fetch fault")
+{
+  auto const stops_at_entry = [](arch_fixture const& f) {
+    auto const [stopped, executed] = run_until_entry(f, it_handler);
+    REQUIRE(stopped.has_value());
+    CHECK(stopped->reason == stop_reason::address);
+    CHECK(stopped->where.pc == it_handler);
+    CHECK(executed == 0);
+  };
+  SUBCASE("WFE")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {0xbf20, 0xbf20, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    std::ignore = f.run({.max_instructions = icount{10}, .wall_budget = std::chrono::seconds{10}});
+    REQUIRE(f.module->idle());
+    pend_irq(f, it_irq);
+    stops_at_entry(f);
+  }
+  SUBCASE("sleep on exit")
+  {
+    auto f = it_machine(nullptr);
+    it::put(*f.target, it::code_at, {it::nop, it::b_self});
+    f.set("pc", it::code_at | 1u);
+    REQUIRE(f.target->mem().write(0xE000'ED10, 4, 1u << 1));
+    pend_irq(f, it_irq);
+    std::ignore = f.run({.max_instructions = icount{20}, .wall_budget = std::chrono::seconds{10}});
+    REQUIRE(f.module->idle());
+    pend_irq(f, it_irq);
+    stops_at_entry(f);
+  }
+  SUBCASE("fetch fault at the first instruction")
+  {
+    core::machine_options enter;
+    enter.faults = arch::fault_policy::enter_handler;
+    auto f       = it_machine(nullptr, std::move(enter));
+    f.set("pc", 0x3000'0000u | 1u);
+    stops_at_entry(f);
+  }
+}
+
+TEST_CASE("a second interrupt sharing the handler preempts at the stop and stops there again")
+{
+  for(auto const* const v : {static_cast<core_variant const*>(nullptr), &cm4, &cm3})
+  {
+    CAPTURE((v == nullptr ? std::string_view{"CM33"} : v->cpu));
+    SUBCASE("until")
+    {
+      auto f = it_machine(v);
+      REQUIRE(f.target->mem().write(0xE000'E404, 4, 0x0000'8000u));
+      it::put(*f.target, it::code_at, {it::nop, it::b_self});
+      f.set("pc", it::code_at | 1u);
+      pend_irq(f, it_irq);
+      REQUIRE(run_until_entry(f, it_handler).second == 0);
+      pend_irq(f, it_irq + 1);
+      auto const [stopped, executed] = run_until_entry(f, it_handler);
+      REQUIRE(stopped.has_value());
+      CHECK(stopped->reason == stop_reason::address);
+      CHECK(executed == 0);
+      CHECK((f.reg("xpsr") & 0x1ffu) == 16 + it_irq + 1);
+    }
+    SUBCASE("an intercept that stops")
+    {
+      auto f = it_machine(v);
+      REQUIRE(f.target->mem().write(0xE000'E404, 4, 0x0000'8000u));
+      it::put(*f.target, it::code_at, {it::nop, it::b_self});
+      f.set("pc", it::code_at | 1u);
+      int        calls = 0;
+      auto const hook  = f.target->add_intercept(it_handler, [&calls](core::intercept_call const&) {
+        ++calls;
+        return core::intercept_result::stop(stop_reason::user);
+      });
+      pend_irq(f, it_irq);
+      REQUIRE(f.run_to_stop({.max_instructions = icount{100}}).reason == stop_reason::user);
+      pend_irq(f, it_irq + 1);
+      CHECK(f.run_to_stop({.max_instructions = icount{100}}).reason == stop_reason::user);
+      CHECK(calls == 2);
+      CHECK((f.reg("xpsr") & 0x1ffu) == 16 + it_irq + 1);
+    }
+  }
 }

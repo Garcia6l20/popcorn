@@ -128,10 +128,19 @@ In order, one turn of the loop:
 7. After the engine returns, adds the executed instructions, handles requests, then turns a bus
    fault or an unmapped access into a stop or a resume through the architecture module.
 
-The engine stops at the deadline, at an address of the exit list, or when a hook asks it to.
-The exit list holds the `until` addresses and the call return sentinel. A slice that starts at
-one of them executes one instruction first when `leave_until` is set, so a repeated run goes on
-to the next hit.
+The engine stops at the deadline, at an address of the exit list, or when a hook asks it to. The
+exit list holds the `until` addresses and the call return sentinel. A slice that starts at one
+of them executes one instruction first when `leave_until` is set, so a repeated run goes on to
+the next hit. An exception entry or a reset that puts pc on such an address before the slice
+executed anything is an arrival, not a start: the slice stops there at once. The loop compares
+the entries the arch reports with irq trace records, and the reset count, with their values at
+the slice start, or for a goal of a host or a System with their values when the goal was
+accepted, which also counts a reset applied between two slices of the goal, by the System or by
+a host command. The stop then does not depend on where the wall budget or a mail ends a slice.
+It checks after the exception delivery, before the engine runs the handler, in the held or
+non-executing branch before the clock jumps, and in `finish` for every slice that ends with no
+stop: a mail, an end of slice, the wall budget or a reset under a time bound. An intercept that
+stops at a handler is called again when another entry reaches it in the same place.
 
 ## Bounds of a slice
 

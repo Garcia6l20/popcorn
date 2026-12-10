@@ -846,6 +846,15 @@ struct unmapped_access
   arch::memory_op op{};
 };
 
+/** @brief Exception entries and resets a goal counts its arrivals at until from. */
+struct arrival_counts
+{
+  /** @brief run_counters::entries. */
+  std::uint64_t entries{};
+  /** @brief Resets done. */
+  std::uint64_t resets{};
+};
+
 /** @brief Caller context saved by machine::begin_call(). */
 struct saved_call
 {
@@ -1174,6 +1183,14 @@ struct machine::run_state
   std::optional<saved_call> call{};
   /** @brief Resets done so far, which tells the loop a reset superseded an engine result. */
   std::uint64_t resets{};
+  /** @brief counters.entries of the arrival baseline: the slice start, or arrival_from. */
+  std::uint64_t entries_at_start{};
+  /** @brief resets of the arrival baseline: the slice start, or arrival_from. */
+  std::uint64_t resets_at_start{};
+  /** @brief Counts when the goal the next slice serves was accepted, set by its host or its
+   * system right before the slice and taken at its start, cleared when the planned slice fails
+   * before it runs. Empty: the slice start. */
+  std::optional<arrival_counts> arrival_from{};
   /** @brief resets, readable from any thread, see machine::reset_counter(). */
   std::shared_ptr<std::atomic<std::uint64_t>> reset_count =
       std::make_shared<std::atomic<std::uint64_t>>(0);
@@ -3168,6 +3185,16 @@ struct machine::run_state
   /** @brief Whether the until address the pc stands on must not stop the slice yet: leave_until
    * is set, nothing executed, and the address is not in arrive_at. */
   [[nodiscard]] auto leaving_until(slice_request const& request) const -> bool;
+  /** @brief Whether the slice arrived at the until address it stands on by an exception entry or
+   * a reset since the arrival baseline, while the goal executed nothing, so the address stops it
+   * although leave_until would step off it. */
+  [[nodiscard]] auto arrived_at_until(slice_request const& request) const -> bool
+  {
+    return (counters.entries != entries_at_start or resets != resets_at_start)
+       and leaving_until(request);
+  }
+  /** @brief The address stop of an arrival at until, arrived_at_until(). */
+  [[gnu::cold, gnu::noinline]] auto arrival() const -> slice_end;
   /** @brief Arms the engine to execute the block at the until address the pc stands on without
    * stopping on it: that address is out of the exits and the deadline is one instruction away, so
    * the next block entry ends the engine run, a branch to itself included, and no later hit of
@@ -3218,6 +3245,27 @@ struct machine_internals
   [[nodiscard]] static auto counters(machine const& target) noexcept -> run_counters const&
   {
     return target.run_->counters;
+  }
+
+  /** @brief The exception entries and resets of @p target so far, the arrival counts of a goal
+   * that starts now. Parked machine or its own thread only. */
+  [[nodiscard]] static auto arrival_counts(machine const& target) noexcept -> core::arrival_counts
+  {
+    return {.entries = target.run_->counters.entries, .resets = target.run_->resets};
+  }
+
+  /** @brief Makes the next slice of @p target count arrivals at until from @p from, the counts
+   * of the goal it serves, so an entry or a reset in an earlier slice of the goal still stops
+   * it. */
+  static void arrive_from(machine& target, core::arrival_counts from) noexcept
+  {
+    target.run_->arrival_from = from;
+  }
+
+  /** @brief Drops the arrival counts set for a slice of @p target that will not run. */
+  static void drop_arrival(machine& target) noexcept
+  {
+    target.run_->arrival_from.reset();
   }
 
   /** @brief Engine callbacks of @p target on the stack, entered through engine_entry or

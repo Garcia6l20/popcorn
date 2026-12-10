@@ -8,6 +8,7 @@
 #include <popcorn/core/window_barrier.hpp>
 
 #include "../../../native/src/core/machine_impl.hpp"
+#include "../support/inert_model.hpp"
 #include "../support/machine_fixture.hpp"
 #include "../support/test_arch.hpp"
 
@@ -5472,4 +5473,178 @@ TEST_CASE("a close while a member serves mail at its park leaves it no pause flo
   std::ignore     = bounded_get(pending);
   auto const held = r.members[0].on->lock();
   CHECK_FALSE(r.members[0].on->pause_floor(held, 0).has_value());
+}
+
+namespace
+{
+class resetting_model final : public popcorn::testing::inert_model
+{
+public:
+  explicit resetting_model(popcorn::periph::model_context& ctx) noexcept : context_{ctx}
+  {}
+
+  void arm(std::uint64_t after)
+  {
+    std::ignore = context_.events.schedule(icount{context_.clock.now().value + after}, 0, 0);
+  }
+
+  void on_event(std::uint32_t, std::uint64_t) override
+  {
+    context_.services.request_reset(popcorn::reset_kind::software);
+  }
+
+private:
+  popcorn::periph::model_context& context_;
+};
+
+auto sleeper_reset_after(
+    std::uint64_t                      after,
+    std::shared_ptr<std::atomic<bool>> throw_after_reset = {}) -> core::member_ref
+{
+  core::machine_options options;
+  options.models.emplace(
+      "UNMODELLED",
+      [](popcorn::periph::model_context& ctx,
+         popcorn::peripheral_desc const&) -> std::shared_ptr<popcorn::periph::model> {
+        return std::make_shared<resetting_model>(ctx);
+      });
+  popcorn::testing::machine_fixture<> f{m33(), "idle", std::move(options)};
+  f.set("pc", sym("idle", "idle_forever"));
+  f.set("r0", 0);
+  dynamic_cast<resetting_model&>(*f.target->model("UNMODELLED")).arm(after);
+  std::vector<std::unique_ptr<core::machine>> machines;
+  machines.push_back(std::move(f.target));
+  auto const       self = std::make_shared<std::atomic<core::host*>>(nullptr);
+  core::host_hooks hooks;
+  if(throw_after_reset)
+  {
+    hooks.boundary = [self, throw_after_reset](core::member_id who) {
+      if(throw_after_reset->load() and self->load()->member_inline(who).resets() != 0)
+      {
+        throw test_failure("boundary hook");
+      }
+    };
+  }
+  auto made =
+      std::make_shared<core::host>(std::move(machines), core::slice_bounds{}, std::move(hooks));
+  self->store(made.get());
+  return {.on = std::move(made), .name = "resetting"};
+}
+
+auto executed_by(rig const& r, std::size_t member) -> std::uint64_t
+{
+  auto const held = r.sys->lock();
+  return r.sys->executed_of(held, member).value;
+}
+
+void rethrow_pause_error(core::pause const& paused)
+{
+  if(paused.error)
+  {
+    try
+    {
+      std::rethrow_exception(paused.error);
+    }
+    catch(std::exception const& error)
+    {
+      FAIL(std::string{error.what()});
+    }
+  }
+}
+}
+
+TEST_CASE("a sleeping member's goal until the reset handler stops at a reset taken in its sleep")
+{
+  auto const                               reset_handler = sym("idle", "Reset_Handler");
+  std::optional<std::vector<std::int64_t>> reference;
+  for(auto const& how : {variants()[0], variants()[1], variants()[3]})
+  {
+    CAPTURE(how.name);
+    rig r{
+        .members = {sleeper_reset_after(4000), sleeper_with_event(9000)}
+    };
+    r.build(how);
+    auto first = r.goal(0, {.until_time = core::sys_time{100 * us_ps}});
+    auto other = r.goal(1, {.until = popcorn::address{0x0800'0001}, .open = true});
+    REQUIRE(r.run({}).reason == core::pause_reason::delivered);
+    REQUIRE(first.done());
+    REQUIRE(first.get().stopped.reason == stop_reason::time);
+    auto const before  = executed_by(r, 0);
+    auto       arrival = r.goal(0, {.until = reset_handler});
+    auto const paused  = r.run(10 * ms_ps);
+    rethrow_pause_error(paused);
+    REQUIRE(paused.reason == core::pause_reason::delivered);
+    REQUIRE(arrival.done());
+    auto const reached = arrival.get();
+    CHECK(reached.stopped.reason == stop_reason::address);
+    CHECK(reached.stopped.where.pc == reset_handler);
+    CHECK(executed_by(r, 0) == before);
+    std::vector<std::int64_t> seen{reached.at.ps, r.now_of(0)};
+    auto                      again = r.goal(0, {.until = reset_handler});
+    auto const                later = r.run(reached.at.ps + 1 * ms_ps);
+    rethrow_pause_error(later);
+    REQUIRE(again.done());
+    auto const second = again.get();
+    CHECK_FALSE(
+        (second.stopped.reason == stop_reason::address
+         and second.stopped.where.pc == reset_handler));
+    CHECK(executed_by(r, 0) > before);
+    CHECK(executed_by(r, 0) > before);
+    if(reference)
+    {
+      CHECK(seen == *reference);
+    }
+    else
+    {
+      reference = seen;
+    }
+  }
+}
+
+TEST_CASE("a System slice that fails before it runs leaves no arrival counts to a later run")
+{
+  auto const throws = std::make_shared<std::atomic<bool>>(false);
+  auto       made   = [&throws] {
+    popcorn::testing::machine_fixture<> f{m33(), "alu", core::machine_options{}};
+    f.set("pc", sym("alu", "alu_entry"));
+    f.set("r0", 1'000'000);
+    std::vector<std::unique_ptr<core::machine>> machines;
+    machines.push_back(std::move(f.target));
+    core::host_hooks hooks{.boundary = [throws](core::member_id) {
+      if(throws->load())
+      {
+        throw test_failure("boundary hook");
+      }
+    }};
+    return core::member_ref{
+        .on = std::make_shared<core::host>(
+            std::move(machines), core::slice_bounds{}, std::move(hooks)),
+        .name = "throwing"};
+  }();
+  rig r{
+      .members = {std::move(made), sleeper_with_event(9000)}
+  };
+  r.build(variants()[0]);
+  auto const done_at = sym("alu", "alu_done");
+  auto       first   = r.goal(0, {.until_time = core::sys_time{100 * us_ps}});
+  auto       other   = r.goal(1, {.until = popcorn::address{0x0800'0001}, .open = true});
+  REQUIRE(r.run({}).reason == core::pause_reason::delivered);
+  REQUIRE(first.done());
+  throws->store(true);
+  auto       never  = r.goal(0, {.until = done_at});
+  auto const paused = r.run(10 * ms_ps);
+  REQUIRE(paused.reason == core::pause_reason::error);
+  CHECK_THROWS_AS(std::rethrow_exception(paused.error), test_failure);
+  throws->store(false);
+  auto const reset_handler = sym("alu", "Reset_Handler");
+  auto const result        = core::access(*r.members[0].on, 0, [&](core::machine& m) {
+    m.reset(popcorn::reset_kind::software);
+    REQUIRE(m.regs().read(*m.regs().find("pc")) == reset_handler);
+    return m.run_slice(
+        {.max_instructions = icount{100},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = reset_handler,
+         .leave_until      = true});
+  });
+  CHECK(result.executed.value > 0);
 }

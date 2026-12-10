@@ -606,7 +606,7 @@ TEST_CASE("an exception entry ends the run at the entry and the next run starts 
   {
     CAPTURE(at);
     CHECK(ender_of(loops[at].record) == core::loop_ender::exception);
-    CHECK((loops[at].record.aux & 0xfffu) == 0);
+    CHECK((loops[at].record.aux & 0xfffu) == 16);
     CHECK(start_of(loops[at + 1]).value > loops[at].at.value);
     CHECK(loops[at].record.payload[2] < 500);
   }

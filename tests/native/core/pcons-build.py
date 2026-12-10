@@ -93,6 +93,7 @@ test_run_loop = add_doctest(
         here / "test_precise_exit.cpp",
         here / "test_budget_mode.cpp",
         here / "test_it_step.cpp",
+        here / "test_until_entry.cpp",
     ],
     [test_support_static, core_static],
     env=m33_env,

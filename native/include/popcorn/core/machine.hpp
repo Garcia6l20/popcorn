@@ -210,8 +210,10 @@ struct slice_request
   std::optional<frame_return> until_return{};
   /** @brief A slice that starts at until, or at an address of until_also, executes at least one
    * instruction before that address may stop it, so a run resuming from its own until address
-   * goes on to the next hit, unless the address is in arrive_at. The caller sets it until the run
-   * has executed an instruction. */
+   * goes on to the next hit, unless the address is in arrive_at. An exception entry or a reset
+   * that puts pc on such an address before the slice executed an instruction stops it there: the
+   * run arrived, it did not start there. The caller sets it until the run has executed an
+   * instruction. */
   bool leave_until{};
   /** @brief A stop_reason::time stop is the caller's bookkeeping, such as a host landing a
    * stamped command at until_time: the stop is returned with its pc unlocated and no trace stop

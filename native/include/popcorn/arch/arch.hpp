@@ -322,7 +322,10 @@ public:
   /**
    * @brief Takes the highest-priority deliverable interrupt or exception, called before every
    *        slice. Wakes an idle core when a pending interrupt is a wake-up event, even when
-   *        masked for delivery.
+   *        masked for delivery. The module reports every exception entry, made here or inside
+   *        the engine such as a tail chain or a fault entry, through machine_services::trace()
+   *        with an irq record of flags 1: the run loop counts them to stop a slice at an until
+   *        address that an entry reached before any instruction.
    * @return Resume, or a stop when entry itself failed, such as an Arm lockup.
    */
   virtual auto deliver_pending() -> trap_result = 0;

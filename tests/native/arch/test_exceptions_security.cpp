@@ -3019,3 +3019,33 @@ TEST_CASE(
     }
   }
 }
+
+TEST_CASE("under TrustZone until stops at a Secure or Non-secure handler entered before any step")
+{
+  constexpr std::uint32_t n = 5;
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    auto f = booted();
+    tables(f, 16 + n);
+    put(f, secure_handler, {nop, nop, nop, bx_lr});
+    put(f, ns_handler, {nop, nop, nop, bx_lr});
+    open_nonsecure_region(f);
+    engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+    poke(f, itns0, nonsecure ? 1u << n : 0u);
+    poke(f, iser0, 1u << n);
+    put(f, secure_code, {nop, 0xe7fe});
+    f.set("pc", secure_code | 1u);
+    poke(f, ispr0, 1u << n);
+    auto const handler = nonsecure ? ns_handler : secure_handler;
+    auto const result  = f.run(
+        {.max_instructions = icount{1000},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = handler,
+         .leave_until      = true});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(result.stopped->where.pc == handler);
+    CHECK(result.executed.value == 0);
+  }
+}

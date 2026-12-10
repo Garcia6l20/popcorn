@@ -5823,3 +5823,19 @@ TEST_CASE("a boundary hook throwing at an early-wake pump goes to the driver, wh
   rig.h.on->unwatch(id);
   rig.end(1);
 }
+
+TEST_CASE("a reset a stamped command applies between slices of a goal is an arrival at until")
+{
+  auto const reset_handler = sym("idle", "Reset_Handler");
+  hosted     h{idle_forever()};
+  auto const asleep = h.run({.until_time = vtime{h.now().ps + 100 * 1'000'000}}).get();
+  REQUIRE(asleep.stopped.reason == stop_reason::time);
+  auto const at      = vtime{h.now().ps + 200 * 1'000'000};
+  auto       stamped = h.post([](core::machine& m) { m.reset(popcorn::reset_kind::software); }, at);
+  auto const got =
+      h.run({.until = reset_handler, .until_time = vtime{at.ps + 10'000'000'000}}).get();
+  CHECK(got.stopped.reason == stop_reason::address);
+  CHECK(got.stopped.where.pc == reset_handler);
+  CHECK(got.executed == icount{0});
+  CHECK(stamped.get() == at);
+}

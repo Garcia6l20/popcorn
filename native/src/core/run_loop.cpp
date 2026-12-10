@@ -1274,6 +1274,11 @@ auto machine::run_state::leaving_until(slice_request const& request) const -> bo
   return at_until(request, pc) and not std::ranges::contains(request.arrive_at, pc);
 }
 
+auto machine::run_state::arrival() const -> slice_end
+{
+  return slice_end{make_stop(stop_reason::address, {}, std::nullopt)};
+}
+
 void machine::run_state::step_off_until(slice_request const& request)
 {
   auto list = exit_list(request);
@@ -1585,6 +1590,10 @@ auto machine::run_state::finish(slice_request const& request, slice_end end) -> 
       end.stopped = make_stop(asked->reason, asked->detail, std::nullopt);
     }
   }
+  if(not end.stopped and arrived_at_until(request))
+  {
+    end = arrival();
+  }
   flush_sinks();
   if(not end.stopped
      and request.until_time
@@ -1669,6 +1678,9 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
   {
     reset_pending.reset();
   }
+  auto const from  = std::exchange(arrival_from, std::nullopt);
+  entries_at_start = from ? from->entries : counters.entries;
+  resets_at_start  = from ? from->resets : resets;
   for(;;)
   {
     drain_stale_code();
@@ -1708,6 +1720,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
         end_loop_run(loop_ender::sleep);
       }
       spin.progress();
+      if(arrived_at_until(request))
+      {
+        return finish(request, arrival());
+      }
       if(auto end = idle_jump(request))
       {
         return finish(request, std::move(*end));
@@ -1717,6 +1733,7 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
     auto const before      = coverage_on ? arch->pc() : address{};
     auto const spin_before = spin_on ? arch->pc() : address{};
     auto const spin_asleep = spin_on and arch->idle();
+    auto const entries     = counters.entries;
     if(auto const entry = arch->deliver_pending(); not entry.resumes())
     {
       return finish(request, stop_from(entry));
@@ -1748,6 +1765,10 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
         spin.enter();
       }
     }
+    if(arrived_at_until(request))
+    {
+      return finish(request, arrival());
+    }
     if(idle_now)
     {
       if(not asleep_since)
@@ -1767,7 +1788,7 @@ auto machine::run_state::run(slice_request const& request) -> slice_result
       }
       continue;
     }
-    if(resume_past and arch->pc() != resume_past->first)
+    if(resume_past and (arch->pc() != resume_past->first or counters.entries != entries))
     {
       resume_past.reset();
     }
