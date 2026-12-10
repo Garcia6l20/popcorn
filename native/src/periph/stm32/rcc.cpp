@@ -454,6 +454,15 @@ template <typename Signal> struct bus_gate
  *   debugger alike. The TrustZone filter still runs first, so an illegal access still raises its
  *   event. Reads are not blocked. RM0456 gives no access rule for a peripheral held in reset.
  *
+ * @group u5,h5,l4 rule "Reset flags"
+ * - A software reset sets SFTRSTF and PINRSTF, measured on an STM32U575 NUCLEO-U575ZI-Q, an
+ *   STM32H573I-DK and an STM32L476 NUCLEO-L476RG, 2026-12-08, 50 of 50 each, and BORRSTF stays
+ *   clear. RM0481 11.3.4 Table 118 gives it for the STM32H5, RM0456 11.3.2 and RM0351 6.1.2 say
+ *   that every internal reset source acts on NRST. A reset of the NRST pin sets PINRSTF alone, and
+ *   the flags of earlier resets stay until RMVF clears them all. The other parts of each family
+ *   take the rule, inferred, RM0492 Table 64 and RM0517 Table 104 give it for the STM32H503 and
+ *   the STM32H5E and STM32H5F.
+ *
  * @group u5,h5 rule "TrustZone"
  * - TrustZone: an RCC bit shared by several peripherals is Secure while any of them is, on the
  *   STM32U5 and the STM32H5 alike. RM0456 11.5.1 and RM0481 11.5.1 secure "its related clock source
@@ -568,8 +577,9 @@ template <typename Signal> struct bus_gate
  *   inferred. `RTCRST` resets the RTC domain bits of `RCC_CSR` while it is 1. The LSE CSS bits
  *   exist on the L100, L151 and L162 from Cat.2, and OBLRSTF on every line but the L152, RM0038
  *   6.3.4 and 6.3.14 against the SVDs, inferred. A software reset sets SFTRSTF only, the PINRSTF of
- *   the NRST pulse is not set, an inferred rule. The reset flags of `RCC_CSR` keep their value on a
- *   write, only RMVF and a power reset clear them, inferred from RM0038 6.3.14.
+ *   the NRST pulse is not set, an inferred rule. Only RMVF and a power reset clear the reset flags
+ *   of `RCC_CSR`, RM0038 6.3.14. A write to a flag bit keeps it, inferred, the register drawing
+ *   marks them rw.
  * - STM32L1: `RTCPRE` and `HSEBYP` keep their value on a write while `HSEON` is 1 and `LSEBYP`
  *   while `LSEON` is 1, RM0038 6.3.1 and 6.3.14. The ON bit is the one before the write, so one
  *   store that clears `HSEON` and changes `RTCPRE` keeps `RTCPRE`, an inferred order. `RTCRST`

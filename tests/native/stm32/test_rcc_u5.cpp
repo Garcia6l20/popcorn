@@ -417,7 +417,9 @@ TEST_CASE("every machine reset kind leaves its own flag in RCC_CSR, a peripheral
     write(f, "RCC_CSR", csr | bit_of("RCC_CSR", "RMVF"));
     CHECK((peek(f, "RCC_CSR") & 0xff80'0000u) == 0);
     f.target->reset(reset_kind::software);
-    CHECK((peek(f, "RCC_CSR") & 0xfe00'0000u) == bit_of("RCC_CSR", "SFTRSTF"));
+    CHECK(
+        (peek(f, "RCC_CSR") & 0xfe00'0000u)
+        == (bit_of("RCC_CSR", "SFTRSTF") | bit_of("RCC_CSR", "PINRSTF")));
   }
 }
 
@@ -432,7 +434,7 @@ TEST_CASE("every machine reset kind sets exactly its own flags of RCC_CSR after 
       {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
       {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
       {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
       {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
       {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
       {reset_kind::low_power,       {"LPWRRSTF", {}}      },
@@ -452,6 +454,24 @@ TEST_CASE("every machine reset kind sets exactly its own flags of RCC_CSR after 
       CHECK(f.field("RCC", "RCC_CSR", name) == (name == flags[0] or name == flags[1] ? 1 : 0));
     }
   }
+}
+
+TEST_CASE(
+    "RM0456 11.3.2, measured on an STM32U575: a software reset sets SFTRSTF and PINRSTF, a pin "
+    "reset keeps both")
+{
+  auto       f   = idle_fixture();
+  auto const sft = bit_of("RCC_CSR", "SFTRSTF");
+  auto const pin = bit_of("RCC_CSR", "PINRSTF");
+  auto const rmv = bit_of("RCC_CSR", "RMVF");
+  write(f, "RCC_CSR", peek(f, "RCC_CSR") | rmv);
+  f.target->reset(reset_kind::software);
+  CHECK((peek(f, "RCC_CSR") & 0xfe00'0000u) == (sft | pin));
+  CHECK(f.field("RCC", "RCC_CSR", "BORRSTF") == 0);
+  f.target->reset(reset_kind::pin);
+  CHECK((peek(f, "RCC_CSR") & 0xfe00'0000u) == (sft | pin));
+  write(f, "RCC_CSR", peek(f, "RCC_CSR") | rmv);
+  CHECK((peek(f, "RCC_CSR") & 0xff80'0000u) == 0);
 }
 
 TEST_CASE("the RCC_CSR reset value holds the flags of the power_on row, BORRSTF and PINRSTF")

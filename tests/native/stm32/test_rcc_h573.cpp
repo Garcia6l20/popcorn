@@ -872,7 +872,7 @@ TEST_CASE("RM0481 11.8.46: every reset kind leaves its own RCC_RSR flag, RMVF cl
       write(f, "RCC_RSR", peek(f, "RCC_RSR") | lsb_of("RCC_RSR", "RMVF"));
       CHECK(peek(f, "RCC_RSR") == 0);
       f.target->reset(reset_kind::software);
-      CHECK(peek(f, "RCC_RSR") == lsb_of("RCC_RSR", "SFTRSTF"));
+      CHECK(peek(f, "RCC_RSR") == (lsb_of("RCC_RSR", "SFTRSTF") | lsb_of("RCC_RSR", "PINRSTF")));
     }
   }
 }
@@ -888,7 +888,7 @@ TEST_CASE("RM0481 11.8.46: every machine reset kind sets exactly its own RCC_RSR
       {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
       {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
       {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
       {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
       {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
       {reset_kind::low_power,       {"LPWRRSTF", {}}      },
@@ -917,6 +917,24 @@ TEST_CASE(
   auto f = idle_fixture();
   CHECK(f.field("RCC", "RCC_RSR", "BORRSTF") == 1);
   CHECK(f.field("RCC", "RCC_RSR", "PINRSTF") == 1);
+}
+
+TEST_CASE(
+    "RM0481 Table 118, measured on an STM32H573: a software reset sets SFTRSTF and PINRSTF, a pin "
+    "reset keeps both")
+{
+  auto       f   = idle_fixture();
+  auto const sft = lsb_of("RCC_RSR", "SFTRSTF");
+  auto const pin = lsb_of("RCC_RSR", "PINRSTF");
+  auto const rmv = lsb_of("RCC_RSR", "RMVF");
+  write(f, "RCC_RSR", peek(f, "RCC_RSR") | rmv);
+  f.target->reset(reset_kind::software);
+  CHECK(peek(f, "RCC_RSR") == (sft | pin));
+  CHECK(f.field("RCC", "RCC_RSR", "BORRSTF") == 0);
+  f.target->reset(reset_kind::pin);
+  CHECK(peek(f, "RCC_RSR") == (sft | pin));
+  write(f, "RCC_RSR", peek(f, "RCC_RSR") | rmv);
+  CHECK(peek(f, "RCC_RSR") == 0);
 }
 
 TEST_CASE("RM0481 11.8.1: the oscillator driving SYSCLK stays on, with no log record")

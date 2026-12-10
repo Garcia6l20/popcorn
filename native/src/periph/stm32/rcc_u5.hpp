@@ -518,13 +518,16 @@ struct u5_rcc
     return ppre_divider(in.read(prescaler)) == 1 ? 1 : 2;
   }
 
-  /** @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0456 11.8.50.
+  /**
+   * @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0456 11.8.50.
+   *        A software reset sets PINRSTF with SFTRSTF, the NRST pulse of RM0456 11.3.2, measured
+   *        on an STM32U575.
    */
   static constexpr auto reset_flag_rows = std::to_array<reset_flag_row>({
       {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
       {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
       {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
       {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
       {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
       {reset_kind::low_power,       {"LPWRRSTF", {}}      },

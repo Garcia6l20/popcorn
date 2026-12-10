@@ -392,13 +392,14 @@ struct l4_rcc
   /**
    * @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0351 6.4.30:
    *        BORRSTF and PINRSTF for a power reset, the reset value 0x0C00 0600, then PINRSTF,
-   *        SFTRSTF, IWDGRSTF, WWDGRSTF, LPWRRSTF and OBLRSTF.
+   *        SFTRSTF, IWDGRSTF, WWDGRSTF, LPWRRSTF and OBLRSTF. A software reset sets PINRSTF with
+   *        SFTRSTF, the NRST pulse of RM0351 6.1.2, measured on an STM32L476.
    */
   static constexpr auto reset_flag_rows = std::to_array<reset_flag_row>({
       {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
       {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
       {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"}},
       {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
       {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
       {reset_kind::low_power,       {"LPWRRSTF", {}}      },

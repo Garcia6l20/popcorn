@@ -818,7 +818,7 @@ TEST_CASE("RM0351 6.4.30: each kind of reset sets its RCC_CSR flag and RMVF clea
           {reset_kind::power_on,        1u << 27 | pin},
           {reset_kind::brown_out,       1u << 27 | pin},
           {reset_kind::pin,             pin           },
-          {reset_kind::software,        1u << 28      },
+          {reset_kind::software,        1u << 28 | pin},
           {reset_kind::watchdog,        1u << 29      },
           {reset_kind::window_watchdog, 1u << 30      },
           {reset_kind::low_power,       1u << 31      },
@@ -832,6 +832,23 @@ TEST_CASE("RM0351 6.4.30: each kind of reset sets its RCC_CSR flag and RMVF clea
     r.reset(kind);
     CHECK((r.peek("CSR") & 0xFF00'0000u) == flags);
   }
+}
+
+TEST_CASE(
+    "RM0351 6.1.2, measured on an STM32L476: a software reset sets SFTRSTF and PINRSTF, a pin "
+    "reset keeps both")
+{
+  constexpr std::uint32_t sft = 1u << 28;
+  constexpr std::uint32_t pin = 1u << 26;
+  rig const               r;
+  r.set("CSR", "RMVF", 1);
+  r.reset(reset_kind::software);
+  CHECK((r.peek("CSR") & 0xFF00'0000u) == (sft | pin));
+  CHECK(r.field("CSR", "BORRSTF") == 0);
+  r.reset(reset_kind::pin);
+  CHECK((r.peek("CSR") & 0xFF00'0000u) == (sft | pin));
+  r.set("CSR", "RMVF", 1);
+  CHECK((r.peek("CSR") & 0xFF00'0000u) == 0);
 }
 
 TEST_CASE(
