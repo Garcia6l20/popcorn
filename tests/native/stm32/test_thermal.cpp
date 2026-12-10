@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <string_view>
 #include <tuple>
@@ -202,7 +203,9 @@ TEST_CASE("a snapshot of the previous format is refused with the format error")
   auto const f    = make<on_u575>();
   auto       data = f->target->snapshot().data();
   data.format     = core::snapshot_format_version - 1;
+  auto const text = std::format(
+      "snapshot_format_version {}, bytes have {}", core::snapshot_format_version, data.format);
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("snapshot_format_version 38, bytes have 37"), popcorn::config_error);
+      doctest::Contains(text.c_str()), popcorn::config_error);
 }

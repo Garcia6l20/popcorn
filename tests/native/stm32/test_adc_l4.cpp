@@ -1697,7 +1697,7 @@ TEST_CASE(
   r.write("DMA1", "CCR1", 1u | 1u << 7 | 2u << 8 | 2u << 10);
   auto const at = r.now();
   r.write("ADC1", "ADC_CR", enabled | adstart);
-  r.run_until(at + 15 * cycle_ps + us);
+  r.run_until(at + 15 * cycle_ps + 6 * cycle_ps);
   auto const word = r.f->target->mem().read(buffer, 4);
   REQUIRE(word.has_value());
   CHECK(*word == 2048);
@@ -3151,7 +3151,7 @@ TEST_CASE(
     r.write(unit, "ADC_CFGR", jqdis | cont | 1u | 1u << 1);
     auto const at = r.now();
     r.start(1, unit);
-    r.run_until(at + 2 * 15 * cycle_ps + us);
+    r.run_until(at + 2 * 15 * cycle_ps + 6 * cycle_ps);
     CHECK(buffered(r, 0) == 2048);
     CHECK(buffered(r, 1) == 2048);
     CHECK(r.isr("EOC", unit) == 0);
@@ -3173,7 +3173,7 @@ TEST_CASE(
   r.write("ADC1", "ADC_CFGR", jqdis | cont | 1u);
   auto const at = r.now();
   r.start(1);
-  r.run_until(at + 2 * 15 * cycle_ps + us);
+  r.run_until(at + 2 * 15 * cycle_ps + 6 * cycle_ps);
   CHECK(buffered(r, 1) == 2048);
   CHECK(r.get("ADC1", "ADC_CR", "ADSTART") == 1);
   r.run_until(at + 100 * cycle_ps);
