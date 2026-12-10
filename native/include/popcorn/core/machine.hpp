@@ -179,7 +179,9 @@ struct slice_request
   std::optional<icount> budget_left{};
   /** @brief Stop with stop_reason::budget after exactly this many instructions, for stepping.
    * Whole blocks run up to the last block boundary before the count, then the remaining
-   * instructions are single-stepped, which costs a per-instruction hook for those only. */
+   * instructions are single-stepped, which costs a per-instruction hook for those only. Each
+   * instruction of a Thumb IT block single-stepped runs as its own engine run, so the run can
+   * stop and take an interrupt after it. A normal run ends only after the block. */
   std::optional<icount> exact_instructions{};
   /** @brief Stop with stop_reason::time on reaching this virtual time since reset, also while
    * the core sleeps with no event pending: the clock jumps there. Without hold_from_until the
@@ -254,8 +256,9 @@ struct slice_result
    * bounds: a slice overshoots by up to one block. A block the engine leaves before its end by
    * an exception or a fault counts its full length: deterministic, not exact. An intercept that
    * returns or stops counts the instructions before its site, as an `until` stop does, except
-   * inside a Thumb IT block, which counts its full length. Instructions single-stepped for
-   * exact_instructions count one by one. */
+   * inside a Thumb IT block, which counts its full length in a normal run and up to the site's
+   * instruction included while single-stepping. Instructions single-stepped for
+   * exact_instructions count one by one, an instruction an IT condition skips included. */
   icount executed{};
   /** @brief Whether stopped is the stop_reason::user stop of the request's stop_when, not one
    * a model or handler requested. A requested stop wins over stop_when at the same boundary. */

@@ -492,8 +492,11 @@ public:
    * @brief Whether the instruction at @p to lies inside a Thumb IT block that starts at or after
    *        @p from, decoding code memory. The instruction after the IT instruction is the first
    *        inside it, the IT instruction itself and the instruction after the block are outside.
-   *        The engine ends no run at an instruction inside such a block, and the IT state in the
-   *        CPU registers is not current at a code hook there.
+   *        The engine ends no run at an instruction inside such a block, except at an address
+   *        of its exit list, and the IT state in the CPU registers is not current at a code hook
+   *        there. With @p to two bytes past @p from, it tells whether the instruction at @p from
+   *        is an IT instruction. It decodes from @p from only, so it cannot tell whether pc lies
+   *        inside a block the run resumes in: in_it_block() tells that.
    * @param from Address of the first instruction of the translated block.
    * @param to Address of an instruction after it.
    * @return Whether it lies inside an IT block, false when the arch has none or cannot decode.
@@ -503,6 +506,26 @@ public:
   {
     return false;
   }
+
+  /**
+   * @brief Whether the IT state of the core holds instructions still to run, so the instruction
+   *        at pc() lies inside a Thumb IT block. Read between engine runs, where the IT state in
+   *        the CPU registers is current. The run loop single-steps such an instruction alone.
+   * @return Whether the core is inside an IT block, false for an arch without one. The default
+   *         has none.
+   */
+  [[nodiscard]] virtual auto in_it_block() const -> bool
+  {
+    return false;
+  }
+
+  /**
+   * @brief Leaves any Thumb IT block the core is in, for a host write that moves pc elsewhere:
+   *        the instructions at the new pc run unconditionally. The default does nothing, for an
+   *        arch without IT blocks.
+   */
+  virtual void leave_it_block()
+  {}
 
   /**
    * @brief Whether the instruction that ends at @p to ends the translated block holding it, by

@@ -64,6 +64,7 @@ constexpr std::uint32_t excp_exception_exit = 8;
 constexpr std::uint32_t reset_lr            = 0xffff'ffff;
 constexpr std::uint32_t fnc_return          = 0xfeff'ffff;
 constexpr std::uint32_t xpsr_thumb          = 0x0100'0000;
+constexpr std::uint32_t epsr_it_left        = 0x0600'0c00;
 constexpr std::uint32_t ccr_reset           = 0x0000'0201;
 constexpr std::uint32_t fpccr_reset         = 0xc000'0000;
 constexpr std::uint32_t fpccr_aspen         = 0x8000'0000;
@@ -638,6 +639,11 @@ auto cortex_m::inside_it_block(address from, address to) const -> bool
     at += insn.size / 2;
   }
   return covered != 0;
+}
+
+auto cortex_m::in_it_block() const -> bool
+{
+  return (read(UC_ARM_REG_EPSR) & epsr_it_left) != 0;
 }
 
 auto cortex_m::ends_block_before(address from, address to) const -> std::optional<bool>

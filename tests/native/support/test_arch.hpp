@@ -15,20 +15,20 @@ namespace popcorn::testing
 {
 /**
  * @brief Minimal M-profile arch module over the real engine, for core tests before the armv8m
- *        module exists. Maps a 4 KB system page at 0xE000E000 whose reads return a fixed
- *        pattern, resets from a vector table, exposes the core registers. Latches IRQ lines,
- *        enters one handler at a time with a basic frame while PRIMASK is clear, returns through
- *        EXC_RETURN, stops on BKPT past the instruction, faults on invalid instructions and
- *        refused accesses. A timer at system_base + 0x10, enable, and + 0x14, period in
- *        instructions, pends line 0 on each expiry through the event port. It keeps no mirror of
- *        the queue: each next expiry is derived from the clock, the enable count and the period,
- *        and events carry a generation that is never saved, so load() re-arms the timer and
+ *        module exists. Maps a 4 KB system page at 0xE000E000 whose reads return a fixed pattern,
+ *        resets from a vector table, exposes the core registers. Latches IRQ lines, enters one
+ *        handler at a time with a basic frame and the IT state cleared while PRIMASK is clear,
+ *        returns through EXC_RETURN, stops on BKPT past the instruction, faults on invalid
+ *        instructions and refused accesses. A timer at system_base + 0x10, enable, and + 0x14,
+ *        period in instructions, pends line 0 on each expiry through the event port. It keeps no
+ *        mirror of the queue: each next expiry is derived from the clock, the enable count and the
+ *        period, and events carry a generation that is never saved, so load() re-arms the timer and
  *        orphans the events of the state it replaces. A write of reset_key at system_base + 0x0C
- *        requests a software reset. WFI idles the core until a line is pending or pc leaves the
- *        WFI and its successor. Calls follow the AAPCS in r0-r3, integer values under any float
- *        ABI, floating-point values under the soft one only. Events of other kinds are logged.
- *        A kind 2 event also schedules a kind 1 event due at once. Test-only, tests derive from
- *        it to change one behaviour.
+ *        requests a software reset. WFI idles the core until a line is pending or pc leaves the WFI
+ *        and its successor. Calls follow the AAPCS in r0-r3, integer values under any float ABI,
+ *        floating-point values under the soft one only. Events of other kinds are logged. A kind 2
+ *        event also schedules a kind 1 event due at once. Test-only, tests derive from it to change
+ *        one behaviour.
  */
 class test_arch : public popcorn::arch::arch
 {
@@ -130,6 +130,8 @@ public:
   [[nodiscard]] auto instructions_between(address from, address to) const
       -> std::optional<std::uint32_t> override;
   [[nodiscard]] auto inside_it_block(address from, address to) const -> bool override;
+  /** @brief Whether IT[3:0] of EPSR is not zero. */
+  [[nodiscard]] auto in_it_block() const -> bool override;
   [[nodiscard]] auto ends_block_before(address from, address to) const
       -> std::optional<bool> override;
   [[nodiscard]] auto resume_address() const -> address override;

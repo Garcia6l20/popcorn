@@ -2,6 +2,7 @@
 
 #include "../../../native/src/core/machine_impl.hpp"
 #include "../support/inert_model.hpp"
+#include "../support/it_block.hpp"
 #include "cortex_m.hpp"
 #include "exceptions.hpp"
 #include "frame.hpp"
@@ -2982,6 +2983,39 @@ TEST_CASE(
     {
       CHECK(ipsr(f) == 0);
       CHECK(f.reg("r1") == 0);
+    }
+  }
+}
+
+TEST_CASE(
+    "under TrustZone a stepped IT block takes a Secure and a Non-secure handler between steps")
+{
+  namespace it              = popcorn::testing::it_block;
+  constexpr std::uint32_t n = 5;
+  for(bool const nonsecure : {false, true})
+  {
+    CAPTURE(nonsecure);
+    auto const make = [nonsecure] {
+      auto f = booted();
+      tables(f, 16 + n);
+      put(f, secure_handler, {nop, nop, nop, bx_lr});
+      put(f, ns_handler, {nop, nop, nop, bx_lr});
+      open_nonsecure_region(f);
+      engine_write(f, UC_ARM_REG_MSP_NS, ns_stack);
+      poke(f, itns0, nonsecure ? 1u << n : 0u);
+      poke(f, iser0, 1u << n);
+      return f;
+    };
+    auto const pend = [](arch_fixture const& f) { poke(f, ispr0, 1u << n); };
+    for(auto const& body : it::bodies())
+    {
+      for(auto const r1 : it::conditions)
+      {
+        CAPTURE(body.name);
+        CAPTURE(r1);
+        it::check_interrupts(
+            make, pend, body.code, r1, nonsecure ? ns_handler : secure_handler, 4, not nonsecure);
+      }
     }
   }
 }

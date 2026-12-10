@@ -236,9 +236,10 @@ public:
    *        instruction being executed, so the interrupt an access of that instruction made
    *        deliverable is taken before the next one, as the hardware does. For the arch's own
    *        memory windows, such as the Arm SCS, after a store that pends or unmasks an
-   *        exception. Inside a Thumb IT block the run ends after the block. Peripheral model
-   *        accesses need not call it: the machine checks them itself. No effect anywhere else,
-   *        such as a debugger access between slices.
+   *        exception. Inside a Thumb IT block a normal run ends after the block, a run that
+   *        single-steps for exact_instructions after the instruction. Peripheral model accesses
+   *        need not call it: the machine checks them itself. No effect anywhere else, such as a
+   *        debugger access between slices.
    */
   void end_after_instruction()
   {

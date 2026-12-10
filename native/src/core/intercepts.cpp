@@ -88,7 +88,15 @@ auto machine::run_state::block_tail(address addr) const -> site_tail
 {
   if(stepping)
   {
-    return {};
+    switch(it)
+    {
+      case it_step::none:
+        return {};
+      case it_step::head:
+        return {.tail = 1};
+      case it_step::inside:
+        return {.in_it = true};
+    }
   }
   if(addr == block_pc)
   {
@@ -402,16 +410,22 @@ void machine::run_state::on_code_site(
 {
   auto& site = *static_cast<code_site*>(user);
   auto& run  = *site.run;
-  if(run.stepping and run.step_ends(run.owner.clock_driver_.exact_now()))
+  if(run.stepping
+     and run.it == it_step::none
+     and (run.step_ends(run.owner.clock_driver_.exact_now()) or run.guarded([&run, addr] {
+           return run.before_it(static_cast<address>(addr));
+         })))
   {
     return;
   }
   std::optional<std::uint32_t> exit;
-  auto const                   stops = run.guarded([&] {
+  auto                         returned = false;
+  auto const                   stops    = run.guarded([&] {
     auto const visit = run.visit_site(site, static_cast<address>(addr), true);
     if(visit == site_visit::returned)
     {
-      exit = run.arch->return_interrupt();
+      returned = true;
+      exit     = run.arch->return_interrupt();
     }
     return visit == site_visit::stopped;
   });
@@ -419,10 +433,16 @@ void machine::run_state::on_code_site(
   {
     run.end_cause = engine_end::other;
     uc_emu_stop(engine);
+    return;
   }
-  else if(exit)
+  if(exit)
   {
     on_interrupt(engine, *exit, &run);
+  }
+  if(returned and run.stepping)
+  {
+    run.end_cause = engine_end::event;
+    uc_emu_stop(engine);
   }
 }
 

@@ -1,5 +1,7 @@
 #include "arch_fixture.hpp"
 
+#include "../support/it_block.hpp"
+
 #include "cortex_m.hpp"
 #include "state.hpp"
 
@@ -16,6 +18,7 @@
 #include <unicorn/unicorn.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cstdint>
@@ -955,4 +958,142 @@ TEST_CASE("under enter_handler an unaligned LDREX takes the UsageFault, or HardF
       CHECK(f.reg("r1") == 0x77);
     }
   }
+}
+
+namespace
+{
+namespace it = popcorn::testing::it_block;
+
+constexpr address       it_table     = 0x2008'2000;
+constexpr address       it_handler   = 0x2008'2400;
+constexpr std::uint32_t it_irq       = 5;
+constexpr std::uint64_t it_handler_n = 4;
+
+auto it_machine(core_variant const* v) -> arch_fixture
+{
+  auto f = v == nullptr ? [] {
+    arch_fixture m33_booted{
+        m33_with([](popcorn::part_description& d) { d.core.num_irqs = 20; }), "exceptions", {}};
+    REQUIRE(m33_booted.run_to_stop().reason == stop_reason::user);
+    return m33_booted;
+  }()
+                        : booted("exceptions", *v);
+  for(std::uint32_t entry = 1; entry < 16 + 20; ++entry)
+  {
+    REQUIRE(f.target->mem().write(it_table + 4 * entry, 4, it_handler | 1u));
+  }
+  it::put(*f.target, it_handler, {it::nop, it::nop, it::nop, it::bx_lr});
+  REQUIRE(f.target->mem().write(0xE000'ED08, 4, it_table));
+  REQUIRE(f.target->mem().write(0xE000'E100, 4, 1u << it_irq));
+  f.set("primask", 0);
+  return f;
+}
+}
+
+TEST_CASE("M33, M4 and M3 step IT blocks one instruction at a time and take interrupts between")
+{
+  auto const pend = [](arch_fixture const& f) {
+    REQUIRE(f.target->mem().write(0xE000'E200, 4, 1u << it_irq));
+  };
+  for(auto const* const v : {static_cast<core_variant const*>(nullptr), &cm4, &cm3})
+  {
+    CAPTURE((v == nullptr ? std::string_view{"CM33"} : v->cpu));
+    auto const make = [v] { return it_machine(v); };
+    for(auto const& body : it::bodies())
+    {
+      for(auto const r1 : it::conditions)
+      {
+        CAPTURE(body.name);
+        CAPTURE(r1);
+        std::ignore = it::check_walk(make, body.code, r1);
+        it::check_interrupts(make, pend, body.code, r1, it_handler, it_handler_n, true);
+      }
+    }
+  }
+}
+
+TEST_CASE("an NVIC pend store inside a stepped IT block enters the handler at the next instruction")
+{
+  constexpr std::array<std::uint16_t, 7> code{it::cmp_r1,   it::ittt_pl, it::add_r3_1, 0x6015,
+                                              it::add_r3_2, it::nop,     it::b_self};
+  auto                                   quiet = it_machine(nullptr);
+  it::prepare(*quiet.target, code, 0, it::code_at, 0xE000'E200);
+  auto const states = it::walk(*quiet.target);
+  auto       f      = it_machine(nullptr);
+  it::prepare(*f.target, code, 0, it::code_at, 0xE000'E200);
+  f.set("r5", 1u << it_irq);
+  REQUIRE(it::step(*f.target, 4).executed.value == 4);
+  CHECK(it::reg(*f.target, "pc") == it::code_at + 8);
+  REQUIRE(it::step(*f.target).executed.value == 1);
+  CHECK(it::reg(*f.target, "pc") == it_handler + 2);
+  auto const [pc, xpsr] = it::stacked(*f.target);
+  CHECK(pc == it::code_at + 8);
+  CHECK((xpsr & it::xpsr_it) == (states[4].xpsr & it::xpsr_it));
+  REQUIRE(it::step(*f.target, it_handler_n - 1 + 3).executed.value == it_handler_n + 2);
+  CHECK(it::capture(*f.target).pc == states.back().pc);
+  CHECK(it::capture(*f.target).r3 == 3);
+  CHECK(f.target->virtual_clock().now().value == states.back().count + it_handler_n);
+}
+
+TEST_CASE("until at the first address past a region stops a run started at its last instruction")
+{
+  constexpr address region_end = 0x200c'0000;
+  for(bool const mpu : {false, true})
+  {
+    CAPTURE(mpu);
+    auto f = it_machine(nullptr);
+    it::put(*f.target, region_end - 2, {it::nop});
+    if(mpu)
+    {
+      REQUIRE(f.target->mem().write(0xE000'ED98, 4, 0));
+      REQUIRE(f.target->mem().write(0xE000'EDC0, 4, 0x44));
+      REQUIRE(f.target->mem().write(0xE000'ED9C, 4, 0x2000'0000u | (1u << 1)));
+      REQUIRE(f.target->mem().write(0xE000'EDA0, 4, (region_end - 32) | 1u));
+      REQUIRE(f.target->mem().write(0xE000'ED94, 4, 0b101));
+    }
+    f.set("pc", (region_end - 2) | 1u);
+    auto const result = f.run(
+        {.max_instructions = icount{10},
+         .wall_budget      = std::chrono::seconds{10},
+         .until            = region_end});
+    REQUIRE(result.stopped.has_value());
+    CHECK(result.stopped->reason == stop_reason::address);
+    CHECK(result.executed.value == 1);
+    CHECK(f.reg("pc") == region_end);
+  }
+}
+
+TEST_CASE(
+    "an intercept that returns from a step started with an ICI value in EPSR acts as without it")
+{
+  constexpr address caller_at = 0x2008'6900;
+  auto const        stepped   = [](std::uint32_t xpsr) {
+    auto f = it_machine(nullptr);
+    it::prepare(*f.target, it::load_or_store().code, 0);
+    it::put(*f.target, caller_at, {it::add_r3_1, it::add_r3_1, it::b_self});
+    it::set(*f.target, "lr", caller_at | 1u);
+    it::set(*f.target, "xpsr", xpsr);
+    REQUIRE((it::reg(*f.target, "xpsr") & it::xpsr_it) == (xpsr & it::xpsr_it));
+    auto const hook  = f.target->add_intercept(it::code_at, [](core::intercept_call const&) {
+      return core::intercept_result::returns(std::nullopt);
+    });
+    auto const start = f.target->virtual_clock().now().value;
+    std::vector<std::tuple<std::uint64_t, address, std::uint32_t, std::uint64_t>> ends;
+    for(int n = 0; n < 2; ++n)
+    {
+      auto const result = it::step(*f.target);
+      ends.emplace_back(
+          result.executed.value, it::reg(*f.target, "pc"), it::reg(*f.target, "r3"),
+          f.target->virtual_clock().now().value - start);
+    }
+    return ends;
+  };
+  auto const plain = stepped(it::xpsr_thumb);
+  auto const ici   = stepped(0x0100'f000);
+  REQUIRE(plain.size() == 2);
+  CHECK(
+      plain[0] == std::tuple{std::uint64_t{1}, caller_at + 2, std::uint32_t{1}, std::uint64_t{1}});
+  CHECK(
+      plain[1] == std::tuple{std::uint64_t{1}, caller_at + 4, std::uint32_t{2}, std::uint64_t{2}});
+  CHECK(ici == plain);
 }

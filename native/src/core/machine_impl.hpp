@@ -1467,6 +1467,24 @@ struct machine::run_state
   bool in_engine = false;
   /** @brief Whether the tail of exact_instructions is single-stepped. */
   bool stepping = false;
+  /** @brief How the running engine run single-steps a Thumb IT block, none outside one. */
+  enum class it_step : std::uint8_t
+  {
+    /** @brief No IT step: stepping goes instruction by instruction through the step hook. */
+    none,
+    /** @brief The IT instruction alone. */
+    head,
+    /** @brief One instruction inside the block, run or skipped by its condition. */
+    inside,
+  };
+  /** @brief The IT step of the running engine run, set by arm_it_step(), none between runs. */
+  it_step it = it_step::none;
+  /** @brief Address of the instruction the IT step runs. */
+  address it_pc{};
+  /** @brief Address after it, added to the exit list for the run. */
+  address it_next{};
+  /** @brief Whether the block hook charged the block of the IT step. */
+  bool it_charged = false;
   /** @brief Per-instruction hook while stepping. */
   uc_hook step_hook{};
   /** @brief Exit addresses set in the engine. */
@@ -2269,6 +2287,21 @@ struct machine::run_state
   {
     return stop_pending() or now >= deadline or now >= owner.scheduler_.earliest();
   }
+
+  /** @brief Whether stepping reaches the IT instruction at @p at outside an IT step, so the
+   * engine run ends before it and the next one runs it alone. */
+  [[nodiscard]] auto before_it(address at) const -> bool
+  {
+    return stepping and it == it_step::none and arch->inside_it_block(at, at + 2);
+  }
+
+  /**
+   * @brief The block hook while stepping: charges the one block of an IT step and ends the
+   *        engine run at any other block start, and ends it before an IT instruction outside an
+   *        IT step.
+   * @return Whether the engine run ends before the block.
+   */
+  [[gnu::cold, gnu::noinline]] auto stepped_block(uc_struct* engine, icount now) noexcept -> bool;
 
   /** @brief Where a code site lies in the block charged at its entry. */
   struct site_tail
@@ -3079,11 +3112,18 @@ struct machine::run_state
     return UC_ERR_ARG;
   }
 
-  void               clear_slice() noexcept;
-  void               set_exits(std::vector<address> list);
-  void               update_stepping(slice_request const& request);
-  void               remove_step_hook() noexcept;
-  [[nodiscard]] auto next_deadline(slice_request const& request) const -> icount;
+  void clear_slice() noexcept;
+  void set_exits(std::vector<address> list);
+  void update_stepping(slice_request const& request);
+  /**
+   * @brief When the instruction at pc is an IT instruction or lies inside an IT block, arms an
+   *        engine run of that instruction alone: the address after it joins the exit list, pc
+   *        leaves it, and the deadline is one instruction away. Called while stepping only.
+   * @return Whether it armed an IT step.
+   */
+  [[gnu::noinline]] auto arm_it_step(slice_request const& request) -> bool;
+  void                   remove_step_hook() noexcept;
+  [[nodiscard]] auto     next_deadline(slice_request const& request) const -> icount;
   /**
    * @brief Takes what a model, a handler or another thread asked of the slice: a stop, a reset, a
    *        slice end or the mail bit of machine::interrupt(). Returns at once, after plain atomic

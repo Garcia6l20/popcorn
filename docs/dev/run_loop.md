@@ -36,15 +36,23 @@ back before it reads the clock, `clock_driver::rewind`, and charges them again w
 goes on through the block. A callback reads the time of its site and a stop or a return at the
 site counts the instructions before it, as an `until` stop at the same address does. A fault or
 an exception inside a block counts the block in full. A site inside a Thumb IT block, found by
-decoding the block from its first instruction, keeps the full charge: the engine ends no run
-inside an IT block, so a stop there lands after the block, and `returns` there raises
-`EmulationError`.
+decoding the block from its first instruction, keeps the full charge in a normal run: the engine
+ends no run inside an IT block, except at an address of its exit list, so a stop there lands
+after the block, and `returns` there raises `EmulationError`. A single-stepped run takes each
+instruction of an IT block alone, see "Bounds of a slice". A site inside the block then reads the
+count with its own instruction, a stop lands right after that instruction, and `returns` still
+raises `EmulationError`. A site on the IT instruction itself reads the count before it, as any
+other site does.
 
 An access error recorded inside an IT block ends the run by one of two paths, and the block is
-counted in full either way. A faulting load leaves at the load: the engine cannot give the
+counted in full either way. While single-stepping, the block is the one instruction, so the access
+is the only instruction counted. A faulting load leaves at the load: the engine cannot give the
 instruction a value, so `load_helper` exits and restores the state to the load. A faulting store
 records the error and returns, the block runs on, and the exit-after-instruction helper the
-translator emits after the block's last instruction leaves with the state at that instruction.
+translator emits after the block's last instruction leaves with the state at that instruction. While
+single-stepping, the engine run of the store ends at the exit after it: the stop reports the next
+instruction with its IT state. Only an unmapped store that is the last instruction of its IT block
+leaves with the state at the store.
 
 A core asleep in WFI executes nothing. When nothing is deliverable the loop jumps the clock to
 the next deadline, which is why a sleeping firmware runs fast. The slice keeps two counters,
@@ -132,7 +140,17 @@ to the next hit.
 instruction cap of one million and the wall budget of one millisecond, read every 256 blocks in
 live mode and at each budget cap in budget mode, about every 65536 instructions, only end the
 slice so the caller can yield. `exact_instructions` runs whole blocks up to the
-last block boundary before the count, then single-steps the rest. `stop_when` is evaluated
+last block boundary before the count, then single-steps the rest. A per-instruction hook charges
+and stops the stepped instructions, but the engine skips that hook for an instruction an IT
+condition fails and ignores a stop it asks for inside an IT block. So a stepped IT instruction,
+and each instruction inside its block, runs as an engine run of its own: the address after it
+joins the exit list for that run, the deadline is one instruction away, and the block hook charges
+the one-instruction block, skipped or not. Any other block start ends that engine run, as does an
+exception return into an IT block. The IT state the core holds in EPSR, `arch::in_it_block()`,
+tells the loop that pc lies inside a block, also after an exception return or a snapshot restore.
+Between such runs the loop takes pending interrupts and due events, so an interrupt can enter at
+any instruction boundary of the block, with the IT state stacked. Only a single-stepped run takes
+this path. `stop_when` is evaluated
 after each dispatched event, at a slice end set by `max_instructions` and, for a request with
 `stop_when_events_only`, once when the core falls asleep, never per
 instruction and never at a slice end set by the wall budget, a host stop request or a mail
