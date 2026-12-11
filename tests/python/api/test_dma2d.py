@@ -178,3 +178,34 @@ async def test_an_l8_image_converts_through_a_clut_the_dma2d_loaded(part: str) -
     assert m.mem.read(output, 16) == struct.pack(
         "<4I", entries[2], entries[0], entries[3], entries[1]
     )
+
+
+@pytest.mark.parametrize("part", PARTS)
+async def test_a_register_to_memory_transfer_writes_by_bursts_and_ends_at_19_75_us(
+    part: str,
+) -> None:
+    m = machine(part)
+    dma2d = m.periph.DMA2D
+    output = 0x2000_0000
+    m.mem.write(output, bytes([0xA5] * 128))
+    dma2d.OPFCCR.write(0)
+    base = next(p.base for p in mcu(part).peripherals if p.name == "DMA2D")
+    m.mem.write(base + 0x38, struct.pack("<I", 0x80FF4020))
+    dma2d.OMAR.write(output)
+    dma2d.NLR.write((16 << 16) | 2)
+    dma2d.LWR.write(1)
+    dma2d.CR.write(3 << 16)
+    dma2d.CR.write((3 << 16) | 1)
+    pixels = struct.pack("<I", 0x80FF4020) * 16
+    await m.run(for_=us(3))
+    assert m.mem.read(output, 128) == bytes([0xA5] * 128)
+    await m.run(for_=us(1))
+    assert m.mem.read(output, 128) == pixels + bytes([0xA5] * 64)
+    await m.run(for_=us(11))
+    assert dma2d.ISR.read() == TWIF
+    assert m.mem.read(output, 128) == pixels * 2
+    await m.run(for_=us(4.5))
+    assert dma2d.ISR.read() == TWIF
+    await m.run(for_=us(0.5))
+    assert dma2d.ISR.read() == TCIF | TWIF
+    assert dma2d.CR.read() == 3 << 16

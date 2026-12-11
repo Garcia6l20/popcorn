@@ -1245,6 +1245,44 @@ constexpr auto cycles_ps(std::uint64_t count, std::uint64_t hz) -> std::uint64_t
   return (count * ps_per_s + hz - 1) / hz;
 }
 
+constexpr auto quarters_ps(std::uint64_t quarters, std::uint64_t hz) -> std::uint64_t
+{
+  return (quarters * ps_per_s + 4 * hz - 1) / (4 * hz);
+}
+
+void expect_items(
+    rig const&                     r,
+    std::uint64_t                  first,
+    std::span<std::uint64_t const> items,
+    std::uint64_t                  hz = reset_hclk_hz)
+{
+  auto previous = std::uint64_t{0};
+  auto index    = 0uz;
+  for(auto const quarters : items)
+  {
+    CAPTURE(quarters);
+    auto const due   = first + quarters_ps(quarters, hz);
+    auto const gap   = index == 0 ? 4 : quarters - previous;
+    auto const taken = r.dues() != std::vector<std::uint64_t>{due};
+    if(taken and gap < 4)
+    {
+      previous = quarters;
+      ++index;
+      continue;
+    }
+    REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
+    r.run_to(due);
+    for(auto step = 0; step < 4 and r.dues() == std::vector<std::uint64_t>{due}; ++step)
+    {
+      r.run_to(r.f.now().ps + 1);
+    }
+    REQUIRE(r.dues() != std::vector<std::uint64_t>{due});
+    previous = quarters;
+    ++index;
+  }
+  CHECK(r.dues().empty());
+}
+
 struct area
 {
   std::uint32_t pixels;
@@ -1719,66 +1757,73 @@ TEST_CASE("under strict_peripherals an odd OOR of a 4-bit copy raises model_erro
   CHECK(r.dues().empty());
 }
 
-TEST_CASE("line k completes start_latency + (k + 1) * line_cycles cycles after START, inferred")
+TEST_CASE(
+    "a register-to-memory ARGB8888 transfer writes line k at its last burst, instants in quarters")
 {
-  rig const  r;
-  auto const first = r.f.now().ps;
+  constexpr std::array<std::uint64_t, 8> items{52, 156, 236, 260, 348, 364, 460, 540};
+  rig const                              r;
+  auto const                             first = r.f.now().ps;
   r.write(ocolr, color);
   r.put_fill(dest_at, 4 * 64, canary_byte);
   r.launch({.mode = 3, .pixels = 16, .lines = 4, .out_address = dest_at, .out_offset = 0});
-  for(auto line = 0u; line < 4; ++line)
+  auto const line_done = [&](std::uint32_t lines) {
+    return r.bytes_at(dest_at, 64 * lines) == repeated(color_bytes(color, 4), 16 * lines);
+  };
+  auto const written = std::array<std::uint32_t, 8>{1, 2, 2, 3, 3, 4, 4, 4};
+  for(auto at = 0uz; at < items.size(); ++at)
   {
-    CAPTURE(line);
-    auto const due = first + cycles_ps(16 * (line + 1), reset_hclk_hz);
+    CAPTURE(at);
+    auto const due = first + quarters_ps(items[at], reset_hclk_hz);
     REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
     r.run_to(due - cycles_ps(1, reset_hclk_hz));
     CHECK((r.read(cr) & start) != 0);
-    CHECK(untouched(r.bytes_at(dest_at + 64 * line, 64)));
+    if(written[at] > (at == 0 ? 0u : written[at - 1]))
+    {
+      CHECK_FALSE(line_done(written[at]));
+    }
     r.run_to(due + cycles_ps(1, reset_hclk_hz));
-    CHECK(r.bytes_at(dest_at + 64 * line, 64) == repeated(color_bytes(color, 4), 16));
-    CHECK(untouched(r.bytes_at(dest_at + 64 * (line + 1), 64 * (3 - line))));
-    CHECK(r.read(isr) == (line == 3 ? done_flags : twif));
+    CHECK(line_done(written[at]));
+    CHECK(untouched(r.bytes_at(dest_at + 64 * written[at], 64 * (4 - written[at]))));
   }
   check_done(r);
 }
 
-TEST_CASE("the variant sets the cycles per word, the line overhead and the start latency, inferred")
+TEST_CASE("the variant sets the burst timing of a transfer, inferred")
 {
-  rig const r{options_with({.cycles_per_word = 2, .line_overhead = 3, .start_latency = 5})};
+  rig const r{
+      options_with(
+          {.burst = {
+               .bus_word     = 8,
+               .bus_rebate   = 2,
+               .bus_latency  = 60,
+               .copy_first   = 10,
+               .fill_latency = 100}}
+          )
+  };
   struct row
   {
-    config        c;
-    std::uint64_t words;
+    config                     c;
+    std::vector<std::uint64_t> items;
   };
-  auto const rows = std::to_array<row>({
-      {{.mode = 3, .pixels = 8, .lines = 3, .out_address = dest_at},                          8 },
-      {{.mode = 3, .pixels = 7, .lines = 2, .out_format = 1, .out_address = dest_at},         6 },
-      {{.mode = 0, .pixels = 8, .lines = 2, .fg_address = source_at, .out_address = dest_at}, 16},
-      {{.mode        = 0,
-        .pixels      = 2,
-        .lines       = 3,
-        .fg_format   = 8,
-        .fg_address  = source_at,
-        .out_address = dest_at},
-       2                                                                                        }
+  auto const rows = std::vector<row>({
+      {{.mode = 3, .pixels = 8, .lines = 3, .out_address = dest_at},                          {0, 52, 104, 188, 244, 268}},
+      {{.mode = 0, .pixels = 8, .lines = 2, .fg_address = source_at, .out_address = dest_at},
+       {10, 136, 186, 312}                                                                                               },
   });
   for(auto const& entry : rows)
   {
     CAPTURE(entry.c.mode);
-    CAPTURE(entry.c.pixels);
     r.pulse_reset();
     auto const first = r.f.now().ps;
     r.launch(entry.c);
-    auto const line_cycles = entry.words * 2 + 3;
-    auto       line        = 0u;
-    while(not r.dues().empty())
+    for(auto const q : entry.items)
     {
-      auto const due = r.dues().front();
-      CHECK(due == first + cycles_ps(5 + (line + 1) * line_cycles, reset_hclk_hz));
+      CAPTURE(q);
+      auto const due = first + quarters_ps(q, reset_hclk_hz);
+      REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
       r.run_to(due + cycles_ps(1, reset_hclk_hz));
-      ++line;
     }
-    CHECK(line == entry.c.lines);
+    CHECK(r.dues().empty());
     CHECK(r.read(isr) == done_flags);
   }
 }
@@ -1792,8 +1837,11 @@ TEST_CASE("the end of a transfer follows the HCLK of its START, an AHB prescaler
     auto const first = r.f.now().ps;
     r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = dest_at});
     REQUIRE(r.dues().size() == 1);
-    CHECK(r.dues()[0] == first + cycles_ps(16, hz));
-    r.finish();
+    CHECK(r.dues()[0] == first + quarters_ps(52, hz));
+    r.run_to(first + quarters_ps(316, hz) - cycles_ps(1, hz));
+    CHECK((r.read(cr) & start) != 0);
+    r.run_to(first + quarters_ps(316, hz) + cycles_ps(1, hz));
+    CHECK((r.read(cr) & start) == 0);
     CHECK(r.read(isr) == done_flags);
   };
   run(reset_hclk_hz);
@@ -1805,19 +1853,25 @@ TEST_CASE("the end of a transfer follows the HCLK of its START, an AHB prescaler
   run(reset_hclk_hz);
 }
 
-TEST_CASE("every line is due exactly at a rate whose cycle is not a whole number of picoseconds")
+TEST_CASE(
+    "every item is due exactly at a rate whose quarter cycle is not a whole number of picoseconds")
 {
-  constexpr std::uint64_t hz = 3'072'000;
-  rig const               r;
+  constexpr std::uint64_t                 hz = 3'072'000;
+  constexpr std::array<std::uint64_t, 10> items{52, 156, 236, 260, 348, 364, 460, 468, 572, 652};
+  constexpr std::array<std::uint64_t, 10> literal{4'231'771,  12'695'313, 19'205'730, 21'158'855,
+                                                  28'320'313, 29'622'396, 37'434'896, 38'085'938,
+                                                  46'549'480, 53'059'896};
+  rig const                               r;
   r.set_rcc("RCC_ICSCR1", "MSIRGSEL", 1);
   r.set_rcc("RCC_ICSCR1", "MSISRANGE", 8);
   r.write(ocolr, color);
   auto const first = r.f.now().ps;
   r.launch({.mode = 3, .pixels = 16, .lines = 5, .out_address = dest_at});
-  for(auto line = 0u; line < 5; ++line)
+  for(auto at = 0uz; at < items.size(); ++at)
   {
-    CAPTURE(line);
-    auto const due = first + cycles_ps(16 * (line + 1), hz);
+    CAPTURE(at);
+    auto const due = first + quarters_ps(items[at], hz);
+    CHECK(due - first == literal[at]);
     REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
     r.run_to(due + cycles_ps(1, hz));
   }
@@ -1856,20 +1910,16 @@ TEST_CASE("TCIE and TEIE raise IRQ 118 when the transfer ends and the flags clea
 TEST_CASE("an unmapped destination line ends the transfer with TEIF, the bytes before it stay")
 {
   rig const  r;
-  auto const begin = sram_end - 2 * 32 - 12;
+  auto const begin = sram_end - 256 - 12;
   REQUIRE_FALSE(r.f.target->mem().read(sram_end, 4).has_value());
-  r.put_fill(begin, 64 + 12, canary_byte);
+  r.put_fill(begin, 256 + 12, canary_byte);
   r.write(ocolr, color);
-  r.launch({.mode = 3, .pixels = 8, .lines = 4, .out_address = begin});
+  r.launch({.mode = 3, .pixels = 64, .lines = 4, .out_address = begin});
   r.finish();
   check_failed(r, teif | twif);
-  auto const pixels = repeated(color_bytes(color, 4), 8);
-  CHECK(r.bytes_at(begin, 64) == [&] {
-    auto both = pixels;
-    both.insert(both.end(), pixels.begin(), pixels.end());
-    return both;
-  }());
-  CHECK(r.bytes_at(begin + 64, 12) == std::vector<std::byte>(pixels.begin(), pixels.begin() + 12));
+  auto const pixels = repeated(color_bytes(color, 4), 64);
+  CHECK(r.bytes_at(begin, 256) == pixels);
+  CHECK(r.bytes_at(begin + 256, 12) == std::vector<std::byte>(pixels.begin(), pixels.begin() + 12));
 }
 
 TEST_CASE("an unmapped source line ends the transfer with TEIF and writes nothing of that line")
@@ -1991,10 +2041,10 @@ TEST_CASE(
   r.run_to(r.f.now().ps + cycles_ps(7, reset_hclk_hz));
   auto const first = r.f.now().ps;
   r.launch({.mode = 3, .pixels = 16, .lines = 8, .out_address = dest_at});
-  r.run_to(first + cycles_ps(16 * 3 + 2, reset_hclk_hz));
+  r.run_to(first + cycles_ps(62, reset_hclk_hz));
   auto const saved = r.f.target->snapshot();
   auto const due   = r.dues();
-  REQUIRE(due == std::vector<std::uint64_t>{first + cycles_ps(16 * 4, reset_hclk_hz)});
+  REQUIRE(due == std::vector<std::uint64_t>{first + quarters_ps(260, reset_hclk_hz)});
 
   r.finish();
   auto const whole = r.bytes_at(dest_at, 8 * 64);
@@ -2008,12 +2058,19 @@ TEST_CASE(
     REQUIRE(other.target->mem().read_block(at, out).has_value());
     return out;
   };
-  CHECK(untouched(read_back(dest_at + 64 * 4, 64 * 4)));
+  CHECK(untouched(read_back(dest_at + 64 * 2, 64 * 6)));
   CHECK(
-      read_back(dest_at, 64 * 3) == std::vector<std::byte>(whole.begin(), whole.begin() + 64 * 3));
+      read_back(dest_at, 64 * 2) == std::vector<std::byte>(whole.begin(), whole.begin() + 64 * 2));
   CHECK(dues_of(other) == due);
+  auto const model_bytes = [](core::snapshot const& snap) {
+    auto const& parts = snap.data().models;
+    auto const  found = std::ranges::find(parts, std::string{"DMA2D"}, &core::snapshot_part::owner);
+    REQUIRE(found != parts.end());
+    return found->data;
+  };
+  CHECK(model_bytes(other.target->snapshot()) == model_bytes(saved));
   REQUIRE(other.target->mem()
-              .write_block(dest_at, std::vector<std::byte>(64 * 3, std::byte{canary_byte}))
+              .write_block(dest_at, std::vector<std::byte>(64 * 2, std::byte{canary_byte}))
               .has_value());
   auto const status_of = [&] {
     auto const word = other.target->mem().read(base + isr, 4);
@@ -2029,16 +2086,52 @@ TEST_CASE(
             .reason
         == popcorn::stop_reason::time);
   };
-  run_other(first + cycles_ps(16 * 8 - 1, reset_hclk_hz));
+  run_other(first + cycles_ps(246, reset_hclk_hz));
   CHECK(status_of() == twif);
-  CHECK(dues_of(other) == std::vector<std::uint64_t>{first + cycles_ps(16 * 8, reset_hclk_hz)});
-  CHECK(untouched(read_back(dest_at + 64 * 7, 64)));
-  run_other(first + cycles_ps(16 * 8 + 1, reset_hclk_hz));
-  CHECK(untouched(read_back(dest_at, 64 * 3)));
+  CHECK(dues_of(other) == std::vector<std::uint64_t>{first + quarters_ps(988, reset_hclk_hz)});
   CHECK(
-      read_back(dest_at + 64 * 3, 64 * 5)
-      == std::vector<std::byte>(whole.begin() + 64 * 3, whole.end()));
+      read_back(dest_at + 64 * 2, 64 * 6)
+      == std::vector<std::byte>(whole.begin() + 64 * 2, whole.end()));
+  run_other(first + cycles_ps(248, reset_hclk_hz));
+  CHECK(untouched(read_back(dest_at, 64 * 2)));
+  CHECK(
+      read_back(dest_at + 64 * 2, 64 * 6)
+      == std::vector<std::byte>(whole.begin() + 64 * 2, whole.end()));
   CHECK(status_of() == done_flags);
+  CHECK(dues_of(other).empty());
+}
+
+TEST_CASE("a snapshot of a copy with a first burst after START resumes with the same instants")
+{
+  rig const r;
+  r.put(source_at, pattern(256));
+  r.put_fill(dest_at, 256, canary_byte);
+  auto const first = r.f.now().ps;
+  r.launch({.mode = 0, .pixels = 16, .lines = 4, .fg_address = source_at, .out_address = dest_at});
+  r.run_to(first + cycles_ps(60, reset_hclk_hz));
+  auto const saved = r.f.target->snapshot();
+  auto const due   = r.dues();
+  REQUIRE(due.size() == 1);
+
+  r.finish();
+  auto const whole = r.bytes_at(dest_at, 256);
+  REQUIRE(r.read(isr) == done_flags);
+
+  stm32_fixture other{popcorn::testing::no_reset, u575(), "rcc_ll", options_of(false)};
+  other.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  CHECK(dues_of(other) == due);
+  auto const model_bytes = [](core::snapshot const& snap) {
+    auto const& parts = snap.data().models;
+    auto const  found = std::ranges::find(parts, std::string{"DMA2D"}, &core::snapshot_part::owner);
+    REQUIRE(found != parts.end());
+    return found->data;
+  };
+  CHECK(model_bytes(other.target->snapshot()) == model_bytes(saved));
+  other.run_for(1'000'000'000);
+  std::vector<std::byte> out(256);
+  REQUIRE(other.target->mem().read_block(dest_at, out).has_value());
+  CHECK(out == whole);
   CHECK(dues_of(other).empty());
 }
 
@@ -2196,23 +2289,20 @@ TEST_CASE("a START written after a poked-off START runs one chain, the old event
   r.put_fill(dest_at, 4 * 64, canary_byte);
   auto const first = r.f.now().ps;
   r.launch({.mode = 3, .pixels = 16, .lines = 4, .out_address = dest_at});
-  r.run_to(first + cycles_ps(16 + 4, reset_hclk_hz));
+  r.run_to(first + cycles_ps(20, reset_hclk_hz));
   auto const restart = r.f.now().ps;
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32, reset_hclk_hz)});
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + quarters_ps(156, reset_hclk_hz)});
   r.poke(cr, mode(3));
   r.write(ocolr, second_color);
   r.write(cr, mode(3) | start);
-  CHECK(r.dues() == std::vector<std::uint64_t>{restart + cycles_ps(16, reset_hclk_hz)});
-  r.run_to(first + cycles_ps(34, reset_hclk_hz));
-  CHECK(r.bytes_at(dest_at, 64) == repeated(color_bytes(color, 4), 16));
-  CHECK(untouched(r.bytes_at(dest_at + 64, 192)));
-  CHECK(r.dues() == std::vector<std::uint64_t>{restart + cycles_ps(16, reset_hclk_hz)});
-  r.run_to(restart + cycles_ps(17, reset_hclk_hz));
+  CHECK(r.dues() == std::vector<std::uint64_t>{restart + quarters_ps(52, reset_hclk_hz)});
+  r.run_to(first + cycles_ps(41, reset_hclk_hz));
   CHECK(r.bytes_at(dest_at, 64) == repeated(color_bytes(second_color, 4), 16));
-  CHECK(r.dues() == std::vector<std::uint64_t>{restart + cycles_ps(32, reset_hclk_hz)});
-  r.run_to(restart + cycles_ps(63, reset_hclk_hz));
+  CHECK(untouched(r.bytes_at(dest_at + 64, 192)));
+  CHECK(r.dues() == std::vector<std::uint64_t>{restart + quarters_ps(156, reset_hclk_hz)});
+  r.run_to(restart + cycles_ps(134, reset_hclk_hz));
   CHECK((r.read(cr) & start) != 0);
-  r.run_to(restart + cycles_ps(65, reset_hclk_hz));
+  r.run_to(restart + cycles_ps(136, reset_hclk_hz));
   check_done(r);
   CHECK(r.bytes_at(dest_at, 4 * 64) == repeated(color_bytes(second_color, 4), 64));
 }
@@ -2312,37 +2402,458 @@ auto check_state(rig const& r, std::uint32_t flags) -> void
 }
 }
 
+namespace
+{
+struct shape_row
+{
+  std::string_view           name;
+  config                     c;
+  std::uint32_t              pixels;
+  std::uint32_t              lines;
+  std::vector<std::uint64_t> items;
+};
+
+struct abort_point
+{
+  std::uint32_t cycles;
+  std::uint32_t bursts;
+};
+
+struct abort_row
+{
+  std::string_view         name;
+  config                   c;
+  std::uint32_t            pixels;
+  std::uint32_t            lines;
+  std::vector<abort_point> points;
+};
+
+auto written_bytes(rig const& r, std::size_t span) -> std::size_t
+{
+  auto const bytes = r.bytes_at(dest_at, span);
+  auto       count = 0uz;
+  while(count < span and bytes[count] != std::byte{canary_byte})
+  {
+    ++count;
+  }
+  return count;
+}
+
+auto shaped(config c, std::uint32_t pixels, std::uint32_t lines) -> config
+{
+  c.pixels      = pixels;
+  c.lines       = lines;
+  c.fg_address  = 0x2000'0000;
+  c.bg_address  = 0x2001'0000;
+  c.out_address = dest_at;
+  return c;
+}
+}
+
 TEST_CASE(
-    "SUSP freezes the elapsed cycles, writes the pixels covered and resume ends later, inferred")
+    "the eight shapes of the timing measurement end L + P N cycles after START and write by "
+    "bursts, the PFC to RGB565 and the blend over ARGB8888 by a fit, inferred")
+{
+  auto const rows = std::vector<shape_row>({
+      {"R2M ARGB8888 16x1",                         {.mode = 3, .out_format = 0}, 16, 1, {52, 204} },
+      {"R2M ARGB8888 16x8",
+       {.mode = 3, .out_format = 0},
+       16,                                                                            8,
+       {52, 156, 236, 260, 348, 364, 460, 468, 572, 572, 676, 684, 780, 796, 908, 988}             },
+      {"R2M ARGB8888 64x4",
+       {.mode = 3, .out_format = 0},
+       64,                                                                            4,
+       {364, 572, 780, 1020, 1196, 1468, 1612, 1884}                                               },
+      {"R2M RGB565 16x1",                           {.mode = 3, .out_format = 2}, 16, 1, {38, 176} },
+      {"R2M RGB565 16x8",
+       {.mode = 3, .out_format = 2},
+       16,                                                                            8,
+       {38, 118, 176, 198, 260, 278, 344, 358, 428, 438, 512, 518, 596, 598, 680, 764}             },
+      {"R2M RGB565 64x4",
+       {.mode = 3, .out_format = 2},
+       64,                                                                            4,
+       {278, 428, 598, 764, 918, 1100, 1238, 1436}                                                 },
+      {"M2M ARGB8888 16x1",                         {.mode = 0, .fg_format = 0},  16, 1, {114, 268}},
+      {"M2M ARGB8888 16x8",
+       {.mode = 0, .fg_format = 0},
+       16,                                                                            8,
+       {114, 268, 330, 484, 546, 700, 762, 916, 978, 1132, 1194, 1348, 1410, 1564, 1626, 1780}     },
+      {"M2M ARGB8888 64x4",
+       {.mode = 0, .fg_format = 0},
+       64,                                                                            4,
+       {762, 916, 1626, 1780, 2490, 2644, 3354, 3508}                                              },
+      {"M2M RGB565 16x1",                           {.mode = 0, .fg_format = 2},  16, 1, {6, 160}  },
+      {"M2M RGB565 16x8",
+       {.mode = 0, .fg_format = 2},
+       16,                                                                            8,
+       {6, 114, 160, 222, 268, 330, 376, 438, 484, 546, 592, 654, 700, 762, 808, 916}              },
+      {"M2M RGB565 64x4",
+       {.mode = 0, .fg_format = 2},
+       64,                                                                            4,
+       {330, 484, 762, 916, 1194, 1348, 1626, 1780}                                                },
+      {"PFC ARGB8888 to ARGB8888 16x1",
+       {.mode = 1, .fg_format = 0, .out_format = 0},
+       16,                                                                            1,
+       {164, 268}                                                                                  },
+      {"PFC ARGB8888 to ARGB8888 16x8",
+       {.mode = 1, .fg_format = 0, .out_format = 0},
+       16,                                                                            8,
+       {164, 376, 380, 592, 596, 808, 812, 1024, 1028, 1240, 1244, 1456, 1460, 1672, 1676, 1780}   },
+      {"PFC ARGB8888 to ARGB8888 64x4",
+       {.mode = 1, .fg_format = 0, .out_format = 0},
+       64,                                                                            4,
+       {812, 1024, 1676, 1888, 2540, 2752, 3404, 3508}                                             },
+      {"PFC ARGB8888 to RGB565 16x1",
+       {.mode = 1, .fg_format = 0, .out_format = 2},
+       16,                                                                            1,
+       {112, 238}                                                                                  },
+      {"PFC ARGB8888 to RGB565 16x8",
+       {.mode = 1, .fg_format = 0, .out_format = 2},
+       16,                                                                            8,
+       {112, 276, 334, 440, 496, 604, 658, 768, 820, 932, 982, 1096, 1144, 1260, 1306, 1372}       },
+      {"PFC ARGB8888 to RGB565 64x4",
+       {.mode = 1, .fg_format = 0, .out_format = 2},
+       64,                                                                            4,
+       {604, 820, 1260, 1468, 1916, 2116, 2572, 2668}                                              },
+      {"blend ARGB8888 over ARGB8888 16x1",
+       {.mode = 2, .fg_format = 0, .bg_format = 0, .out_format = 0},
+       16,                                                                            1,
+       {276, 380}                                                                                  },
+      {"blend ARGB8888 over ARGB8888 16x8",
+       {.mode = 2, .fg_format = 0, .bg_format = 0, .out_format = 0},
+       16,                                                                            8,
+       {276, 488, 604, 816, 932, 1144, 1260, 1472, 1588, 1800, 1916, 2128, 2244, 2456, 2572, 2676} },
+      {"blend ARGB8888 over ARGB8888 64x4",
+       {.mode = 2, .fg_format = 0, .bg_format = 0, .out_format = 0},
+       64,                                                                            4,
+       {1260, 1472, 2572, 2784, 3884, 4096, 5196, 5300}                                            },
+      {"blend ARGB8888 over RGB565 to RGB565 16x1",
+       {.mode = 2, .fg_format = 0, .bg_format = 2, .out_format = 2},
+       16,                                                                            1,
+       {168, 272}                                                                                  },
+      {"blend ARGB8888 over RGB565 to RGB565 16x8",
+       {.mode = 2, .fg_format = 0, .bg_format = 2, .out_format = 2},
+       16,                                                                            8,
+       {168, 380, 388, 600, 608, 820, 828, 1040, 1048, 1260, 1268, 1480, 1488, 1700, 1708, 1812}   },
+      {"blend ARGB8888 over RGB565 to RGB565 64x4",
+       {.mode = 2, .fg_format = 0, .bg_format = 2, .out_format = 2},
+       64,                                                                            4,
+       {828, 1040, 1708, 1920, 2588, 2800, 3468, 3572}                                             },
+  });
+  for(auto const& row : rows)
+  {
+    CAPTURE(row.name);
+    rig const r;
+    r.write(ocolr, color);
+    r.put_fill(dest_at, 1024, canary_byte);
+    auto const first = r.f.now().ps;
+    r.launch(shaped(row.c, row.pixels, row.lines));
+    expect_items(r, first, row.items);
+    CHECK(r.read(isr) == done_flags);
+    CHECK((r.read(cr) & start) == 0);
+  }
+}
+
+TEST_CASE(
+    "a PFC to a narrower output of more than 64 bursts writes its last line before TCIF, inferred")
+{
+  rig const r;
+  r.put_fill(dest_at, 2304, canary_byte);
+  auto const first = r.f.now().ps;
+  r.launch(shaped({.mode = 1, .fg_format = 0, .out_format = 2}, 128, 9));
+  auto const items =
+      std::vector<std::uint64_t>{1260, 1468, 2572, 2764, 3884, 4060,  5196,  5356,  6508,
+                                 6652, 7820, 7948, 9132, 9244, 10444, 10540, 11740, 11740};
+  expect_items(r, first, items);
+  CHECK(r.read(isr) == done_flags);
+  CHECK((r.read(cr) & start) == 0);
+  CHECK(written_bytes(r, 2304) == 2304);
+}
+
+TEST_CASE(
+    "ABORT writes the bursts whose start is before it, 32 bytes each, in the eight shapes of the "
+    "timing measurement, the burst law a fit of the staircase, inferred")
+{
+  auto const rows = std::vector<abort_row>({
+      {"R2M ARGB8888",
+       {.mode = 3, .out_format = 0},
+       128, 1,
+       {{0, 1}, {12, 1}, {13, 2}, {38, 3}, {39, 4}, {194, 15}, {195, 16}, {246, 16}}            },
+      {"R2M RGB565",
+       {.mode = 3, .out_format = 2},
+       128, 1,
+       {{9, 0}, {10, 1}, {29, 1}, {30, 2}, {69, 3}, {70, 4}, {149, 7}, {150, 8}, {190, 8}}      },
+      {"M2M ARGB8888",
+       {.mode = 0, .fg_format = 0},
+       128, 1,
+       {{1, 0}, {2, 1}, {28, 1}, {29, 2}, {82, 3}, {83, 4}, {406, 15}, {407, 16}, {444, 16}}    },
+      {"M2M RGB565",
+       {.mode = 0, .fg_format = 2},
+       128, 1,
+       {{1, 0}, {2, 1}, {28, 1}, {29, 2}, {82, 3}, {83, 4}, {190, 7}, {191, 8}, {228, 8}}       },
+      {"PFC ARGB8888 to ARGB8888",
+       {.mode = 1, .fg_format = 0, .out_format = 0},
+       128, 1,
+       {{13, 0}, {14, 1}, {40, 1}, {41, 2}, {94, 3}, {95, 4}, {418, 15}, {419, 16}, {444, 16}}  },
+      {"PFC ARGB8888 to RGB565",
+       {.mode = 1, .fg_format = 0, .out_format = 2},
+       128, 1,
+       {{27, 0}, {28, 1}, {68, 1}, {69, 2}, {150, 3}, {151, 4}, {314, 7}, {315, 8}, {342, 8}}   },
+      {"blend ARGB8888 over ARGB8888",
+       {.mode = 2, .fg_format = 0, .bg_format = 0, .out_format = 0},
+       128, 1,
+       {{27, 0}, {28, 1}, {68, 1}, {69, 2}, {150, 3}, {151, 4}, {642, 15}, {643, 16}, {668, 16}}},
+      {"blend ARGB8888 over RGB565 to RGB565",
+       {.mode = 2, .fg_format = 0, .bg_format = 2, .out_format = 2},
+       128, 1,
+       {{41, 0}, {42, 1}, {96, 1}, {97, 2}, {206, 3}, {207, 4}, {426, 7}, {427, 8}, {452, 8}}   },
+  });
+  for(auto const& row : rows)
+  {
+    CAPTURE(row.name);
+    rig const r;
+    r.write(ocolr, color);
+    for(auto const& point : row.points)
+    {
+      CAPTURE(point.cycles);
+      r.pulse_reset();
+      r.write(ocolr, color);
+      r.put_fill(dest_at, 1024, canary_byte);
+      auto const first = r.f.now().ps;
+      r.launch(shaped(row.c, row.pixels, row.lines));
+      if(point.cycles != 0)
+      {
+        run_cycles(r, first, point.cycles);
+      }
+      r.write(cr, mode(row.c.mode) | abort_bit);
+      CHECK(written_bytes(r, 1024) == std::size_t{32} * point.bursts);
+      CHECK((r.read(cr) & start) == 0);
+      CHECK(r.dues().empty());
+    }
+  }
+}
+
+TEST_CASE(
+    "SUSP then ABORT leaves the bytes of an ABORT at the same cycle and a resume completes the "
+    "transfer, measured on a PFC line, inferred for this fill")
+{
+  for(auto const& point : {
+          abort_point{13, 2},
+          abort_point{39, 4}
+  })
+  {
+    CAPTURE(point.cycles);
+    for(auto const resume : {false, true})
+    {
+      CAPTURE(resume);
+      rig const r;
+      r.write(ocolr, color);
+      r.put_fill(dest_at, 1024, canary_byte);
+      auto const first = r.f.now().ps;
+      r.launch({.mode = 3, .pixels = 128, .lines = 1, .out_address = dest_at});
+      run_cycles(r, first, point.cycles);
+      r.write(cr, mode(3) | suspend);
+      CHECK(written_bytes(r, 1024) == std::size_t{32} * point.bursts);
+      r.run_to(r.f.now().ps + cycles_ps(500, reset_hclk_hz));
+      if(resume)
+      {
+        r.write(cr, mode(3));
+        r.finish();
+        CHECK(r.read(isr) == done_flags);
+        CHECK(written_bytes(r, 1024) == 512);
+      }
+      else
+      {
+        r.write(cr, mode(3) | suspend | abort_bit);
+        CHECK(written_bytes(r, 1024) == std::size_t{32} * point.bursts);
+        CHECK((r.read(cr) & start) == 0);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "a line that is not a whole number of 32 byte bursts counts its last burst whole, inferred")
+{
+  struct row
+  {
+    config                     c;
+    std::vector<abort_point>   points;
+    std::vector<std::uint64_t> items;
+  };
+  auto const rows = std::vector<row>({
+      {{.mode = 3, .pixels = 20, .lines = 2, .out_address = dest_at},
+       {{0, 1}, {13, 2}, {26, 3}, {39, 4}, {100, 6}},
+       {104, 260, 292, 428}       },
+      {{.mode = 3, .pixels = 5, .lines = 3, .out_address = dest_at},
+       {{0, 1}, {13, 2}, {26, 3}},
+       {0, 52, 104, 180, 236, 260}},
+      {{.mode = 3, .pixels = 9, .lines = 2, .out_address = dest_at},
+       {{0, 1}, {13, 2}, {26, 3}, {39, 4}},
+       {52, 156, 236, 316}        },
+  });
+  for(auto const& entry : rows)
+  {
+    CAPTURE(entry.c.pixels);
+    {
+      rig const r;
+      r.write(ocolr, color);
+      r.put_fill(dest_at, 256, canary_byte);
+      auto const first = r.f.now().ps;
+      r.launch(entry.c);
+      expect_items(r, first, entry.items);
+      CHECK(r.read(isr) == done_flags);
+    }
+    for(auto const& point : entry.points)
+    {
+      CAPTURE(point.cycles);
+      rig const r;
+      r.write(ocolr, color);
+      r.put_fill(dest_at, 256, canary_byte);
+      auto const first = r.f.now().ps;
+      r.launch(entry.c);
+      if(point.cycles != 0)
+      {
+        run_cycles(r, first, point.cycles);
+      }
+      r.write(cr, mode(3) | abort_bit);
+      auto const line_bytes = std::size_t{entry.c.pixels} * 4;
+      auto const per_line   = (line_bytes + 31) / 32;
+      auto const lines_done = point.bursts / per_line;
+      auto const rest       = point.bursts % per_line;
+      auto const want = lines_done * line_bytes + std::min(line_bytes, std::size_t{32} * rest);
+      CHECK(written_bytes(r, 256) == std::min<std::size_t>(want, entry.c.lines * line_bytes));
+    }
+  }
+}
+
+TEST_CASE(
+    "an ABORT at an HCLK cycle writes the bursts begun by that cycle and no later one, at a rate "
+    "whose cycle is not a whole number of picoseconds")
+{
+  constexpr std::uint64_t hz = 3'072'000;
+  struct row
+  {
+    std::uint32_t first_burst;
+    std::uint32_t cycles;
+    std::size_t   bytes;
+  };
+  for(auto const& entry : {
+          row{5, 1, 0 },
+          row{5, 2, 32},
+          row{8, 1, 0 },
+          row{8, 2, 32},
+          row{9, 2, 0 },
+          row{9, 3, 32}
+  })
+  {
+    CAPTURE(entry.first_burst);
+    CAPTURE(entry.cycles);
+    rig const r{options_with({.burst = {.copy_first = entry.first_burst}})};
+    r.set_rcc("RCC_ICSCR1", "MSIRGSEL", 1);
+    r.set_rcc("RCC_ICSCR1", "MSISRANGE", 8);
+    r.put(source_at, pattern(32));
+    r.put_fill(dest_at, 64, canary_byte);
+    auto const first = r.f.now().ps;
+    r.launch({.mode = 0, .pixels = 8, .lines = 1, .fg_address = source_at, .out_address = dest_at});
+    CHECK(r.dues() == std::vector<std::uint64_t>{first + quarters_ps(entry.first_burst, hz)});
+    r.run_to(first + 1'000'000'000'000ull * entry.cycles / hz);
+    r.write(cr, mode(0) | abort_bit);
+    CHECK(written_bytes(r, 64) == entry.bytes);
+  }
+}
+
+TEST_CASE(
+    "an item due a quarter after an instruction boundary is not taken at that boundary, at a rate "
+    "whose cycle is not a whole number of picoseconds")
+{
+  constexpr std::uint64_t hz = 3'072'000;
+  for(auto offset = 0u; offset < 12; ++offset)
+  {
+    CAPTURE(offset);
+    rig const r{
+        options_with({.burst = {.bus_latency = 53, .copy_first = 158}}
+        )
+    };
+    r.set_rcc("RCC_ICSCR1", "MSIRGSEL", 1);
+    r.set_rcc("RCC_ICSCR1", "MSISRANGE", 8);
+    r.run_to(r.f.now().ps + cycles_ps(offset, hz));
+    r.put(source_at, pattern(32));
+    r.put_fill(dest_at, 64, canary_byte);
+    auto const first = r.f.now().ps;
+    r.launch({.mode = 0, .pixels = 8, .lines = 1, .fg_address = source_at, .out_address = dest_at});
+    REQUIRE(r.dues().size() == 1);
+    r.run_to(first + 13'020'830);
+    REQUIRE(r.f.now().ps <= first + 13'020'835);
+    CHECK(r.read(isr) == 0);
+    CHECK(r.dues() == std::vector<std::uint64_t>{first + quarters_ps(161, hz)});
+    r.run_to(first + quarters_ps(161, hz) + cycles_ps(1, hz));
+    CHECK(r.read(isr) == done_flags);
+  }
+}
+
+TEST_CASE("RGB888 and ARGB1555 register-to-memory and L8 PFC follow the shape laws, inferred")
+{
+  struct row
+  {
+    std::string_view           name;
+    config                     c;
+    std::vector<std::uint64_t> items;
+  };
+  auto const rows = std::vector<row>({
+      {"R2M RGB888",
+       {.mode = 3, .pixels = 16, .lines = 3, .out_format = 1, .out_address = dest_at},
+       {80, 202, 238, 324, 368, 482}},
+      {"R2M ARGB1555",
+       {.mode = 3, .pixels = 16, .lines = 2, .out_format = 3, .out_address = dest_at},
+       {38, 118, 176, 260}          },
+      {"PFC L8 to ARGB8888",
+       {.mode = 1, .pixels = 16, .lines = 2, .fg_format = 5, .out_address = dest_at},
+       {80, 212, 292, 316}          },
+  });
+  for(auto const& entry : rows)
+  {
+    CAPTURE(entry.name);
+    rig const r;
+    r.write(ocolr, color);
+    auto const first = r.f.now().ps;
+    r.launch(entry.c);
+    expect_items(r, first, entry.items);
+    CHECK((r.read(cr) & start) == 0);
+  }
+}
+
+TEST_CASE(
+    "SUSP freezes the elapsed cycles, writes the bursts begun and resume ends later, inferred")
 {
   rig const  r;
   auto const first = prefilled(r);
   run_cycles(r, first, 21);
   auto const frozen = r.f.now().ps;
   r.write(cr, mode(3) | suspend);
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 21));
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 16));
   CHECK(r.read(cr) == (mode(3) | start | suspend));
-  CHECK(r.read(isr) == twif);
+  CHECK(r.read(isr) == 0);
   CHECK(r.dues().empty());
   r.run_to(frozen + cycles_ps(1000, reset_hclk_hz));
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 21));
-  CHECK(r.read(isr) == twif);
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 16));
+  CHECK(r.read(isr) == 0);
 
   auto const resumed = r.f.now().ps;
   r.write(cr, mode(3));
   CHECK(r.read(cr) == (mode(3) | start));
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{resumed + cycles_ps(11, reset_hclk_hz)});
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{resumed + quarters_ps(72, reset_hclk_hz)});
   r.run_to(resumed + cycles_ps(6, reset_hclk_hz));
   auto const again = r.f.now().ps;
   r.write(cr, mode(3) | suspend);
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 27));
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 24));
   CHECK(r.dues().empty());
   r.run_to(again + cycles_ps(77, reset_hclk_hz));
   auto const last = r.f.now().ps;
   r.write(cr, mode(3));
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{last + cycles_ps(5, reset_hclk_hz)});
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{last + quarters_ps(48, reset_hclk_hz)});
 
-  auto const end = first + cycles_ps(64, reset_hclk_hz) + (resumed - frozen) + (last - again);
+  auto const end = first + quarters_ps(540, reset_hclk_hz) + (resumed - frozen) + (last - again);
   r.run_to(end - cycles_ps(1, reset_hclk_hz));
   CHECK((r.read(cr) & start) != 0);
   CHECK(r.read(isr) == twif);
@@ -2351,23 +2862,38 @@ TEST_CASE(
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
 }
 
-TEST_CASE("ABORT writes the pixels the elapsed cycles cover and clears START, no TCIF, inferred")
+TEST_CASE("ABORT writes the bursts begun and clears START, no TCIF, inferred")
 {
-  for(auto const cycles : {0u, 1u, 7u, 15u, 17u, 31u, 33u, 47u, 63u})
+  struct row
   {
-    CAPTURE(cycles);
+    std::uint64_t cycles;
+    std::uint32_t bursts;
+  };
+  for(auto const& entry : {
+          row{0,  1},
+          row{1,  1},
+          row{12, 1},
+          row{13, 2},
+          row{25, 2},
+          row{26, 3},
+          row{38, 3},
+          row{39, 4},
+          row{63, 5}
+  })
+  {
+    CAPTURE(entry.cycles);
     rig const  r;
     auto const first = prefilled(r);
-    if(cycles != 0)
+    if(entry.cycles != 0)
     {
-      run_cycles(r, first, cycles);
+      run_cycles(r, first, entry.cycles);
     }
     r.write(cr, mode(3) | abort_bit);
-    CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, cycles));
-    check_state(r, cycles >= 16 ? twif : 0);
+    CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 8 * entry.bursts));
+    check_state(r, entry.cycles >= 59 ? twif : 0);
     r.finish();
-    CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, cycles));
-    check_state(r, cycles >= 16 ? twif : 0);
+    CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 8 * entry.bursts));
+    check_state(r, entry.cycles >= 59 ? twif : 0);
   }
 }
 
@@ -2379,10 +2905,10 @@ TEST_CASE("ABORT of a suspended transfer works and writes no more than the suspe
   r.write(cr, mode(3) | suspend);
   r.run_to(r.f.now().ps + cycles_ps(500, reset_hclk_hz));
   r.write(cr, mode(3) | suspend | abort_bit);
-  check_state(r, twif);
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 21));
+  check_state(r, 0);
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 16));
   r.finish();
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 21));
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 16));
 }
 
 TEST_CASE("ABORT beats SUSP in one write and leaves the next transfer clean, inferred")
@@ -2391,8 +2917,8 @@ TEST_CASE("ABORT beats SUSP in one write and leaves the next transfer clean, inf
   auto const first = prefilled(r);
   run_cycles(r, first, 20);
   r.write(cr, mode(3) | suspend | abort_bit);
-  check_state(r, twif);
-  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 20));
+  check_state(r, 0);
+  CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 16));
   r.write(ifcr, all_flags);
   r.put_fill(dest_at, 4 * 64, canary_byte);
   r.write(ocolr, color);
@@ -2402,39 +2928,42 @@ TEST_CASE("ABORT beats SUSP in one write and leaves the next transfer clean, inf
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
 }
 
-TEST_CASE("the stopped pixels count the start latency and the line overhead, inferred")
+TEST_CASE(
+    "the stopped bursts are those that began, the first burst of RGB565 at 9.5 cycles, inferred")
 {
   struct row
   {
     std::uint64_t cycles;
-    std::uint32_t pixels;
+    std::uint32_t bursts;
   };
-  rig const r{options_with({.line_overhead = 8, .start_latency = 5})};
+  rig const r;
   for(auto const& entry : {
-          row{0,  0 },
-          row{4,  0 },
-          row{5,  0 },
-          row{17, 8 },
-          row{28, 15}
+          row{0,  0},
+          row{9,  0},
+          row{10, 1},
+          row{29, 1},
+          row{30, 2},
+          row{50, 3}
   })
   {
     CAPTURE(entry.cycles);
     r.pulse_reset();
     r.write(ifcr, all_flags);
-    auto const first = prefilled(r);
+    auto const first = prefilled(
+        r, {.mode = 3, .pixels = 16, .lines = 4, .out_format = 2, .out_address = dest_at});
     if(entry.cycles != 0)
     {
       run_cycles(r, first, entry.cycles);
     }
     r.write(cr, mode(3) | abort_bit);
-    CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, entry.pixels));
-    check_state(r, 0);
+    CHECK(r.bytes_at(dest_at, 4 * 32) == fill_image(64, 16 * entry.bursts, 2));
+    check_state(r, entry.cycles >= 44 ? twif : 0);
   }
 }
 
 TEST_CASE(
-    "a stop under SB rounds RGB888 pixels down to whole byte pairs, a memory-to-memory stop is "
-    "not rounded, inferred")
+    "a stop under SB writes a whole burst byte-wise, one that ends inside an RGB888 pixel "
+    "included, a memory-to-memory stop is one whole burst, inferred")
 {
   {
     rig const  r;
@@ -2445,11 +2974,11 @@ TEST_CASE(
             .out_format  = 1,
             .out_address = dest_at,
             .swap        = true});
-    run_cycles(r, first, 4);
+    run_cycles(r, first, 5);
     r.write(cr, mode(3) | abort_bit);
     auto const whole = swapped(repeated(color_bytes(color, 3), 16));
     auto       want  = std::vector<std::byte>(48, std::byte{canary_byte});
-    std::copy_n(whole.begin(), 12, want.begin());
+    std::copy_n(whole.begin(), 32, want.begin());
     CHECK(r.bytes_at(dest_at, 48) == want);
   }
   {
@@ -2462,15 +2991,48 @@ TEST_CASE(
             .out_address = dest_at,
             .swap        = true});
     run_cycles(r, first, 4);
+    r.write(cr, mode(3) | abort_bit);
+    CHECK(untouched(r.bytes_at(dest_at, 48)));
+  }
+  {
+    rig const  r;
+    auto const first = prefilled(
+        r, {.mode        = 3,
+            .pixels      = 16,
+            .lines       = 1,
+            .out_format  = 1,
+            .out_address = dest_at,
+            .swap        = true});
+    run_cycles(r, first, 5);
     r.write(cr, mode(3) | suspend);
     auto const whole = swapped(repeated(color_bytes(color, 3), 16));
     auto       want  = std::vector<std::byte>(48, std::byte{canary_byte});
-    std::copy_n(whole.begin(), 12, want.begin());
+    std::copy_n(whole.begin(), 32, want.begin());
     CHECK(r.bytes_at(dest_at, 48) == want);
     r.write(cr, mode(3));
     r.finish();
     check_done(r);
     CHECK(r.bytes_at(dest_at, 48) == swapped(repeated(color_bytes(color, 3), 16)));
+  }
+  {
+    rig const  r;
+    auto const first = prefilled(
+        r, {.mode        = 3,
+            .pixels      = 32,
+            .lines       = 1,
+            .out_format  = 1,
+            .out_address = dest_at,
+            .swap        = true});
+    run_cycles(r, first, 20);
+    r.write(cr, mode(3) | suspend);
+    auto const whole = swapped(repeated(color_bytes(color, 3), 32));
+    auto       want  = std::vector<std::byte>(96, std::byte{canary_byte});
+    std::copy_n(whole.begin(), 64, want.begin());
+    CHECK(r.bytes_at(dest_at, 96) == want);
+    r.write(cr, mode(3));
+    r.finish();
+    check_done(r);
+    CHECK(r.bytes_at(dest_at, 96) == whole);
   }
   {
     rig const  r;
@@ -2488,35 +3050,47 @@ TEST_CASE(
          .swap        = true});
     run_cycles(r, first, 3);
     r.write(cr, mode(0) | suspend);
-    auto const whole = data;
-    auto       want  = std::vector<std::byte>(16, std::byte{canary_byte});
-    std::copy_n(whole.begin(), 5, want.begin());
+    auto want = std::vector<std::byte>(16, std::byte{canary_byte});
+    std::copy(data.begin(), data.end(), want.begin());
     CHECK(r.bytes_at(dest_at, 16) == want);
     r.write(cr, mode(0));
     r.finish();
-    std::copy(whole.begin(), whole.end(), want.begin());
     CHECK(r.bytes_at(dest_at, 16) == want);
   }
 }
 
-TEST_CASE("a stop of a 4-bit copy writes whole bytes only, inferred")
+TEST_CASE("a stop of a 4-bit copy writes the whole bytes of the burst begun, inferred")
 {
-  rig const  r;
   auto const data = pattern(8);
-  r.put(source_at, data);
-  r.put_fill(dest_at, 8, canary_byte);
-  auto const first = r.f.now().ps;
-  r.launch(
-      {.mode        = 0,
-       .pixels      = 14,
-       .lines       = 1,
-       .fg_format   = 8,
-       .fg_address  = source_at,
-       .out_address = dest_at});
-  run_cycles(r, first, 1);
-  r.write(cr, mode(0) | abort_bit);
-  CHECK(r.bytes_at(dest_at, 8)[0] == data[0]);
-  CHECK(untouched(r.bytes_at(dest_at + 1, 7)));
+  for(auto const cycles : {1u, 2u})
+  {
+    CAPTURE(cycles);
+    rig const r;
+    r.put(source_at, data);
+    r.put_fill(dest_at, 8, canary_byte);
+    auto const first = r.f.now().ps;
+    r.launch(
+        {.mode        = 0,
+         .pixels      = 14,
+         .lines       = 1,
+         .fg_format   = 8,
+         .fg_address  = source_at,
+         .out_address = dest_at});
+    run_cycles(r, first, cycles);
+    r.write(cr, mode(0) | abort_bit);
+    auto const written = r.bytes_at(dest_at, 8);
+    if(cycles == 1)
+    {
+      CHECK(untouched(written));
+    }
+    else
+    {
+      CHECK(
+          std::vector<std::byte>(written.begin(), written.begin() + 7)
+          == std::vector<std::byte>(data.begin(), data.begin() + 7));
+      CHECK(written[7] == std::byte{canary_byte});
+    }
+  }
 }
 
 TEST_CASE("ABORT or SUSP stored while idle abort or hold the next START, inferred")
@@ -2547,7 +3121,7 @@ TEST_CASE("ABORT or SUSP stored while idle abort or hold the next START, inferre
   CHECK(r.read(isr) == 0);
   auto const resumed = r.f.now().ps;
   r.write(cr, mode(3));
-  CHECK(r.dues() == std::vector<std::uint64_t>{resumed + cycles_ps(16, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{resumed + quarters_ps(52, reset_hclk_hz)});
   r.finish();
   check_done(r);
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
@@ -2568,6 +3142,7 @@ TEST_CASE(
     "the watermark sets TWIF with the line LW counted from 1, never for LW 0 or above NL, "
     "measured, the model sets it with the write of that line, the chip later")
 {
+  constexpr std::array<std::uint64_t, 5> twif_at{0, 236, 348, 460, 540};
   for(auto const mark : {0u, 1u, 3u, 4u, 5u, 65535u})
   {
     CAPTURE(mark);
@@ -2581,7 +3156,7 @@ TEST_CASE(
             .out_address = dest_at});
     if(mark >= 1 and mark <= 4)
     {
-      auto const due = first + cycles_ps(16 * mark, reset_hclk_hz);
+      auto const due = first + quarters_ps(twif_at[mark], reset_hclk_hz);
       r.run_to(due - cycles_ps(1, reset_hclk_hz));
       CHECK((r.read(isr) & twif) == 0);
       CHECK_FALSE(r.line());
@@ -2628,53 +3203,63 @@ TEST_CASE("a line that fails to write does not set TWIF, inferred")
 
 TEST_CASE("DT spaces every 32-bit access by 1 + DT cycles while EN is set, inferred")
 {
-  for(auto const enable : {0u, 1u})
+  struct row
   {
-    for(auto const dt : {0u, 1u, 2u, 7u, 255u})
-    {
-      CAPTURE(enable);
-      CAPTURE(dt);
-      rig const r;
-      r.write(amtcr, (dt << 8) | enable);
-      auto const first = r.f.now().ps;
-      r.write(ocolr, color);
-      r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = dest_at});
-      auto const line = 16 * (1 + (enable != 0 ? dt : 0));
-      REQUIRE(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(line, reset_hclk_hz)});
-      r.run_to(first + cycles_ps(line + 1, reset_hclk_hz));
-      CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(2 * line, reset_hclk_hz)});
-    }
+    std::uint32_t enable;
+    std::uint32_t dt;
+    std::uint64_t first_burst;
+    std::uint64_t end;
+  };
+  for(auto const& entry : {
+          row{0, 0,   52,   316  },
+          row{0, 7,   52,   316  },
+          row{1, 0,   52,   316  },
+          row{1, 1,   84,   444  },
+          row{1, 2,   116,  572  },
+          row{1, 7,   276,  1212 },
+          row{1, 255, 8212, 32956}
+  })
+  {
+    CAPTURE(entry.enable);
+    CAPTURE(entry.dt);
+    rig const r;
+    r.write(amtcr, (entry.dt << 8) | entry.enable);
+    auto const first = r.f.now().ps;
+    r.write(ocolr, color);
+    r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = dest_at});
+    REQUIRE(
+        r.dues()
+        == std::vector<std::uint64_t>{first + quarters_ps(entry.first_burst, reset_hclk_hz)});
+    r.run_to(first + quarters_ps(entry.end, reset_hclk_hz) - cycles_ps(1, reset_hclk_hz));
+    CHECK((r.read(cr) & start) != 0);
+    r.run_to(first + quarters_ps(entry.end, reset_hclk_hz) + cycles_ps(1, reset_hclk_hz));
+    CHECK((r.read(cr) & start) == 0);
   }
 }
 
-TEST_CASE("DT adds to the cycles per word, the line overhead and the start latency stay, inferred")
+TEST_CASE(
+    "DT adds a cycle per word read and written of every burst, the first burst waits for its "
+    "reads, inferred")
 {
-  rig const  r{options_with({.cycles_per_word = 2, .line_overhead = 3, .start_latency = 5})};
-  auto const first = r.f.now().ps;
+  constexpr std::array<std::uint64_t, 4> items{102, 352, 402, 652};
+  rig const                              r;
+  auto const                             first = r.f.now().ps;
   r.write(amtcr, (3u << 8) | 1u);
   r.put(source_at, pattern(64));
   r.launch({.mode = 0, .pixels = 8, .lines = 2, .fg_address = source_at, .out_address = dest_at});
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(5 + 16 * 5 + 3, reset_hclk_hz)});
+  expect_items(r, first, items);
 }
 
-TEST_CASE("a DT written while the transfer runs applies from the next line, inferred")
+TEST_CASE("a DT written while the transfer runs leaves the instants of the plan, inferred")
 {
-  rig const r;
+  constexpr std::array<std::uint64_t, 8> items{84, 252, 300, 420, 476, 588, 652, 796};
+  rig const                              r;
   r.write(amtcr, (1u << 8) | 1u);
   auto const first = prefilled(r, {.mode = 3, .pixels = 16, .lines = 4, .out_address = dest_at});
   run_cycles(r, first, 10);
   r.write(amtcr, (3u << 8) | 1u);
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32, reset_hclk_hz)});
-  run_cycles(r, first, 33);
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32 + 64, reset_hclk_hz)});
   r.write(amtcr, 0);
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32 + 64, reset_hclk_hz)});
-  run_cycles(r, first, 97);
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32 + 64 + 16, reset_hclk_hz)});
-  run_cycles(r, first, 113);
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(32 + 64 + 32, reset_hclk_hz)});
-  run_cycles(r, first, 129);
-  check_done(r);
+  expect_items(r, first, items);
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
 }
 
@@ -2687,21 +3272,21 @@ TEST_CASE("an HCLK change after START keeps the elapsed cycles and changes the r
   run_cycles(r, first, 8);
   auto const slowed = r.f.now().ps;
   r.set_rcc("RCC_CFGR2", "HPRE", hclk_div2);
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{slowed + cycles_ps(56, half)});
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{slowed + quarters_ps(332, half)});
   r.run_to(slowed + cycles_ps(20, half));
   auto const fast = r.f.now().ps;
   CHECK(untouched(r.bytes_at(dest_at, 2 * 256)));
   r.set_rcc("RCC_CFGR2", "HPRE", 0);
-  auto const first_end = fast + cycles_ps(36, reset_hclk_hz);
+  auto const first_end = fast + quarters_ps(252, reset_hclk_hz);
   REQUIRE(r.dues() == std::vector<std::uint64_t>{first_end});
   r.run_to(first_end - cycles_ps(1, reset_hclk_hz));
   CHECK(untouched(r.bytes_at(dest_at, 2 * 256)));
   r.run_to(first_end + cycles_ps(1, reset_hclk_hz));
   CHECK(r.bytes_at(dest_at, 2 * 256) == fill_image(128, 64));
-  CHECK(r.dues() == std::vector<std::uint64_t>{first_end + cycles_ps(64, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{first_end + quarters_ps(208, reset_hclk_hz)});
   r.set_rcc("RCC_CFGR2", "HPRE", hclk_div4);
   CHECK(r.dues().size() == 1);
-  CHECK(r.dues()[0] > first_end + cycles_ps(64, reset_hclk_hz));
+  CHECK(r.dues()[0] > first_end + quarters_ps(208, reset_hclk_hz));
   r.finish();
   check_done(r);
 }
@@ -2724,7 +3309,7 @@ TEST_CASE("an HCLK of 0 Hz holds the transfer and the cycles resume with the clo
   auto const back = r.f.now().ps;
   probe.clock->set_hz(hclk, reset_hclk_hz);
   listener->on_clock_change();
-  CHECK(r.dues() == std::vector<std::uint64_t>{back + cycles_ps(56, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{back + quarters_ps(332, reset_hclk_hz)});
   r.finish();
   check_done(r);
 }
@@ -2747,7 +3332,7 @@ TEST_CASE("a START with the HCLK stopped waits and runs when the clock returns, 
   auto const back = r.f.now().ps;
   probe.clock->set_hz(hclk, reset_hclk_hz);
   listener->on_clock_change();
-  CHECK(r.dues() == std::vector<std::uint64_t>{back + cycles_ps(16, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{back + quarters_ps(52, reset_hclk_hz)});
   r.finish();
   CHECK(r.bytes_at(dest_at, 64) == fill_image(16, 16));
 }
@@ -2762,7 +3347,7 @@ TEST_CASE("a poke of SUSP in CR freezes and thaws the cycles like a write")
   r.run_to(r.f.now().ps + cycles_ps(100, reset_hclk_hz));
   auto const back = r.f.now().ps;
   r.poke(cr, mode(3) | start);
-  CHECK(r.dues() == std::vector<std::uint64_t>{back + cycles_ps(12, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{back + quarters_ps(36, reset_hclk_hz)});
 }
 
 TEST_CASE("repeated SUSP and resume leave one pending line and no stale one")
@@ -2777,7 +3362,7 @@ TEST_CASE("repeated SUSP and resume leave one pending line and no stale one")
     r.write(cr, mode(3));
     REQUIRE(r.dues().size() == 1);
   }
-  CHECK(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(16, reset_hclk_hz)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{first + quarters_ps(52, reset_hclk_hz)});
   r.finish();
   check_done(r);
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
@@ -2831,7 +3416,7 @@ TEST_CASE("a snapshot of a suspended transfer resumes into a fresh machine, infe
   CHECK(dues_of(other).empty());
   auto const resumed = other.now().ps;
   REQUIRE(other.target->mem().write(base + cr, 4, mode(3)).has_value());
-  CHECK(dues_of(other) == std::vector<std::uint64_t>{resumed + cycles_ps(11, reset_hclk_hz)});
+  CHECK(dues_of(other) == std::vector<std::uint64_t>{resumed + quarters_ps(72, reset_hclk_hz)});
   other.run_for(1'000'000'000);
   std::vector<std::byte> out(4 * 64);
   REQUIRE(other.target->mem().read_block(dest_at, out).has_value());
@@ -2853,23 +3438,23 @@ TEST_CASE("a snapshot of a running transfer restores a pending line that SUSP wi
   CHECK(dues_of(other).empty());
 }
 
-TEST_CASE("an ABORT or a SUSP whose pixels reach a refused address ends in TEIF, inferred")
+TEST_CASE("an ABORT or a SUSP whose burst reaches a refused address ends in TEIF, inferred")
 {
   for(auto const aborting : {false, true})
   {
     CAPTURE(aborting);
     rig const  r;
-    auto const begin = sram_end - 2 * 32 - 12;
-    r.put_fill(begin, 64 + 12, canary_byte);
+    auto const begin = sram_end - 12;
+    r.put_fill(begin, 12, canary_byte);
     r.write(ocolr, color);
     auto const first = r.f.now().ps;
-    r.launch({.mode = 3, .pixels = 8, .lines = 4, .out_address = begin});
-    run_cycles(r, first, 22);
+    r.launch({.mode = 3, .pixels = 16, .lines = 2, .out_address = begin});
+    run_cycles(r, first, 2);
     r.write(cr, mode(3) | (aborting ? abort_bit : suspend));
-    CHECK(r.read(isr) == (teif | twif));
+    CHECK(r.read(isr) == teif);
     CHECK(r.read(cr) == mode(3));
     CHECK(r.dues().empty());
-    CHECK(r.bytes_at(begin + 64, 12) == repeated(color_bytes(color, 4), 3));
+    CHECK(r.bytes_at(begin, 12) == repeated(color_bytes(color, 4), 3));
   }
 }
 
@@ -2887,9 +3472,9 @@ TEST_CASE("a resumed line reads and writes only the bytes after the stopped pref
   r.finish();
   check_done(r);
   auto want = std::vector<std::byte>(data.begin(), data.begin() + 4);
-  want.insert(want.end(), data.begin(), data.begin() + 20);
-  want.insert(want.end(), data.begin() + 16, data.begin() + 20);
-  want.insert(want.end(), data.begin() + 24, data.begin() + 64);
+  want.insert(want.end(), data.begin(), data.begin() + 32);
+  want.insert(want.end(), data.begin() + 28, data.begin() + 32);
+  want.insert(want.end(), data.begin() + 36, data.begin() + 64);
   CHECK(r.bytes_at(source_at, 68) == want);
 }
 
@@ -2904,7 +3489,7 @@ TEST_CASE("an HCLK change while SUSP is set keeps the transfer frozen, inferred"
   CHECK(r.dues().empty());
   auto const resumed = r.f.now().ps;
   r.write(cr, mode(3));
-  CHECK(r.dues() == std::vector<std::uint64_t>{resumed + cycles_ps(11, reset_hclk_hz / 2)});
+  CHECK(r.dues() == std::vector<std::uint64_t>{resumed + quarters_ps(72, reset_hclk_hz / 2)});
   r.finish();
   check_done(r);
   CHECK(r.bytes_at(dest_at, 4 * 64) == fill_image(64, 64));
@@ -2925,7 +3510,7 @@ TEST_CASE(
   std::vector<std::byte> out(4 * 64);
   REQUIRE(other.target->mem().write(base + cr, 4, mode(3) | abort_bit).has_value());
   REQUIRE(other.target->mem().read_block(dest_at, out).has_value());
-  CHECK(out == fill_image(64, 21));
+  CHECK(out == fill_image(64, 16));
 }
 
 TEST_CASE("a restored suspended overlapping copy resumes after the stored written prefix, inferred")
@@ -2966,13 +3551,16 @@ constexpr std::uint32_t    fnv_prime        = 0x0100'0193;
 constexpr std::uint32_t    fill_words       = area_width * area_height / 2;
 constexpr std::uint32_t    abort_fill_lines = area_height / 2;
 
-constexpr auto fill_due_cycles(std::uint32_t lines) -> std::uint64_t
+constexpr std::uint64_t fill_first_burst_end = 118;
+
+constexpr auto fill_end(std::uint32_t lines) -> std::uint64_t
 {
-  auto const& variant = stm32::u5_dma2d;
-  return variant.start_latency
-       + lines
-             * (std::uint64_t{area_width} * 2 / 4 * variant.cycles_per_word
-                + variant.line_overhead);
+  return 92 + 84 * 2 * std::uint64_t{lines};
+}
+
+constexpr auto fill_watermark(std::uint32_t line) -> std::uint64_t
+{
+  return 92 + 84 * 2 * std::uint64_t{line};
 }
 
 auto fnv(std::span<std::byte const> bytes) -> std::uint32_t
@@ -3070,7 +3658,7 @@ struct firmware_rig
         == popcorn::stop_reason::address);
     auto const dues = dues_of(f);
     REQUIRE(dues.size() == 1);
-    auto const started = dues[0] - cycles_ps(fill_due_cycles(1), reset_hclk_hz);
+    auto const started = dues[0] - quarters_ps(fill_first_burst_end, reset_hclk_hz);
     CHECK(started <= f.now().ps);
     CHECK(f.now().ps - started <= cycles_ps(2, reset_hclk_hz));
     return started;
@@ -3173,14 +3761,17 @@ TEST_CASE(
   CHECK(r.register_word(isr) == 0);
 }
 
-TEST_CASE("the polled fill of the LL firmware ends at start_latency + NL * line_cycles, inferred")
+TEST_CASE("the polled fill of the LL firmware ends 23 + 21 N cycles after START, inferred")
 {
   firmware_rig const r;
   r.enter("polled");
   auto const started = r.run_to_launch();
-  auto const last    = started + cycles_ps(fill_due_cycles(area_height), reset_hclk_hz);
-  CHECK((r.run_to_time(last - cycles_ps(1, reset_hclk_hz)) & tcif) == 0);
-  CHECK((r.run_to_time(last) & tcif) != 0);
+  auto const last    = started + quarters_ps(fill_end(area_height), reset_hclk_hz);
+  CHECK(last - started == 173'750'000);
+  (void)r.run_to_time(started + cycles_ps(690, reset_hclk_hz));
+  CHECK(dues_of(r.f) == std::vector<std::uint64_t>{last});
+  CHECK((r.run_to_time(last + cycles_ps(4, reset_hclk_hz)) & tcif) != 0);
+  CHECK(dues_of(r.f).empty());
 }
 
 TEST_CASE(
@@ -3190,7 +3781,7 @@ TEST_CASE(
   firmware_rig const r;
   r.enter("interrupt");
   auto const started       = r.run_to_launch();
-  auto const watermark     = started + cycles_ps(fill_due_cycles(watermark_line), reset_hclk_hz);
+  auto const watermark     = started + quarters_ps(fill_watermark(watermark_line), reset_hclk_hz);
   auto const lines_written = [&] {
     auto const bytes = r.area("partial565", std::size_t{area_width} * 2 * area_height);
     auto       lines = 0u;
@@ -3201,9 +3792,9 @@ TEST_CASE(
     return lines;
   };
   CHECK((r.run_to_time(watermark - cycles_ps(1, reset_hclk_hz)) & twif) == 0);
-  CHECK(lines_written() == watermark_line - 1);
+  CHECK(lines_written() == watermark_line + 1);
   CHECK((r.run_to_time(watermark) & twif) != 0);
-  CHECK(lines_written() == watermark_line);
+  CHECK(lines_written() == watermark_line + 1);
   r.run();
   CHECK(r.word("irq_count") == 2);
   CHECK(r.word("irq_flags", 0) == twif);
