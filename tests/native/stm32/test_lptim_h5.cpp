@@ -235,9 +235,25 @@ struct rig
         == stop_reason::time);
   }
 
+  void step() const
+  {
+    static_cast<void>(f->run({.max_instructions = icount{1}}));
+  }
+
   [[nodiscard]] auto now_ps() const -> std::uint64_t
   {
     return f->target->virtual_clock().time().ps;
+  }
+
+  [[nodiscard]] auto top_of(std::uint32_t clocks) const -> std::uint32_t
+  {
+    auto top = std::uint32_t{0};
+    for(std::uint32_t k = 0; k < clocks; ++k)
+    {
+      idle_to(now_ps() + tick);
+      top = std::max(top, read(cnt));
+    }
+    return top;
   }
 
   [[nodiscard]] auto warnings(std::string_view text) const -> std::ptrdiff_t
@@ -322,6 +338,80 @@ TEST_CASE(
     CHECK((r.read(isr) & (arrm | ue)) == 0);
     r.idle_to(anchor + 24 * tick);
     CHECK((r.read(isr) & (arrm | ue)) == (arrm | ue));
+  }
+}
+
+TEST_CASE(
+    "RM0481 48.4, inferred from the STM32U575 measurement: on each instance an ARR written below "
+    "CNT restarts the counter at the next clock with ARRM and UE")
+{
+  for(auto const& which : units)
+  {
+    CAPTURE(which.name);
+    rig        r{which};
+    auto const t = r.started(0, 20);
+    r.idle_to(t + 12 * tick);
+    r.write(arr, 4);
+    r.idle_to(t + 17 * tick);
+    CHECK(r.top_of(60) == 4);
+    CHECK((r.read(isr) & (arrm | ue)) == (arrm | ue));
+  }
+}
+
+TEST_CASE(
+    "RM0481 48.4, inferred from the STM32U575 measurement: on each instance CCR1 equal to ARR "
+    "counts to CCR1 + 1 in every period and warns once")
+{
+  for(auto const& which : units)
+  {
+    CAPTURE(which.name);
+    rig r{which};
+    static_cast<void>(r.started(5, 5));
+    CHECK(r.top_of(12) == 6);
+    CHECK(r.top_of(8) == 6);
+    CHECK(r.warnings("CCR1 at or above ARR") == 1);
+  }
+}
+
+TEST_CASE(
+    "RM0481 48.4, inferred from the STM32U575 measurement: on each instance two ARR writes one "
+    "instruction apart lose both")
+{
+  for(auto const& which : units)
+  {
+    CAPTURE(which.name);
+    rig        r{which};
+    auto const t = r.started(0, 40);
+    r.idle_to(t + tick);
+    r.write(arr, 2);
+    r.step();
+    r.write(arr, 9);
+    CHECK(r.read(arr) == 9);
+    CHECK(r.warnings("both writes are lost") == 1);
+    r.idle_to(t + 40 * tick);
+    CHECK((r.read(isr) & arrok) == 0);
+  }
+}
+
+TEST_CASE(
+    "RM0481 48.4, inferred from the STM32U575 measurement: on each instance ENABLE 0 drops a "
+    "pending ARR write and the next run keeps the old ARR")
+{
+  for(auto const& which : units)
+  {
+    CAPTURE(which.name);
+    rig r{which};
+    r.write(cr, enable);
+    r.idle_to(r.now_ps() + 20 * tick);
+    r.write(arr, 9);
+    r.write(cr, 0);
+    r.idle_to(r.now_ps() + 20 * tick);
+    CHECK(r.read(arr) == 9);
+    CHECK((r.read(isr) & arrok) == 0);
+    r.write(cr, enable);
+    r.idle_to(r.now_ps() + 20 * tick);
+    r.write(cr, enable | cntstrt);
+    CHECK(r.top_of(40) <= 1);
   }
 }
 

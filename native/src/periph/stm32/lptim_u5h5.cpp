@@ -112,6 +112,13 @@ enum class use : std::uint8_t
   count,
 };
 
+enum class match : std::uint8_t
+{
+  first,
+  second,
+  reload,
+};
+
 constexpr auto unmodelled_table = std::to_array<std::string_view>({
     "IN1SEL not 00, comp1_out or a reserved input 1, with CKSEL 1 or COUNTMODE 1, IN2SEL not 00, "
     "comp2_out or a reserved input 2, with ENC 1, or IC1SEL or IC2SEL not 00 on a capture channel "
@@ -225,50 +232,74 @@ struct lptim_u5h5_state
  *        reloads REP, RM0456 58.4.16. One-shot mode stops at 0 at the update event, RM0456 58.4.8.
  *        CC1IF and ARRM set one counter cycle after the counter reaches CCR1 and ARR, so CC1IF
  *        reads CNT CCR1 + 1 and ARRM reads CNT 0, RM0456 58.4.19. A counter cycle is one prescaled
- *        tick. UE sets with ARRM at the update event, measured on the same board. CCR1 above ARR
- *        never matches, CCR1 equal to ARR sets CC1IF with ARRM, and a counter above a lowered ARR
- *        runs to 0xFFFF before it overflows, inferred. A CCR1 value the counter holds at the
- *        instant the value takes effect matches one counter cycle later, a smaller one in the next
- *        period, inferred. With the kernel clock counting, a match flag in flight, its match at or
- *        before the instant its value takes effect and its flag after, sets at that instant,
- *        inferred. COUNTRST and a RSTARE read lose a flag in flight. A CCR1 or ARR write with
- *        ENABLE 1 sets CMP1OK or ARROK 2 prescaled clocks and 1 kernel clock later, a fit to the
- *        windows measured on the same board, inferred where the fit is off, by up to 0.65 prescaled
- *        clock: RM0456 58.4.11 states a latency with no number. With PRELOAD 0, or with the counter
- *        stopped, the value takes effect at the flag, and counter ticks up to it compare with the
- *        old values, inferred. With PRELOAD 1 and the counter started, from the CNTSTRT or SNGSTRT
- *        write on, inferred, it takes effect at the first update event at or after the flag, RM0456
- *        58.4.11. ENABLE written to 0 and the one-shot stop apply such a value at once, inferred.
- *        An RCR write with ENABLE 1 sets REPOK 4 APB clocks plus 2 prescaled clocks and 1 kernel
- *        clock later, RM0456 58.4.16, the APB clock taken at the write, inferred. The repetition
- *        counter takes the new REP at the first update event at or after REPOK, PRELOAD 0 or 1,
- *        RM0456 58.4.16, inferred for PRELOAD 0, where RM0456 58.4.11 states an immediate RCR
- *        update. A flag due at the instant of an update event applies before it: the update and a
- *        one-shot stop use the old value and the new one counts from then, and a REPOK at that
- *        instant reloads the new REP, inferred. An ARR write clears UE, RM0456 58.7.2. A DIER write
- *        with ENABLE 1 sets DIEROK, and takes effect, 2 prescaled clocks and 1 kernel clock later
- *        as CMP1OK does, inferred: RM0456 58.7.8 states the flag with no latency. Each DIER bit the
- *        write changes then clears its ISR flag, ES0499 2.17.3, at that instant, inferred. Terms
- *        due at the same time apply in the order CC1IF, ARRM, CMP1OK, ARROK, DIEROK, REPOK,
- *        COUNTRST, UE, update event, mode switch, inferred. A match flag due with a value that
- *        takes effect at the same instant belongs to the old value. COUNTRST written with ENABLE 1
- *        resets CNT 3 prescaled clocks later and reads 1 until then, measured on the same board
- *        where RM0456 58.4.14 states kernel clocks, the 3 a fit to the measured windows, inferred,
- *        RM0456 58.7.11, the count restarting at that instant with the update event due then
- *        dropped, inferred. A COUNTRST write with ENABLE 0 is discarded, RM0456 58.7.11.
+ *        tick. UE sets with ARRM at the update event, measured on the same board. A counter above
+ *        ARR, left there by an ARR written below CNT, restarts at the next prescaled clock as an
+ *        overflow: it counts to 0, sets ARRM and UE there, counts the repetition counter and stops
+ *        a one-shot run, measured on the same board for the count and for ARRM and UE, the
+ *        repetition count and the stop inferred. With PRELOAD 1 the value applies at the update
+ *        event and the counter runs to the old ARR, inferred. With CCR1 equal to or above ARR and
+ *        channel 1 comparing, the counter counts to CCR1 + 1, CC1IF sets at CNT CCR1 + 1 and ARRM
+ *        and UE at CNT ARR + 1, measured on the same board, the cap of the count at 0xFFFF
+ *        inferred, where RM0456 58.7.13 requires ARR above CCR1, CCR2 included, which logs no
+ *        warning. The update event, the repetition counter and the PRELOAD transfer
+ *        come at the wrap to 0, and a UE cleared before the wrap is not set again there, inferred.
+ *        ARRM sets once there, where the STM32L476 sets it at every counter clock above ARR,
+ *        inferred. A counter start, and a CCR1 or ARR write with the counter running, that leaves
+ *        CCR1 at or above ARR logs one model_warning and raises model_error under
+ *        strict_peripherals. With COUNTMODE 1, CKSEL 1 or ENC 1 a counter above ARR counts to
+ *        0xFFFF before it overflows and CCR1 above ARR never matches, inferred. A CCR1 value the
+ *        counter holds at the instant the value takes effect matches one counter cycle later, a
+ *        smaller one in the next period, inferred. With the kernel clock counting, a match flag in
+ *        flight, its match at or before the instant its value takes effect and its flag after, sets
+ *        at that instant, inferred. COUNTRST and a RSTARE read lose a flag in flight. A CCR1 or ARR
+ *        write with ENABLE 1 sets CMP1OK or ARROK 2 prescaled clocks and 1 kernel clock later, a
+ *        fit to the windows measured on the same board, inferred where the fit is off, by up to
+ *        0.65 prescaled clock: RM0456 58.4.11 states a latency with no number. With PRELOAD 0, or
+ *        with the counter stopped, the value takes effect at the flag, and counter ticks up to it
+ *        compare with the old values, inferred. With PRELOAD 1 and the counter started, from the
+ *        CNTSTRT or SNGSTRT write on, inferred, it takes effect at the first update event at or
+ *        after the flag, RM0456 58.4.11. ENABLE written to 0 and the one-shot stop apply such a
+ *        value at once, inferred. An RCR write with ENABLE 1 sets REPOK 4 APB clocks plus 2
+ *        prescaled clocks and 1 kernel clock later, RM0456 58.4.16, the APB clock taken at the
+ *        write, inferred. The repetition counter takes the new REP at the first update event at or
+ *        after REPOK, PRELOAD 0 or 1, RM0456 58.4.16, inferred for PRELOAD 0, where RM0456 58.4.11
+ *        states an immediate RCR update. A flag due at the instant of an update event applies
+ *        before it: the update and a one-shot stop use the old value and the new one counts from
+ *        then, and a REPOK at that instant reloads the new REP, inferred. An ARR write clears UE,
+ *        RM0456 58.7.2. A DIER write with ENABLE 1 sets DIEROK, and takes effect, 2 prescaled
+ *        clocks and 1 kernel clock later as CMP1OK does, inferred: RM0456 58.7.8 states the flag
+ *        with no latency. Each DIER bit the write changes then clears its ISR flag, ES0499 2.17.3,
+ *        at that instant, inferred. Terms due at the same time apply in the order CC1IF, ARRM,
+ *        CMP1OK, ARROK, DIEROK, REPOK, COUNTRST, UE, update event, mode switch, inferred. A match
+ *        flag due with a value that takes effect at the same instant belongs to the old value.
+ *        COUNTRST written with ENABLE 1 resets CNT 3 prescaled clocks later and reads 1 until then,
+ *        measured on the same board where RM0456 58.4.14 states kernel clocks, the 3 a fit to the
+ *        measured windows, inferred, RM0456 58.7.11, the count restarting at that instant with the
+ *        update event due then dropped, inferred. A COUNTRST write with ENABLE 0 is discarded,
+ *        RM0456 58.7.11.
  *        With RSTARE 1 a CPU or DMA read of CNT returns the count and resets CNT, RM0456 58.4.14,
  *        the count restarting at the read, inferred. A debugger read leaves CNT, inferred.
  *        RSTARE written with ENABLE 0 is discarded, RM0456 58.7.11.
- *        A flag that sets while its DIER bit is in effect arms the LPTIM IRQ until ICR clears
- *        it, so a DIER bit set after its flag raises nothing, RM0456 58.6. ENABLE written to 0
- *        stops the counter at 0, keeps the flags and a pending CCR1, ARR, RCR or DIER write and
- *        drops a pending COUNTRST and the repetition count, inferred.
- *        RM0456 58.7.10 allows CFGR writes only with ENABLE 0, and 58.7.8, 58.7.12, 58.7.13 and
- *        58.7.16 DIER, CCR1, ARR and RCR writes only with ENABLE 1, and RM0456 58.4.11, 58.4.16
- *        and 58.7.8 a second CCR1, ARR, RCR or DIER write only after its OK flag. The model keeps
- *        the register for a write outside its rule, inferred, the second write excepted, whose
- *        value replaces the pending one outside strict_peripherals, inferred: each logs one
- *        model_warning and raises model_error under strict_peripherals.
+ *        A flag that sets while its DIER bit is in effect arms the LPTIM IRQ until ICR clears it,
+ *        so a DIER bit set after its flag raises nothing, RM0456 58.6. ENABLE written to 0 stops
+ *        the counter at 0, keeps the flags and drops a pending CCR1, ARR, CCR2, RCR or DIER write,
+ *        a pending COUNTRST and the repetition count: the register reads the new value, no OK flag
+ *        sets and the counter keeps the old one, measured on the same board for ARR written up to
+ *        400 CPU cycles before ENABLE 0 at PRESC 128, the value applying when ENABLE 0 comes after
+ *        the OK flag, the other registers inferred. RM0456 58.7.10 allows CFGR writes only with
+ *        ENABLE 0, and 58.7.8, 58.7.12, 58.7.13 and 58.7.16 DIER, CCR1, ARR and RCR writes only
+ *        with ENABLE 1, and RM0456 58.4.11, 58.4.16 and 58.7.8 a second CCR1, ARR, RCR or DIER
+ *        write only after its OK flag. The model keeps the register for a write outside its rule,
+ *        inferred, the second write excepted: each logs one model_warning and raises model_error
+ *        under strict_peripherals. A second CCR1, CCR2 or ARR write within one kernel clock of the
+ *        first, one clock and the 1 ps of time rounding included, loses both writes, the register
+ *        reading the second value, no OK flag setting and the counter keeping the value it had, and
+ *        logs the lost pair warning only, measured on the same board for ARR and CCR1 with two
+ *        stores back to back at a kernel clock equal to the CPU clock, the spacing of the two
+ *        stores inferred, and mixed under one clock at a ratio of 40, where the board mostly
+ *        applied the second write 0.5 clock after the first and the model loses both, inferred, the
+ *        bound of one clock and CCR2 inferred. A second write more than one kernel clock later, and
+ *        a second RCR or DIER write, replaces the pending value, inferred.
  *        SNGSTRT written while the counter runs in continuous mode makes it stop at a later update
  *        event, and CNTSTRT written in one-shot mode makes it go on counting, RM0456 58.4.8. The
  *        new mode reaches the counter 3 prescaled clocks after the write and the written bit reads
@@ -286,20 +317,19 @@ struct lptim_u5h5_state
  *        rises at CNT CCR1 + 1 with CC1IF, CCR1 0 at CNT 1, and falls at CNT 0 with ARRM, RM0456
  *        58.4.19 and Figures 747 and 748. A signal edge carries the whole ps at or after its
  *        instant, so a kernel clock that is not a whole ps puts it up to 1 ps late. CCR1 at or
- *        above ARR keeps it inactive, RM0456 58.4.10 requires ARR above CCR1. A CCR1 value that
- *        takes effect moves the level at its CMP1OK, inferred. A one-pulse run gives one pulse.
- *        With WAVE 1 it rises once and keeps its level until ENABLE is written to 0, and a CNTSTRT
- *        or SNGSTRT after the first start is discarded until then, the software restart inferred.
- *        The level is OC1REF xor CC1P bit 0 with CC1E 1 and CC1SEL 0, 0 otherwise, inferred, and
- *        WAVPOL on LPTIM4. A polarity or CC1E change takes effect at the register write, also
- *        with ENABLE 0, RM0456 58.4.10.
- *        ENABLE written to 0 and LPTIMxRST drop the level to inactive at the write, inferred. A
- *        sink that starts listening sees the edges from then on. Channel 2 of a channel
- *        instance compares CCR2 as channel 1 compares CCR1: CC2IF, CMP2OK, the level of the
- *        trigger signal `lptim<n>_ch2` with CC2P bit 0 and CC2E, and PRELOAD 1 at the update
- *        event follow channel 1, RM0456 58.4.19 and 58.7.18. CC2IF sets with CC2SEL 0, also with
- *        CC2E 0, RM0456 58.7.2, so the reset CCR2 0 sets it at CNT 1 of every run. WAVE 1
- *        latches each channel on its own, also with its CCxE 0, inferred.
+ *        above ARR keeps it inactive, inferred, RM0456 58.4.10 requires ARR above CCR1. A CCR1
+ *        value that takes effect moves the level at its CMP1OK, inferred. A one-pulse run gives one
+ *        pulse. With WAVE 1 it rises once and keeps its level until ENABLE is written to 0, and a
+ *        CNTSTRT or SNGSTRT after the first start is discarded until then, the software restart
+ *        inferred. The level is OC1REF xor CC1P bit 0 with CC1E 1 and CC1SEL 0, 0 otherwise,
+ *        inferred, and WAVPOL on LPTIM4. A polarity or CC1E change takes effect at the register
+ *        write, also with ENABLE 0, RM0456 58.4.10. ENABLE written to 0 and LPTIMxRST drop the
+ *        level to inactive at the write, inferred. A sink that starts listening sees the edges from
+ *        then on. Channel 2 of a channel instance compares CCR2 as channel 1 compares CCR1: CC2IF,
+ *        CMP2OK, the level of the trigger signal `lptim<n>_ch2` with CC2P bit 0 and CC2E, and
+ *        PRELOAD 1 at the update event follow channel 1, RM0456 58.4.19 and 58.7.18. CC2IF sets
+ *        with CC2SEL 0, also with CC2E 0, RM0456 58.7.2, so the reset CCR2 0 sets it at CNT 1 of
+ *        every run. WAVE 1 latches each channel on its own, also with its CCxE 0, inferred.
  *        With CCxSEL 1 on LPTIM1 to LPTIM3 channel x captures, RM0456 58.3 Table 599 and 58.4.18.
  *        Its input is the pin signal `lptim<n>_chx` with CFGR2 ICxSEL 00, RM0456 58.4.3 Tables 607
  *        to 610. IC2SEL 01 to 11 select the internal clocks of RM0456 Tables 608 to 610, LSI and
@@ -469,13 +499,26 @@ struct lptim_u5h5_state
  *   the update event, RM0456 58.4.8. An ARR write clears UE, RM0456 58.7.2.
  * - CC1IF and ARRM set one counter cycle after the counter reaches CCR1 and ARR, so CC1IF reads CNT
  *   CCR1 + 1 and ARRM reads CNT 0, RM0456 58.4.19. A counter cycle is one prescaled tick. UE sets
- *   with ARRM at the update event, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08. CCR1 above
- *   ARR never matches, CCR1 equal to ARR sets CC1IF with ARRM, and a counter
- *   above a lowered ARR counts to 0xFFFF before it wraps, inferred. A CCR1 value the counter holds
- *   at the instant the value takes effect matches one counter cycle later, a smaller one in the
- *   next period, inferred. With the kernel clock counting, a match flag in flight, its match at or
- *   before the instant its value takes effect and its flag after, sets at that instant, inferred. A
- *   COUNTRST or a RSTARE read restarts the count and loses a flag in flight, inferred.
+ *   with ARRM at the update event, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08. A counter
+ *   above ARR, left there by an ARR written below CNT, restarts at the next prescaled clock as an
+ *   overflow: it counts to 0, sets ARRM and UE there, counts the repetition counter and stops a
+ *   one-shot run, measured on the same board for the count and for ARRM and UE, the repetition
+ *   count and the stop inferred. With PRELOAD 1 the value applies at the update event and the
+ *   counter runs to the old ARR, inferred. With CCR1 equal to or above ARR and channel 1 comparing,
+ *   the counter counts to CCR1 + 1, CC1IF sets at CNT CCR1 + 1 and ARRM and UE at CNT ARR + 1,
+ *   measured on the same board, the cap of the count at 0xFFFF inferred, where RM0456 58.7.13
+ *   requires ARR above CCR1, CCR2 included, which logs no warning. The
+ *   update event, the repetition counter and the PRELOAD transfer come at the wrap to 0, and a UE
+ *   cleared before the wrap is not set again there, inferred. ARRM sets once there, where the
+ *   STM32L476 sets it at every counter clock above ARR, inferred. A counter start, and a CCR1 or
+ *   ARR write with the counter running, that leaves CCR1 at or above ARR logs one model_warning and
+ *   raises model_error under strict_peripherals. With COUNTMODE 1, CKSEL 1 or ENC 1 a counter above
+ *   ARR counts to 0xFFFF before it overflows and CCR1 above ARR never matches, inferred. A CCR1
+ *   value the counter holds at the instant the value takes effect matches one counter cycle later,
+ *   a smaller one in the next period, inferred. With the kernel clock counting, a match flag in
+ *   flight, its match at or before the instant its value takes effect and its flag after, sets at
+ *   that instant, inferred. A COUNTRST or a RSTARE read restarts the count and loses a flag in
+ *   flight, inferred.
  * - CMP1OK and ARROK set 2 prescaled clocks and 1 kernel clock after the CCR1 or ARR write,
  *   measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08, from 281 to 289 CPU cycles at PRESC 128,
  *   30 to 36 at PRESC 16, 5 to 9 at PRESC 4, 3 or less at PRESC 1, and 760 to 920 with a 100 kHz
@@ -520,13 +563,24 @@ struct lptim_u5h5_state
  *   the counter runs is discarded, inferred. A second CNTSTRT or SNGSTRT before the first reaches
  *   the counter replaces it, logs one `model_warning` and raises `ModelError` under `strict`,
  *   inferred.
- * - ENABLE written to 0 stops the counter at 0, keeps the flags and a pending CCR1, ARR, RCR or
- *   DIER write, and drops a pending COUNTRST and the repetition count, inferred.
+ * - ENABLE written to 0 stops the counter at 0, keeps the flags and drops a pending CCR1, ARR,
+ *   CCR2, RCR or DIER write, a pending COUNTRST and the repetition count: the register reads the
+ *   new value, no OK flag sets and the counter keeps the old one, measured on an STM32U575
+ *   NUCLEO-U575ZI-Q, 2026-12-08, for ARR written up to 400 CPU cycles before ENABLE 0 at PRESC 128,
+ *   the value applying when ENABLE 0 comes after the OK flag, the other registers inferred.
  * - A CFGR write with ENABLE 1, a DIER, CCR1, ARR or RCR write with ENABLE 0, RM0456 58.7.8,
  *   58.7.10, 58.7.12, 58.7.13 and 58.7.16, and a second DIER, CCR1, ARR or RCR write before its OK
  *   flag, RM0456 58.4.11, 58.4.16 and 58.7.8, log one `model_warning` each and raise `ModelError`
- *   under `strict`. The register keeps its value, inferred, except the second write outside
- *   `strict`, whose value replaces the pending one, inferred.
+ *   under `strict`. The register keeps its value, inferred, except the second write. A second CCR1,
+ *   CCR2 or ARR write within one kernel clock of the first, one clock and the 1 ps of time rounding
+ *   included, loses both writes, the register reading the second value, no OK flag setting and the
+ *   counter keeping the value it had, and logs the lost pair warning only, measured on an
+ *   STM32U575 NUCLEO-U575ZI-Q, 2026-12-08, for ARR and CCR1 with two stores back to back at a
+ *   kernel clock equal to the CPU clock, the spacing of the two stores inferred, and mixed under
+ *   one clock at a ratio of 40, where the board mostly applied the second write 0.5 clock after
+ *   the first and the model loses both, inferred, the bound of one clock and CCR2 inferred. A
+ *   second write more than one kernel clock later, and a second RCR or DIER write, replaces the
+ *   pending value, inferred.
  * - CFGR2 IN1SEL selects input 1, IN2SEL input 2, IC1SEL and IC2SEL the capture inputs.
  * - The output of channel 1 of LPTIM1 to LPTIM3 drives the trigger signal `lptim1_ch1`,
  *   `lptim2_ch1` or `lptim3_ch1`, channel 2 `lptim1_ch2` to `lptim3_ch2`, and the output of LPTIM4
@@ -534,13 +588,13 @@ struct lptim_u5h5_state
  *   output rises at CNT CCR1 + 1 with CC1IF, CCR1 0 at CNT 1, and falls at CNT 0 with ARRM, RM0456
  *   58.4.19 and Figures 747 and 748. A signal edge carries the whole ps at or after its instant, so
  *   a kernel clock that is not a whole ps puts it up to 1 ps late. CCR1 at or above ARR keeps it
- *   inactive, RM0456 58.4.10. A CCR1 value that takes effect moves the level at its CMP1OK,
- *   inferred. A one-pulse run gives one pulse. With WAVE 1 it rises once and keeps its level until
- *   ENABLE is written to 0, and a CNTSTRT or SNGSTRT after the first start is discarded until then,
- *   the software restart inferred. The level is the compare result xor CC1P bit 0 with CC1E 1 and
- *   CC1SEL 0, and 0 otherwise, inferred. LPTIM4 uses WAVPOL. A polarity or CC1E change takes effect
- *   at the register write, also with ENABLE 0, RM0456 58.4.10. ENABLE written to 0 and LPTIMxRST
- *   drop the level to inactive at the write, inferred.
+ *   inactive, inferred, RM0456 58.4.10. A CCR1 value that takes effect moves the level at its
+ *   CMP1OK, inferred. A one-pulse run gives one pulse. With WAVE 1 it rises once and keeps its
+ *   level until ENABLE is written to 0, and a CNTSTRT or SNGSTRT after the first start is discarded
+ *   until then, the software restart inferred. The level is the compare result xor CC1P bit 0 with
+ *   CC1E 1 and CC1SEL 0, and 0 otherwise, inferred. LPTIM4 uses WAVPOL. A polarity or CC1E change
+ *   takes effect at the register write, also with ENABLE 0, RM0456 58.4.10. ENABLE written to 0 and
+ *   LPTIMxRST drop the level to inactive at the write, inferred.
  * - Channel 2 of LPTIM1 to LPTIM3 compares CCR2 as channel 1 compares CCR1: CC2IF and the level of
  *   `lptim<n>_ch2` come at CNT CCR2 + 1, CMP2OK follows a CCR2 write 3 kernel clocks later, and
  *   PRELOAD 1 applies CCR2 at the update event. The level is the compare result xor CC2P bit 0 with
@@ -719,7 +773,9 @@ struct lptim_u5h5_state
  * LPTIM1 and LPTIM2 only and ship no description.
  *
  * - The start, COUNTRST, UE and OK flag latencies of the STM32U5 above, measured on an STM32U575
- *   only, are taken by the STM32H5 instances, inferred.
+ *   only, and the counter restart above a lowered ARR, the period with CCR1 at or above ARR, the
+ *   lost second write and the dropped pending write at ENABLE 0, are taken by the STM32H5
+ *   instances, inferred.
  * - The trigger inputs of TRIGSEL follow RM0481 Table 532: LPTIM1 tamp_trg2 and gpdma1_ch1_tcf at 4
  *   and 5, LPTIM2 gpdma1_ch0_tcf and gpdma1_ch4_tcf, the other instances reserved there. No model
  *   produces the RTC, TAMP or GPDMA triggers, so a start armed with such a TRIGSEL logs one
@@ -822,11 +878,14 @@ private:
   [[nodiscard]] auto ticks_at(std::uint64_t ps) const -> std::optional<std::uint64_t>;
   [[nodiscard]] auto count_at(std::uint64_t ps) const -> std::uint32_t;
   [[nodiscard]] auto ceil_ps(wide at) const -> std::uint64_t;
-  [[nodiscard]] auto ticks_to(std::uint32_t value) const -> std::uint64_t;
-  [[nodiscard]] auto match_due(std::uint32_t value) const -> std::optional<std::uint64_t>;
+  [[nodiscard]] auto wrap_value() const -> std::uint32_t;
+  [[nodiscard]] auto ticks_to(std::uint32_t value, match kind) const -> std::uint64_t;
+  [[nodiscard]] auto match_due(std::uint32_t value, match kind) const
+      -> std::optional<std::uint64_t>;
   [[nodiscard]] auto next_term() const -> std::optional<due_term>;
   void               offer_captures(std::optional<due_term>& best) const;
-  [[nodiscard]] auto in_flight(std::uint32_t value, std::uint64_t ps) const -> bool;
+  [[nodiscard]] auto in_flight(std::uint32_t value, std::uint64_t ps, match kind) const -> bool;
+  [[nodiscard]] auto lost_pair(std::uint64_t due, std::uint64_t ps) const -> bool;
   [[nodiscard]] auto
       latency(std::uint64_t halves, std::uint64_t cycles, std::uint64_t extra = 0) const -> wide;
   [[nodiscard]] auto kernel_due(std::uint64_t ps, wide units) const -> std::uint64_t;
@@ -836,7 +895,10 @@ private:
   [[nodiscard]] auto overflows(std::uint64_t ticks) const -> std::uint64_t;
   [[nodiscard]] auto repetition_after(std::uint64_t count) const -> std::uint32_t;
   [[nodiscard]] auto update_ticks() const -> std::uint64_t;
+  [[nodiscard]] auto update_at() const -> std::optional<wide>;
   [[nodiscard]] auto update_due() const -> std::optional<std::uint64_t>;
+  [[nodiscard]] auto update_flag_lead() const -> std::uint64_t;
+  [[nodiscard]] auto update_flag_early() const -> std::optional<std::uint64_t>;
   [[nodiscard]] auto preload() const -> bool;
   [[nodiscard]] auto wave() const -> bool;
   [[nodiscard]] auto outputs() const -> std::size_t;
@@ -871,6 +933,7 @@ private:
   void               restart_count(std::uint64_t ps);
   void               unmodelled(use which, std::string_view reg);
   void               refuse_at_start();
+  void               refuse_compare_at_reload();
   void               refuse_channels();
   void               sync_out(std::uint64_t ps);
   void               refresh();
@@ -960,6 +1023,7 @@ private:
   bool                                      switch_logged_  = false;
   bool                                      trigger_logged_ = false;
   bool                                      single_logged_  = false;
+  bool                                      above_logged_   = false;
 };
 
 lptim_u5h5::lptim_u5h5(
@@ -1172,10 +1236,20 @@ void lptim_u5h5::set_anchor(wide at)
   state_.anchor_frac = static_cast<std::uint64_t>(at % state_.hz);
 }
 
+auto lptim_u5h5::wrap_value() const -> std::uint32_t
+{
+  if(external() or capturing(0) or state_.compare < state_.reload)
+  {
+    return state_.reload;
+  }
+  return std::min(state_.compare + 1u, counter_top);
+}
+
 auto lptim_u5h5::first_wrap() const -> std::uint64_t
 {
   auto const from = state_.anchor_count;
-  return from <= state_.reload ? state_.reload + 1u - from : counter_top + 1u - from;
+  auto const wrap = wrap_value();
+  return from <= wrap ? wrap + 1u - from : 1u;
 }
 
 auto lptim_u5h5::position(std::uint64_t ticks) const -> std::uint32_t
@@ -1185,7 +1259,7 @@ auto lptim_u5h5::position(std::uint64_t ticks) const -> std::uint32_t
   {
     return static_cast<std::uint32_t>(state_.anchor_count + ticks);
   }
-  return static_cast<std::uint32_t>((ticks - wrap) % (std::uint64_t{state_.reload} + 1u));
+  return static_cast<std::uint32_t>((ticks - wrap) % period());
 }
 
 auto lptim_u5h5::ticks_at(std::uint64_t ps) const -> std::optional<std::uint64_t>
@@ -1209,24 +1283,27 @@ auto lptim_u5h5::ceil_ps(wide at) const -> std::uint64_t
   return static_cast<std::uint64_t>((at + state_.hz - 1) / state_.hz);
 }
 
-auto lptim_u5h5::ticks_to(std::uint32_t value) const -> std::uint64_t
+auto lptim_u5h5::ticks_to(std::uint32_t value, match kind) const -> std::uint64_t
 {
-  auto const from   = state_.anchor_count;
-  auto const period = std::uint64_t{state_.reload} + 1u;
-  return from <= state_.reload ? (value >= from ? value - from : period - from + value)
-                               : first_wrap() + value;
+  auto const from = state_.anchor_count;
+  if(from <= wrap_value())
+  {
+    return value >= from ? value - from : period() - from + value;
+  }
+  return kind == match::reload ? 0u : first_wrap() + value;
 }
 
-auto lptim_u5h5::match_due(std::uint32_t value) const -> std::optional<std::uint64_t>
+auto lptim_u5h5::match_due(std::uint32_t value, match kind) const -> std::optional<std::uint64_t>
 {
-  if(state_.running == 0 or state_.hz == 0 or external() or value > state_.reload)
+  auto const limit = kind == match::first ? wrap_value() : state_.reload;
+  if(state_.running == 0 or state_.hz == 0 or external() or value > limit)
   {
     return std::nullopt;
   }
-  auto const step    = wide{std::uint64_t{state_.reload} + 1u} * tick_unit();
+  auto const step    = wide{period()} * tick_unit();
   auto const floor   = wide{state_.floor_ps} * state_.hz;
   auto const settled = wide{state_.settled_ps} * state_.hz;
-  auto       at      = anchor() + wide{ticks_to(value) + 1u} * tick_unit();
+  auto       at      = anchor() + wide{ticks_to(value, kind) + 1u} * tick_unit();
   if(at <= floor)
   {
     at += ((floor - at) / step + 1) * step;
@@ -1283,7 +1360,7 @@ auto lptim_u5h5::repetition_ok_due(std::uint64_t ps) const -> std::uint64_t
 
 auto lptim_u5h5::period() const -> std::uint64_t
 {
-  return std::uint64_t{state_.reload} + 1u;
+  return std::uint64_t{wrap_value()} + 1u;
 }
 
 auto lptim_u5h5::overflows(std::uint64_t ticks) const -> std::uint64_t
@@ -1308,7 +1385,7 @@ auto lptim_u5h5::update_ticks() const -> std::uint64_t
   return first_wrap() + std::uint64_t{state_.repetition} * period();
 }
 
-auto lptim_u5h5::update_due() const -> std::optional<std::uint64_t>
+auto lptim_u5h5::update_at() const -> std::optional<wide>
 {
   if(state_.running == 0 or state_.hz == 0 or external())
   {
@@ -1322,7 +1399,38 @@ auto lptim_u5h5::update_due() const -> std::optional<std::uint64_t>
   {
     at += ((settled - at) / step + 1) * step;
   }
-  return ceil_ps(at);
+  return at;
+}
+
+auto lptim_u5h5::update_due() const -> std::optional<std::uint64_t>
+{
+  auto const at = update_at();
+  return at ? std::optional{ceil_ps(*at)} : std::nullopt;
+}
+
+auto lptim_u5h5::update_flag_lead() const -> std::uint64_t
+{
+  return wrap_value() - state_.reload;
+}
+
+auto lptim_u5h5::update_flag_early() const -> std::optional<std::uint64_t>
+{
+  auto const lead = update_flag_lead();
+  auto const at   = update_at();
+  if(lead == 0 or not at or state_.update_flag_due != 0 or not wants_update_events())
+  {
+    return std::nullopt;
+  }
+  if(wide{lead} * tick_unit() >= *at)
+  {
+    return std::nullopt;
+  }
+  auto const early = *at - wide{lead} * tick_unit();
+  if(early <= wide{state_.settled_ps} * state_.hz)
+  {
+    return std::nullopt;
+  }
+  return ceil_ps(early);
 }
 
 auto lptim_u5h5::preload() const -> bool
@@ -1389,7 +1497,7 @@ auto lptim_u5h5::out_due() const -> std::optional<std::uint64_t>
   {
     return std::nullopt;
   }
-  auto const step  = wide{std::uint64_t{state_.reload} + 1u} * tick_unit();
+  auto const step  = wide{period()} * tick_unit();
   auto const after = wide{state_.out_ps} * state_.hz;
   auto       best  = std::optional<std::uint64_t>{};
   for(std::size_t channel = 0; channel < outputs(); ++channel)
@@ -1403,13 +1511,17 @@ auto lptim_u5h5::out_due() const -> std::optional<std::uint64_t>
     {
       continue;
     }
-    for(auto const value : {compare_of(channel), state_.reload})
+    auto const kind = channel == 0 ? match::first : match::second;
+    for(auto const& [value, which] : {
+            std::pair{compare_of(channel), kind         },
+            std::pair{state_.reload,       match::reload}
+    })
     {
-      if(value > state_.reload)
+      if(value > (which == match::first ? wrap_value() : state_.reload))
       {
         continue;
       }
-      auto at = anchor() + wide{ticks_to(value) + 1u} * tick_unit();
+      auto at = anchor() + wide{ticks_to(value, which) + 1u} * tick_unit();
       if(at <= after)
       {
         at += ((after - at) / step + 1) * step;
@@ -1506,17 +1618,17 @@ auto lptim_u5h5::next_term() const -> std::optional<due_term>
   };
   if((state_.isr & compare_match) == 0 and not capturing(0))
   {
-    offer(match_due(state_.compare), term::compare);
+    offer(match_due(state_.compare, match::first), term::compare);
   }
   if(variant_.channels != 0
      and get(regs_, channel_select_[1]) == 0
      and (state_.isr & compare2_match) == 0)
   {
-    offer(match_due(state_.compare2), term::compare2);
+    offer(match_due(state_.compare2, match::second), term::compare2);
   }
   if((state_.isr & reload_match) == 0)
   {
-    offer(match_due(state_.reload), term::reload);
+    offer(match_due(state_.reload, match::reload), term::reload);
   }
   offer(state_.compare_due, term::compare_written);
   offer(state_.compare2_due, term::compare2_written);
@@ -1528,6 +1640,7 @@ auto lptim_u5h5::next_term() const -> std::optional<due_term>
   if(state_.single != 0 or state_.preloaded != 0 or wants_update_events())
   {
     offer(update_due(), term::update);
+    offer(update_flag_early(), term::update_flag);
   }
   offer(state_.switch_due, term::mode_switch);
   offer(out_due(), term::output);
@@ -1688,7 +1801,7 @@ void lptim_u5h5::apply(due_term const& next)
     {
       reanchor(next.due, *ticks);
     }
-    if(wants_update_events() and state_.update_flag_due == 0)
+    if(update_flag_lead() == 0 and wants_update_events() and state_.update_flag_due == 0)
     {
       state_.update_flag_due = next.due;
     }
@@ -1824,7 +1937,10 @@ void lptim_u5h5::apply(due_term const& next)
   auto const second_off =
       (next.which == term::compare2_written and get(regs_, channel_select_[1]) != 0)
       or (next.which == term::compare_written and capturing(0));
-  if(not second_off and (state_.isr & flag) == 0 and in_flight(target.value, next.due))
+  auto const kind = next.which == term::compare_written  ? match::first
+                  : next.which == term::compare2_written ? match::second
+                                                         : match::reload;
+  if(not second_off and (state_.isr & flag) == 0 and in_flight(target.value, next.due, kind))
   {
     raise_flag(flag);
   }
@@ -1862,10 +1978,22 @@ auto lptim_u5h5::slot(term which) -> value_slot
   }
 }
 
-auto lptim_u5h5::in_flight(std::uint32_t value, std::uint64_t ps) const -> bool
+auto lptim_u5h5::in_flight(std::uint32_t value, std::uint64_t ps, match kind) const -> bool
 {
-  auto const due = match_due(value);
+  auto const due = match_due(value, kind);
   return due and *due > ps and wide{*due} * state_.hz - tick_unit() <= wide{ps} * state_.hz;
+}
+
+auto lptim_u5h5::lost_pair(std::uint64_t due, std::uint64_t ps) const -> bool
+{
+  if(state_.hz == 0)
+  {
+    return false;
+  }
+  auto const total     = latency(ok_halves, ok_cycles, ok_extra);
+  auto const remaining = wide{due} * state_.hz - wide{ps} * state_.hz;
+  auto const elapsed   = total > remaining ? total - remaining : wide{0};
+  return elapsed <= ps_per_second + state_.hz;
 }
 
 auto lptim_u5h5::settle_to(std::uint64_t ps) -> bool
@@ -2077,6 +2205,19 @@ void lptim_u5h5::refuse_clock()
   }
 }
 
+void lptim_u5h5::refuse_compare_at_reload()
+{
+  if(external()
+     or capturing(0)
+     or (regs_.peek(ccr1_.offset) & counter_top) < (regs_.peek(arr_.offset) & counter_top))
+  {
+    return;
+  }
+  warn_once_or_refuse(
+      above_logged_, "CCR1", ccr1_.offset,
+      "CCR1 at or above ARR, which RM0456 58.7.13 forbids: the counter counts to CCR1 + 1");
+}
+
 void lptim_u5h5::refuse_at_start()
 {
   if(selects_unmodelled_input())
@@ -2085,6 +2226,7 @@ void lptim_u5h5::refuse_at_start()
   }
   refuse_channels();
   refuse_clock();
+  refuse_compare_at_reload();
 }
 
 void lptim_u5h5::refresh()
@@ -2485,11 +2627,21 @@ void lptim_u5h5::control_written(std::uint32_t old, std::uint32_t now)
   }
   else if(was_on and not is_on)
   {
-    state_.switch_due   = 0;
-    state_.reset_due    = 0;
-    state_.latched      = 0;
-    state_.started_once = 0;
-    state_.armed_mode   = 0;
+    state_.switch_due         = 0;
+    state_.reset_due          = 0;
+    state_.compare_due        = 0;
+    state_.compare2_due       = 0;
+    state_.reload_due         = 0;
+    state_.interrupts_due     = 0;
+    state_.repetition_due     = 0;
+    state_.compare_pending    = 0;
+    state_.compare2_pending   = 0;
+    state_.reload_pending     = 0;
+    state_.interrupts_pending = 0;
+    state_.repetition_pending = 0;
+    state_.latched            = 0;
+    state_.started_once       = 0;
+    state_.armed_mode         = 0;
     drop_captures(0);
     drop_captures(1);
     state_.overcapture_lost = {};
@@ -2647,16 +2799,34 @@ template <term Which> void lptim_u5h5::value_written(std::uint32_t old, std::uin
   auto const target = slot(Which);
   if(target.due != 0)
   {
+    auto const lost = lost_pair(target.due, t);
     regs_.poke(at.offset, old);
     warn_once_or_refuse(
         pending_logged_[slot_index], name, at.offset,
-        std::format("a {} write before its OK flag: the new value replaces the pending one", name));
+        lost ? std::format(
+                   "a {} write within one kernel clock of the previous one: both writes are lost, "
+                   "the register reads the second value and the counter keeps the one it had",
+                   name)
+             : std::format(
+                   "a {} write before its OK flag: the new value replaces the pending one", name));
     regs_.poke(at.offset, now);
+    if(lost)
+    {
+      target.pending = 0;
+      target.due     = 0;
+      refresh();
+      reschedule();
+      return;
+    }
   }
   target.pending = now & counter_top;
   target.due     = kernel_due(t, latency(ok_halves, ok_cycles, ok_extra));
   refresh();
   reschedule();
+  if(not second and (state_.running != 0 or state_.switch_due != 0))
+  {
+    refuse_compare_at_reload();
+  }
 }
 
 auto lptim_u5h5::on_read(
