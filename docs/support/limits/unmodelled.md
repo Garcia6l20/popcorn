@@ -20,28 +20,56 @@ The [part pages](../generated/parts.md) list the instances with no model.
   faults guide. The ROM tables read 0, so a ROM table walk ends at its first entry.
 - The core serves the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`, `LAR`, `LSR`,
   `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3`, on a Cortex-M4 `DEVID` and `DEVTYPE`
-  and, on a Cortex-M33, `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a privileged
-  32-bit aligned firmware access and for a host access. The registers store the written values
-  and nothing is sent on SWO. `LAR` and `LSR` read 0 to a host access. The lock is state only: a
-  write to `SPPR` lands while it is set.
-  The lock registers and their reset state are inferred, and so is the Cortex-M4 `DEVID` value
-  0xCA1, which follows from the ETM of RM0351 48.1 and which no manual states. `CSPSR` stores any word, as the Cortex-M33
-  TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5 reference manuals mark it
-  read-only. The claim tag registers are not modelled.
-- On the STM32L1 and STM32L4 the served TPIU registers read 0 and drop writes while
-  `DEMCR.TRCENA` is clear, RM0038 30.17.9 and RM0351 48.17.9. The STM32U5 and STM32H5 TPIU is not
-  gated, inferred: RM0456 75.10, RM0481 66.10 and DDI0553B state no such rule.
+  and, on a Cortex-M33, `SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a
+  privileged 32-bit aligned firmware access and for a host access. The registers store the
+  written values and nothing is sent on SWO. `LAR` and `LSR` read 0 to a host access. The lock is
+  state only: a write to `SPPR` lands while it is set.
+  The lock registers and their reset state are inferred. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are
+  measured on an STM32U575 NUCLEO-U575ZI-Q and an STM32L476 NUCLEO-L476RG, bit 0 of the
+  Cortex-M4 `DEVID` included. `PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1 and
+  RM0481 66.10.1 give 13 bits. It resets to 0xA where the manuals say 0, inferred: the board
+  record reads 0xA at the start of a session, a reset state and a state left by earlier use are
+  not told apart. It is served on the STM32H5 through the same core, inferred. `CSPSR` stores any
+  word, as the Cortex-M33 TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5
+  reference manuals mark it read-only. The claim tag registers are not modelled.
+- With `DEMCR.TRCENA` clear every served TPIU register of a Cortex-M33 reads 1, ID registers
+  included, and drops writes, measured on an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`,
+  `FFCR`, `CSPSR` and `DEVID`, where RM0456 75.10 names no gate. `SSPSR`, `FFSR`, `LAR`, `LSR`
+  and the `PIDR` and `CIDR` words are inferred. The STM32H5 takes the rule through the same core, inferred. On the STM32L1 and STM32L4 they
+  read 0 and drop writes, RM0038 30.17.9 and RM0351 48.17.9. `ITM`, `DWT`, `FPB` and `SCS` are not
+  gated, measured at `ITM_TER` and `DWT_COMP0` on the STM32U575.
 - The TPIU registers and lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR`, and the `DEMCR` bits a Cold reset
-  alone clears, `TRCENA` and the `VC_*` bits, survive every reset kind but power-on and brown-out,
-  the software, pin, watchdog, window watchdog, low-power exit and option-load resets included,
-  inferred from the Cold and Warm reset rule of DDI0553B B1.1 and DDI0403E C1.6.5. On a
-  Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` survive too, DDI0553B D1.2.58 and
-  D1.2.64, and `CYCCNT` restarts from 0. The `DEMCR` DebugMonitor bits, the other `DWT` fields
-  and the counters reset on every kind, inferred: DDI0553B B1.1 RLQYD retains a defined Cold reset
-  value and says nothing of an UNKNOWN one. Every `DWT` register of a Cortex-M4 and M3 resets on
-  every kind too, inferred, DDI0403E C1.8.6 and DDI0439B Table 9-1. The STM32L4 and STM32L1
-  retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B Table 8-4, marks only `DFSR` as reset
-  by a power-on reset alone.
+  alone clears, `TRCENA` and the `VC_*` bits, survive the software and pin resets. Measured with
+  SYSRESETREQ and NRST: `ACPR`, `SPPR` and `FFCR` on an STM32U575 and an STM32L476, `PSCR` and
+  the `DEMCR` bits on the STM32U575, `ITM_TER`, `ITM_TPR` and `ITM_TCR` on both. The other TPIU
+  words, the TPIU lock and the STM32L476 `DEMCR` bits are inferred: no record shows the lock and
+  the probe rewrites `DEMCR` there. They survive every other reset kind but
+  power-on and brown-out too, the watchdog, window watchdog, low-power exit and option-load resets
+  included, inferred from the Cold and Warm reset rule of DDI0553B B1.1 and DDI0403E C1.6.5. On a
+  Cortex-M33 `DWT_CTRL`, `DWT_COMP0`, `DWT_COMP1`, `DWT_FUNCTION0` and `DWT_FUNCTION1` with their
+  ACTION bits survive, and a stopped `CYCCNT` keeps its value, measured on an STM32U575 after
+  SYSRESETREQ and NRST, where DDI0553B D1.2.58 and D1.2.64 name only `CYCCNTENA` and `MATCH`. The
+  other comparators and a `CYCCNT` that counts, which continues from its value, are inferred. On a
+  Cortex-M4 `DWT_CTRL.CYCCNTENA` survives and `CYCCNT` counts again from 0, `DWT_COMP0`,
+  `DWT_MASK0` and `FPB_COMP0` reset, measured on an STM32L476 NUCLEO-L476RG, where DDI0403E C1.8.6
+  and DDI0439B Table 9-1 give the DWT no power-on-only reset. The other `DWT` words of a Cortex-M4
+  reset on every kind, inferred. A Cortex-M3 resets every `DWT` word on every kind, inferred. The
+  `DEMCR` DebugMonitor bits reset on every kind, inferred: DDI0553B B1.1 RLQYD retains a defined
+  Cold reset value and says nothing of an UNKNOWN one. The STM32L4 and STM32L1 retention rests on
+  DDI0403E, the Cortex-M4 TRM, DDI0439B Table 8-4, marks only `DFSR` as reset by a power-on reset
+  alone.
+- On a Cortex-M4 and M3 `ITM_LSR` reads 1, SLI, with SLK 0, and 3 with SLK set. A privileged write
+  of 0xC5ACCE55 to `ITM_LAR` clears SLK and any other value sets it, a narrow write too,
+  inferred, and an unprivileged write to `ITM_LAR` is ignored. A set SLK drops a write to `ITM_TCR`, measured on an STM32L476
+  NUCLEO-L476RG in one sequence that was not repeated. It drops a write to `ITM_TER` and
+  `ITM_TPR` too, inferred from the CoreSight lock, and the stimulus ports stay open, unmeasured.
+  The Cortex-M3 follows the Cortex-M4, inferred. SLK survives the software and pin resets,
+  measured, and the other warm kinds, inferred. Power-on and brown-out clear it, inferred. A host
+  write to `ITM_LAR` sets and clears SLK and a host read of `ITM_LSR` gives SLI and SLK as a
+  privileged firmware access does, a deviation: the access path does not carry the debugger as
+  initiator to the ITM. A Cortex-M33 reads `ITM_LSR` as 0, measured on an STM32U575, and
+  `ITM_LAR` has no effect, inferred. `ITM_TCR` keeps the written value over a reset, where the
+  STM32L476 reads bit 23, BUSY, set.
 
 ## Instances a package drops
 

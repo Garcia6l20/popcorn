@@ -2,6 +2,7 @@
 
 #include "cortex_m.hpp"
 #include "exceptions.hpp"
+#include "tpiu.hpp"
 
 #include <popcorn/core/services.hpp>
 
@@ -48,6 +49,9 @@ constexpr std::uint32_t demcr_sdme              = 1u << 20;
 constexpr std::uint32_t sau_ctrl_writable       = 0x3;
 constexpr std::uint32_t sau_rbar_writable       = 0xffff'ffe0;
 constexpr std::uint32_t sau_rlar_writable       = 0xffff'ffe3;
+constexpr std::uint32_t itm_lsr_sli             = 1u << 0;
+constexpr std::uint32_t itm_lsr_slk             = 1u << 1;
+constexpr std::uint32_t itm_lar_offset          = 0xfb0;
 
 struct itm_row
 {
@@ -62,8 +66,13 @@ struct itm_row
  *        M4 TRM Table 10-1: the 32 stimulus ports ITM_STIM0 to ITM_STIM31, the one trace enable
  *        ITM_TER, which takes an unprivileged write bit by bit under ITM_TPR.PRIVMASK, ITM_TPR,
  *        ITM_TCR and ITM_LAR, whose unprivileged writes are ignored, ITM_LSR and the ID registers
- *        at 0xFD0 to 0xFFC. ITM_LAR and ITM_LSR of a v7-M core are inferred, no ARMv7-M manual
- *        lists them in the ITM. Every other offset is not implemented and faults, DDI0553B B8.2.
+ *        at 0xFD0 to 0xFFC. ITM_LAR and ITM_LSR take unprivileged access, measured on a Cortex-M4
+ *        and inferred on a Cortex-M3, no ARMv7-M manual lists them in the ITM. Every other offset
+ *        of the window reads 0 and ignores a write, measured on an STM32U575 NUCLEO-U575ZI-Q at
+ *        0xE0000080, 0xE0000100 and 0xE0000DFC and on an STM32L476 NUCLEO-L476RG at the seven
+ *        unlisted offsets 0xE0000080, 0xE0000100, 0xE00003FC, 0xE0000400, 0xE0000E04,
+ *        0xE0000E44 and 0xE0000F00, where DDI0553B B8.2 says an unimplemented offset faults. It
+ *        holds for the other cores of both architectures, inferred.
  */
 constexpr std::array itm_rows{
     itm_row{0x000, 0x07c, access_rule::allow       },
@@ -181,7 +190,7 @@ auto system_space::rule_of(window which, std::uint32_t offset, bool write) const
     auto const row = std::ranges::find_if(itm_rows, covers);
     if(row == itm_rows.end())
     {
-      return access_rule::fault;
+      return write ? access_rule::ignore_write : access_rule::allow;
     }
     return write ? row->unprivileged : access_rule::allow;
   }
@@ -245,6 +254,10 @@ auto system_space::read_word(window which, std::uint32_t offset, security view) 
       if(offset < 0x80)
       {
         return 1;
+      }
+      if(offset == 0xfb4)
+      {
+        return core_.v7() ? itm_lsr_sli | (scs.itm_locked ? itm_lsr_slk : 0u) : 0u;
       }
       if(offset == 0xe00)
       {
@@ -677,6 +690,18 @@ void system_space::write_word(
   switch(which)
   {
     case window::itm:
+      if(offset == itm_lar_offset)
+      {
+        if(core_.v7())
+        {
+          scs.itm_locked = value != tpiu_lock_key;
+        }
+        return;
+      }
+      if(scs.itm_locked)
+      {
+        return;
+      }
       if(offset == 0xe00)
       {
         auto const blocked = core_.access_attrs().privileged ? 0u : itm_blocked_ports(scs.itm_tpr);

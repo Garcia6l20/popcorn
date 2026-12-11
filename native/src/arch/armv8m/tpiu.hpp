@@ -22,21 +22,27 @@ inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
 /**
  * @brief Whether the TPIU model serves an access to @p addr of @p size bytes on @p core. A
  *        register is served for an aligned word access only, and only on a core whose manual
- *        lists it: the Cortex-M33, M4 and M3. The Cortex-M33 serves TPIU_SSPSR, TPIU_DEVID,
- *        TPIU_DEVTYPE, TPIU_PIDR2 and TPIU_PIDR3 too, whose values RM0456 and RM0481 state. The
- *        Cortex-M4 serves TPIU_DEVID and TPIU_DEVTYPE too. TPIU_DEVTYPE is 0x11, Cortex-M4 r0p1
- *        TRM Table 11-1. TPIU_DEVID is 0xCA1, inferred: Table 11-1 prints 0xCA0 or 0xCA1 and
- *        RM0351 48.1 and 48.15 give the L47x and L48x an ETM, which sets bit 0, no manual states
- *        the value.
+ *        lists it: the Cortex-M33, M4 and M3. The Cortex-M33 serves TPIU_SSPSR, TPIU_PSCR,
+ *        TPIU_DEVID, TPIU_DEVTYPE, TPIU_PIDR2 and TPIU_PIDR3 too, which RM0456 75.10.1 and RM0481
+ *        66.10.1 list. The Cortex-M4 serves TPIU_DEVID and TPIU_DEVTYPE too.
+ *        TPIU_DEVTYPE is 0x11, Cortex-M4 r0p1 TRM Table 11-1. TPIU_DEVID is 0xCA1, where Table
+ *        11-1 prints 0xCA0 or 0xCA1, measured on an STM32L476 NUCLEO-L476RG and on an STM32U575
+ *        NUCLEO-U575ZI-Q. TPIU_PSCR: RM0456 75.10.1 and RM0481 66.10.1 give PSCOUNT[12:0] and reset
+ *        0. The chip holds 5 bits, measured on an STM32U575 (0xFFFFFFFF reads 0x1F), so the board
+ *        wins over the manual there. The reset 0xA is inferred: the record reads 0xA at the start
+ *        of a session, a state a reset and a state left by earlier use cannot be told apart in.
+ *        The STM32H5 takes both through the same core, inferred.
  */
 [[nodiscard]] auto tpiu_serves(profile const& core, address addr, std::uint8_t size) noexcept
     -> bool;
 
 /**
  * @brief Value of a served TPIU register, empty when the access is not served. A CPU access made
- *        unprivileged is not served. TPIU_LAR reads 0 and TPIU_LSR reads 0 to a debugger. On a
- *        Cortex-M4 or M3 every register reads 0 while DEMCR.TRCENA is clear, RM0351 48.17.9 and
- *        RM0038 30.17.9.
+ *        unprivileged is not served. TPIU_LAR reads 0 and TPIU_LSR reads 0 to a debugger. While
+ *        DEMCR.TRCENA is clear every register reads 1 on a Cortex-M33, measured on an STM32U575
+ *        NUCLEO-U575ZI-Q at TPIU_SPPR, TPIU_ACPR, TPIU_PSCR, TPIU_FFCR, TPIU_CSPSR and TPIU_DEVID
+ *        and inferred for TPIU_SSPSR, TPIU_FFSR, TPIU_LAR, TPIU_LSR, the ID words and the STM32H5,
+ *        and 0 on a Cortex-M4 or M3, RM0351 48.17.9 and RM0038 30.17.9.
  */
 [[nodiscard]] auto tpiu_read(
     profile const&   core,
@@ -48,7 +54,7 @@ inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
 /**
  * @brief Writes a served TPIU register.
  * @return False when the access is not served, a CPU access made unprivileged included. A write
- *         is dropped on a Cortex-M4 or M3 while DEMCR.TRCENA is clear.
+ *         is dropped while DEMCR.TRCENA is clear.
  */
 auto tpiu_write(
     profile const& core,
@@ -77,11 +83,15 @@ auto tpiu_write(
  *        MON_STEP, MON_PEND and MON_EN and the SDME flag reset on a Warm reset. On a Cortex-M33
  *        DWT_CTRL.CYCCNTENA and DWT_FUNCTIONn.MATCH stay too, the fields DDI0553B D1.2.58 and
  *        D1.2.64 reset to zero on a Cold reset. The DWT_COMPn values, the other DWT_FUNCTIONn
- *        fields, DWT_CYCCNT and the other counters reset to an UNKNOWN value on a Cold reset.
- *        DDI0553B B1.1 RLQYD retains a defined Cold reset value over a Warm reset and says
- *        nothing of an UNKNOWN one, so they take the reset value 0 on every kind, inferred.
- *        DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT registers of a Cortex-M4 and M3 no
- *        power-on-only reset, so they clear on every kind, inferred. The FPB has no state.
+ *        fields and DWT_CYCCNT stay as well, measured on an STM32U575 NUCLEO-U575ZI-Q for
+ *        DWT_COMP0, DWT_COMP1, DWT_FUNCTION0, DWT_FUNCTION1 and a stopped DWT_CYCCNT after
+ *        SYSRESETREQ and NRST, where DDI0553B B1.1 RLQYD says nothing of an UNKNOWN Cold reset
+ *        value. The other comparators are inferred, and so is a counting DWT_CYCCNT, which
+ *        continues from its value. On a Cortex-M4 DWT_CTRL.CYCCNTENA stays, measured on an
+ *        STM32L476 NUCLEO-L476RG, where DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT
+ *        registers no power-on-only reset, and every other DWT word resets, DWT_COMP0 and
+ *        DWT_MASK0 measured, the rest inferred. A Cortex-M3 clears every DWT word on every kind,
+ *        inferred. On a Cortex-M4 and M3 the ITM software lock stays. The FPB has no state.
  */
 void debug_domain_keep(profile const& core, scs_state& to, scs_state const& from) noexcept;
 

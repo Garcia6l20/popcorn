@@ -39,6 +39,7 @@ TPIU_SPPR = TPIU + 0x0F0
 TPIU_FFSR = TPIU + 0x300
 TPIU_FFCR = TPIU + 0x304
 TPIU_PSCR = TPIU + 0x308
+TPIU_TRIGGER = TPIU + 0x100
 TPIU_LAR = TPIU + 0xFB0
 TPIU_LSR = TPIU + 0xFB4
 TPIU_DEVID = TPIU + 0xFC8
@@ -171,19 +172,19 @@ def test_the_lock_status_follows_the_lock_access_register(name: str) -> None:
 
 @pytest.mark.parametrize("name", CORE_IDS)
 def test_an_unserved_tpiu_register_raises_under_strict(name: str) -> None:
-    """A store to TPIU_PSCR raises ModelError naming the TPIU, with no register, under strict, and
-    a host read of it raises the same."""
+    """A store to TPIU_TRIGGER raises ModelError naming the TPIU, with no register, under strict,
+    and a host read of it raises the same."""
     m = _machine(CORES[name], strict=True)
     with pytest.raises(popcorn.ModelError) as caught:
-        _store(m, TPIU_PSCR, 1)
+        _store(m, TPIU_TRIGGER, 1)
     assert (caught.value.peripheral, caught.value.register, caught.value.offset) == (
         "TPIU",
         "",
-        0x308,
+        0x100,
     )
     with pytest.raises(popcorn.ModelError) as host:
-        _ = m.mem.u32[TPIU_PSCR]
-    assert (host.value.peripheral, host.value.register, host.value.offset) == ("TPIU", "", 0x308)
+        _ = m.mem.u32[TPIU_TRIGGER]
+    assert (host.value.peripheral, host.value.register, host.value.offset) == ("TPIU", "", 0x100)
 
 
 @pytest.mark.parametrize("name", CORE_IDS)
@@ -196,9 +197,9 @@ def test_without_strict_only_the_unserved_access_warns(
         _store(m, TPIU_SPPR, 2)
         assert _load(m, TPIU_SPPR) == 2
         assert _tpiu_warnings(caplog) == []
-        assert _load(m, TPIU_PSCR) == 0
-        _store(m, TPIU_PSCR, 1)
-    assert _tpiu_warnings(caplog) == [("model_warning", 0x308)]
+        assert _load(m, TPIU_TRIGGER) == 0
+        _store(m, TPIU_TRIGGER, 1)
+    assert _tpiu_warnings(caplog) == [("model_warning", 0x100)]
 
 
 def _unprivileged(m: Machine, insn: int, address: int, value: int = 0) -> popcorn.Stop:
@@ -242,7 +243,6 @@ def test_an_unprivileged_sppr_access_takes_a_precise_bus_fault(
 
 
 UNSERVED = {
-    "PSCR",
     "TRIGGER",
     "ITFTTD0",
     "ITFTTD1",
@@ -264,9 +264,10 @@ def _tpiu_registers(part: str) -> list[dict[str, object]]:
 def test_the_registers_the_core_serves_match_the_described_tpiu(name: str) -> None:
     """Under strict_peripherals every word of the TPIU window that a host read does not refuse
     lies on a described register, and reads its described reset under the register's reset mask
-    after a reset. The described registers the model does not serve are exactly the list of
-    unserved ones, so a new register of the description or the model is noticed. The lock
-    registers are served and read zero to a debugger, their mask is 0."""
+    after a reset. TPIU_PSCR reads 0xA, inferred, where the description has 0. The
+    described registers the model does not serve are exactly the list of unserved ones, so a new
+    register of the description or the model is noticed. The lock registers are served and read
+    zero to a debugger, their mask is 0."""
     core = CORES[name]
     m = _machine(core, strict=True)
     registers = _tpiu_registers(core.part)
@@ -281,6 +282,7 @@ def test_the_registers_the_core_serves_match_the_described_tpiu(name: str) -> No
     assert set(served) <= set(described)
     unserved = {r["name"] for o, r in described.items() if o not in served}
     assert unserved == UNSERVED
+    assert served.pop(0x308) == 0xA
     for offset in served:
         register = described[offset]
         mask = int(register["reset_mask"])  # type: ignore[call-overload]
@@ -291,17 +293,25 @@ def test_the_registers_the_core_serves_match_the_described_tpiu(name: str) -> No
 
 
 @pytest.mark.parametrize("name", CORE_IDS)
-def test_the_tpiu_of_a_cortex_m4_and_m3_reads_zero_until_trcena_is_set(name: str) -> None:
-    """RM0351 48.17.9 and RM0038 30.17.9: the TPIU registers of the L4 and L1 parts read zero and
-    drop writes while DEMCR.TRCENA is clear. The Cortex-M33 parts are not gated, RM0456 75.10 and
-    RM0481 66.10 are silent on it, which is inferred."""
+def test_the_tpiu_reads_one_on_a_cortex_m33_and_zero_on_a_cortex_m4_and_m3_until_trcena_is_set(
+    name: str,
+) -> None:
+    """With DEMCR.TRCENA clear every TPIU register of the Cortex-M33 reads 1 and a write is lost,
+    measured on an STM32U575 NUCLEO-U575ZI-Q, RM0456 gives no gate and the H5 is inferred. The
+    L4 and L1 parts read zero, RM0351 48.17.9 and RM0038 30.17.9."""
     core = CORES[name]
     m = _machine(core, strict=True, trace=False)
-    gated = not core.v8m
-    assert _load(m, TPIU_PIDR0) == (0 if gated else core.pidr[0])
+    gated = 1 if core.v8m else 0
+    assert _load(m, TPIU_PIDR0) == gated
+    assert _load(m, TPIU_SPPR) == gated
     _store(m, TPIU_SPPR, 2)
-    assert _load(m, TPIU_SPPR) == (0 if gated else 2)
-    assert m.mem.u32[TPIU_PIDR0] == (0 if gated else core.pidr[0])
+    assert _load(m, TPIU_SPPR) == gated
+    assert m.mem.u32[TPIU_PIDR0] == gated
+    if core.v8m:
+        assert _load(m, TPIU_PSCR) == 1
+        _store(m, TPIU_PSCR, 0x15)
     m.mem.u32[DEMCR] = TRCENA
-    assert _load(m, TPIU_SPPR) == (0x01 if gated else 2)
+    assert _load(m, TPIU_SPPR) == 0x01
     assert _load(m, TPIU_PIDR0) == core.pidr[0]
+    if core.v8m:
+        assert _load(m, TPIU_PSCR) == 0xA

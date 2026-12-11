@@ -248,6 +248,10 @@ void machine::disarm_loop()
 
 void machine::run_state::reset_notified(reset_kind kind)
 {
+  {
+    handler_scope const resetting{resetting_arch};
+    owner.arch_->reset_cause(kind);
+  }
   if(loop_reports != 0)
   {
     end_loop_run(loop_ender::rebase);
@@ -295,7 +299,6 @@ void machine::run_state::reset_notified(reset_kind kind)
   remove_step_hook();
   {
     handler_scope const resetting{resetting_arch};
-    owner.arch_->reset_cause(kind);
     owner.arch_->reset(reset_vector);
   }
   std::ranges::fill(lines.active, 0u);

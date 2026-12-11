@@ -320,6 +320,7 @@ private:
   mutable std::vector<std::uint16_t>        halfwords_{};
   bool                                      in_call_{};
   reset_kind                                reset_cause_{reset_kind::power_on};
+  std::uint32_t                             cyccnt_carry_{};
   bool                                      trustzone_{};
   system_space                              space_{*this};
 };

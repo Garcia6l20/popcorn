@@ -188,6 +188,7 @@ TEST_CASE(
       CHECK(r.host(devtype) == 0x11);
       CHECK(r.host(pidr2) == 0x0B);
       CHECK(r.host(pidr3) == 0);
+      CHECK(r.host(pscr) == 0xA);
     }
     else
     {
@@ -221,6 +222,10 @@ TEST_CASE("an unlisted TPIU register keeps the read-as-zero handling")
     for(auto const at : {pscr, tpiu + 0xFA0, tpiu + 0xFA4, tpiu + 0xF00, tpiu + 0xEE8})
     {
       CAPTURE(at);
+      if(at == pscr and v->v8m)
+      {
+        continue;
+      }
       CHECK_THROWS_AS(std::ignore = r.f.target->mem().read(at, 4), popcorn::model_error);
       CHECK(r.load(at) == 0);
     }
@@ -371,6 +376,13 @@ TEST_CASE(
     CHECK(r.load(acpr) == 0x10);
     CHECK(r.load(ffcr) == 0x100);
     CHECK(r.load(lsr) == 0x1);
+    if(v->v8m)
+    {
+      r.store(pscr, 0x13);
+      CHECK(r.load(pscr) == 0x13);
+      CHECK(r.warnings() == 0);
+      continue;
+    }
     CHECK_THROWS_AS(r.store(pscr, 1), popcorn::model_error);
     CHECK(r.warnings() == 1);
   }
@@ -392,6 +404,7 @@ TEST_CASE("the TPIU words and the lock survive save and load mid-activity and re
   r.store(acpr, 0x55);
   r.store(ffcr, 0);
   r.store(cspsr, 0x8);
+  r.store(pscr, 0x15);
   r.store(lar, key);
   std::vector<std::byte> saved;
   r.f.module->save(saved);
@@ -399,60 +412,23 @@ TEST_CASE("the TPIU words and the lock survive save and load mid-activity and re
   r.store(acpr, 0);
   r.store(ffcr, 0x2);
   r.store(cspsr, 0x1);
+  r.store(pscr, 0x2);
   r.store(lar, 0);
   r.f.module->load(saved);
   CHECK(r.host(sppr) == 0x2);
   CHECK(r.host(acpr) == 0x55);
   CHECK(r.host(ffcr) == 0x100);
   CHECK(r.host(cspsr) == 0x8);
+  CHECK(r.host(pscr) == 0x15);
   CHECK(r.load(lsr) == 0x1);
   r.f.target->reset();
+  r.host_write(demcr, trcena);
+  CHECK(r.host(pscr) == 0xA);
   CHECK(r.host(sppr) == 0x01);
   CHECK(r.host(acpr) == 0);
   CHECK(r.host(ffcr) == 0x102);
   CHECK(r.host(cspsr) == 0x01);
   CHECK(r.load(lsr) == 0x3);
-}
-
-TEST_CASE(
-    "on a Cortex-M4 and M3 every TPIU register reads zero and drops writes while DEMCR.TRCENA is "
-    "clear, the Cortex-M33 is not gated")
-{
-  for(auto const strict : {false, true})
-  {
-    for(auto const* const v : {&cm33, &cm4, &cm3})
-    {
-      CAPTURE(name_of(*v));
-      CAPTURE(strict);
-      auto const gated = not v->v8m;
-      rig        r{*v, strict, false};
-      CHECK(r.host(demcr) == 0);
-      CHECK(r.host(pidr0) == (gated ? 0u : v->v8m ? 0x21u : 0xA1u));
-      CHECK(r.host(cspsr) == (gated ? 0u : 0x01u));
-      if(v != &cm3)
-      {
-        CHECK(r.host(devid) == (v->v8m ? 0xCA1u : 0u));
-      }
-      CHECK(r.load(pidr0) == (gated ? 0u : v->v8m ? 0x21u : 0xA1u));
-      r.host_write(sppr, 0x2);
-      r.store(acpr, 0x10);
-      CHECK(r.load(sppr) == (gated ? 0u : 0x2u));
-      r.host_write(demcr, trcena);
-      CHECK(r.host(sppr) == (gated ? 0x01u : 0x2u));
-      CHECK(r.host(acpr) == (gated ? 0u : 0x10u));
-      CHECK(r.host(pidr0) == (v->v8m ? 0x21u : 0xA1u));
-      if(v != &cm3)
-      {
-        CHECK(r.host(devid) == 0xCA1u);
-      }
-      r.host_write(sppr, 0x3);
-      r.host_write(demcr, 0);
-      CHECK(r.host(sppr) == (gated ? 0u : 0x3u));
-      r.host_write(demcr, trcena);
-      CHECK(r.host(sppr) == 0x3);
-      CHECK(r.warnings() == 0);
-    }
-  }
 }
 
 constexpr address       dwt_ctrl     = 0xE000'1000;
@@ -465,9 +441,72 @@ constexpr address       dwt_func3    = 0xE000'1058;
 constexpr address       itm_ter      = 0xE000'0E00;
 constexpr address       itm_tpr      = 0xE000'0E40;
 constexpr address       itm_tcr      = 0xE000'0E80;
+constexpr address       itm_lar      = 0xE000'0FB0;
+constexpr address       itm_lsr      = 0xE000'0FB4;
 constexpr std::uint32_t demcr_all    = 0x013F'0FF1;
 constexpr std::uint32_t demcr_cold33 = 0x0100'0FF1;
 constexpr std::uint32_t demcr_cold7  = 0x0100'07F1;
+
+TEST_CASE(
+    "with DEMCR.TRCENA clear every TPIU register reads 1 on a Cortex-M33, measured on an "
+    "STM32U575, and 0 on a Cortex-M4 and M3, RM0351 48.17.9 and RM0038 30.17.9, and drops writes, "
+    "ITM and DWT are not gated")
+{
+  for(auto const strict : {false, true})
+  {
+    for(auto const* const v : {&cm33, &cm4, &cm3})
+    {
+      CAPTURE(name_of(*v));
+      CAPTURE(strict);
+      auto const gated_word = v->v8m ? 1u : 0u;
+      rig        r{*v, strict, false};
+      CHECK(r.host(demcr) == 0);
+      CHECK(r.host(pidr0) == gated_word);
+      CHECK(r.host(cspsr) == gated_word);
+      CHECK(r.host(sppr) == gated_word);
+      CHECK(r.host(acpr) == gated_word);
+      CHECK(r.host(ffcr) == gated_word);
+      CHECK(r.host(lsr) == gated_word);
+      CHECK(r.host(cidr0) == gated_word);
+      if(v->v8m)
+      {
+        CHECK(r.host(pscr) == 1u);
+        CHECK(r.host(tpiu) == 1u);
+        CHECK(r.host(pidr2) == 1u);
+      }
+      if(v != &cm3)
+      {
+        CHECK(r.host(devid) == gated_word);
+        CHECK(r.host(devtype) == gated_word);
+      }
+      CHECK(r.load(pidr0) == gated_word);
+      CHECK(r.load(sppr) == gated_word);
+      r.host_write(sppr, 0x2);
+      r.store(acpr, 0x10);
+      auto const reg = v->v8m ? pscr : sppr;
+      r.store(reg, 0x15);
+      r.host_write(itm_ter, 0xAA);
+      r.host_write(dwt_comp0, 0x1234);
+      CHECK(r.host(itm_ter) == 0xAA);
+      CHECK(r.host(dwt_comp0) == 0x1234);
+      r.host_write(demcr, trcena);
+      CHECK(r.host(sppr) == 0x01);
+      CHECK(r.host(acpr) == 0);
+      CHECK(r.host(reg) == (v->v8m ? 0xAu : 0x1u));
+      CHECK(r.host(pidr0) == (v->v8m ? 0x21u : 0xA1u));
+      if(v != &cm3)
+      {
+        CHECK(r.host(devid) == 0xCA1u);
+      }
+      r.host_write(sppr, 0x3);
+      r.host_write(demcr, 0);
+      CHECK(r.host(sppr) == gated_word);
+      r.host_write(demcr, trcena);
+      CHECK(r.host(sppr) == 0x3);
+      CHECK(r.warnings() == 0);
+    }
+  }
+}
 
 constexpr std::array warm_kinds{
     popcorn::reset_kind::software,        popcorn::reset_kind::watchdog,
@@ -485,6 +524,7 @@ void dirty_debug_domain(rig& r)
   r.host_write(itm_ter, 0xFF);
   r.host_write(itm_tpr, 0x3);
   r.host_write(itm_tcr, 0x0001'0015);
+  r.host_write(itm_lar, 0);
   r.host_write(dwt_ctrl, 0x1);
   r.host_write(dwt_comp0, 0x2000'0000);
   r.host_write(dwt_func0, 0x0000'0015);
@@ -570,6 +610,7 @@ TEST_CASE(
       CHECK(r.host(itm_ter) == 0xFF);
       CHECK(r.host(itm_tpr) == 0x3);
       CHECK(r.host(itm_tcr) == 0x0001'0015);
+      CHECK(r.load(itm_lsr) == (v->v8m ? 0u : 3u));
     }
     for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
     {
@@ -581,14 +622,15 @@ TEST_CASE(
       CHECK(r.host(itm_ter) == 0);
       CHECK(r.host(itm_tpr) == 0);
       CHECK(r.host(itm_tcr) == 0);
+      CHECK(r.load(itm_lsr) == (v->v8m ? 0u : 1u));
     }
   }
 }
 
 TEST_CASE(
-    "on a Cortex-M33 DWT_CTRL.CYCCNTENA and DWT_FUNCTIONn.MATCH survive a warm reset and the other "
-    "DWT words and CYCCNT reset, on a Cortex-M4 and M3 every DWT word resets, DDI0553B D1.2.58 "
-    "and D1.2.64, DDI0403E C1.8.6")
+    "on a Cortex-M33 DWT_CTRL, DWT_COMPn, DWT_FUNCTIONn and a stopped DWT_CYCCNT survive a "
+    "warm reset, measured on an STM32U575, and clear on power-on, on a Cortex-M4 and M3 every DWT "
+    "word resets, DDI0553B D1.2.58 and D1.2.64, DDI0403E C1.8.6")
 {
   for(auto const* const v : {&cm33, &cm4, &cm3})
   {
@@ -601,24 +643,130 @@ TEST_CASE(
       dirty_debug_domain(r);
       REQUIRE(r.host(dwt_ctrl) == (ctrl_reset | 1u));
       REQUIRE(r.load(sppr) == 0x2);
-      REQUIRE(r.host(dwt_cyccnt) != 0);
+      r.host_write(dwt_ctrl, 0);
+      r.host_write(dwt_cyccnt, 0x1234'5678);
       r.f.target->reset(kind);
-      CHECK(r.host(dwt_ctrl) == (v->v8m ? ctrl_reset | 1u : ctrl_reset));
+      CHECK(r.host(dwt_ctrl) == ctrl_reset);
+      CHECK(r.host(dwt_comp0) == (v->v8m ? 0x2000'0000u : 0u));
+      CHECK(r.host(dwt_func0) == (v->v8m ? 0x15u : 0u));
+      CHECK(r.host(dwt_func1) == (v->v8m ? 0xFFAu : 0u));
+      CHECK(r.host(dwt_func2) == (v->v8m ? 0x33u : 0u));
+      CHECK(r.host(dwt_func3) == (v->v8m ? 0xFCu : 0u));
+      CHECK(r.host(dwt_cyccnt) == (v->v8m ? 0x1234'5678u : 0u));
+      r.load(sppr);
+      r.load(sppr);
+      CHECK(r.host(dwt_cyccnt) == (v->v8m ? 0x1234'5678u : 0u));
+    }
+    for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
+    {
+      CAPTURE(name_of(*v));
+      CAPTURE(kind);
+      rig        r{*v};
+      auto const ctrl_reset = r.host(dwt_ctrl);
+      dirty_debug_domain(r);
+      r.host_write(dwt_cyccnt, 0x1234'5678);
+      r.f.target->reset(kind);
+      CHECK(r.host(dwt_ctrl) == ctrl_reset);
       CHECK(r.host(dwt_comp0) == 0);
-      CHECK(r.host(dwt_func0) == (v->v8m ? 0x5u : 0u));
-      CHECK(r.host(dwt_func1) == (v->v8m ? 0xAu : 0u));
-      CHECK(r.host(dwt_func2) == (v->v8m ? 0x3u : 0u));
-      CHECK(r.host(dwt_func3) == (v->v8m ? 0xCu : 0u));
+      CHECK(r.host(dwt_func0) == 0);
+      CHECK(r.host(dwt_func1) == 0);
+      CHECK(r.host(dwt_func2) == 0);
+      CHECK(r.host(dwt_func3) == 0);
+      CHECK(r.host(dwt_cyccnt) == 0);
+    }
+  }
+}
+
+TEST_CASE(
+    "a Cortex-M33 DWT_CYCCNT that counts over a warm reset continues from its value and counts "
+    "from the reset instant, inferred")
+{
+  rig r{cm33};
+  r.host_write(dwt_ctrl, 1);
+  r.host_write(dwt_cyccnt, 1000);
+  r.load(sppr);
+  r.load(sppr);
+  auto const before = r.host(dwt_cyccnt);
+  REQUIRE(before > 1000);
+  r.f.target->reset(popcorn::reset_kind::software);
+  CHECK((r.host(dwt_ctrl) & 1u) == 1u);
+  auto const at_reset = r.host(dwt_cyccnt);
+  CHECK(at_reset == before);
+  r.load(sppr);
+  r.load(sppr);
+  auto const after = r.host(dwt_cyccnt);
+  CHECK(after > at_reset);
+  CHECK(after - at_reset < 20);
+}
+
+TEST_CASE("a Cortex-M4 and M3 counting DWT_CYCCNT restarts from 0 over a warm reset")
+{
+  for(auto const* const v : {&cm4, &cm3})
+  {
+    CAPTURE(name_of(*v));
+    rig r{*v};
+    r.host_write(dwt_ctrl, 1);
+    r.host_write(dwt_cyccnt, 1000);
+    r.load(sppr);
+    r.f.target->reset(popcorn::reset_kind::software);
+    CHECK(r.host(dwt_cyccnt) == 0);
+  }
+}
+
+TEST_CASE("TPIU_PSCR reads 0xA, keeps 5 bits, survives a warm reset and clears on power-on")
+{
+  for(auto const kind : warm_kinds)
+  {
+    CAPTURE(kind);
+    rig r{cm33};
+    CHECK(r.host(pscr) == 0xA);
+    r.store(pscr, 0xFFFF'FFFF);
+    CHECK(r.load(pscr) == 0x1F);
+    r.f.target->reset(kind);
+    CHECK(r.host(pscr) == 0x1F);
+  }
+  for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
+  {
+    CAPTURE(kind);
+    rig r{cm33};
+    r.store(pscr, 0x1F);
+    r.f.target->reset(kind);
+    r.host_write(demcr, trcena);
+    CHECK(r.host(pscr) == 0xA);
+  }
+}
+
+TEST_CASE(
+    "on a Cortex-M4 DWT_CTRL.CYCCNTENA survives a warm reset, measured on an STM32L476, and the "
+    "other DWT words reset and CYCCNT counts from 0, on a Cortex-M3 every DWT word resets, both "
+    "clear on power-on")
+{
+  for(auto const* const v : {&cm4, &cm3})
+  {
+    for(auto const kind : warm_kinds)
+    {
+      CAPTURE(name_of(*v));
+      CAPTURE(kind);
+      rig        r{*v};
+      auto const ctrl_reset = r.host(dwt_ctrl);
+      dirty_debug_domain(r);
+      r.host_write(dwt_cyccnt, 0x1234'5678);
+      r.f.target->reset(kind);
+      CHECK(r.host(dwt_ctrl) == (v == &cm4 ? ctrl_reset | 1u : ctrl_reset));
+      CHECK(r.host(dwt_comp0) == 0);
+      CHECK(r.host(dwt_func0) == 0);
       CHECK(r.host(dwt_cyccnt) == 0);
       r.load(sppr);
       r.load(sppr);
-      if(v->v8m)
+      auto const counted = r.host(dwt_cyccnt);
+      if(v == &cm4)
       {
-        CHECK(r.host(dwt_cyccnt) != 0);
+        CHECK(counted > 0);
+        CHECK(counted < 20);
       }
       else
       {
-        CHECK(r.host(dwt_cyccnt) == 0);
+        CHECK(counted == 0);
       }
     }
     for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
@@ -630,12 +778,125 @@ TEST_CASE(
       dirty_debug_domain(r);
       r.f.target->reset(kind);
       CHECK(r.host(dwt_ctrl) == ctrl_reset);
-      CHECK(r.host(dwt_func0) == 0);
-      CHECK(r.host(dwt_func1) == 0);
-      CHECK(r.host(dwt_func2) == 0);
-      CHECK(r.host(dwt_func3) == 0);
+      CHECK(r.host(dwt_cyccnt) == 0);
     }
   }
+}
+
+TEST_CASE(
+    "on a Cortex-M4 ITM_LSR reads SLI and SLK, ITM_LAR with the key clears the lock and any other "
+    "value sets it, a locked ITM drops ITM_TCR writes, measured on an STM32L476, and ITM_TER and "
+    "ITM_TPR writes, inferred, an unprivileged ITM_LAR write changes nothing, the Cortex-M3 "
+    "follows the Cortex-M4, inferred")
+{
+  for(auto const* const v : {&cm4, &cm3})
+  {
+    CAPTURE(name_of(*v));
+    rig r{*v};
+    CHECK(r.load(itm_lsr) == 0x1);
+    r.store(itm_tcr, 0x0007'0006);
+    r.store(itm_ter, 0xAA);
+    r.store(itm_tpr, 0x3);
+    r.store(itm_lar, key);
+    CHECK(r.load(itm_lsr) == 0x1);
+    r.store(itm_lar, 0x1234);
+    CHECK(r.load(itm_lsr) == 0x3);
+    r.store(itm_tcr, 0x0002'0002);
+    r.store(itm_ter, 0x55);
+    r.store(itm_tpr, 0);
+    CHECK(r.host(itm_tcr) == 0x0007'0006);
+    CHECK(r.host(itm_ter) == 0xAA);
+    CHECK(r.host(itm_tpr) == 0x3);
+    r.store(itm_lar, key, false);
+    CHECK(r.load(itm_lsr) == 0x3);
+    r.store(itm_lar, key);
+    CHECK(r.load(itm_lsr) == 0x1);
+    r.store(itm_tcr, 0x0002'0002);
+    r.store(itm_ter, 0x55);
+    r.store(itm_tpr, 0);
+    CHECK(r.host(itm_tcr) == 0x0002'0002);
+    CHECK(r.host(itm_ter) == 0x55);
+    CHECK(r.host(itm_tpr) == 0);
+    r.store(itm_lar, 0, false);
+    CHECK(r.load(itm_lsr) == 0x1);
+    r.store(itm_lar, 0);
+    r.store(itm_tcr, 0x0007'0006);
+    CHECK(r.host(itm_tcr) == 0x0002'0002);
+  }
+}
+
+TEST_CASE("a Cortex-M33 ITM_LSR reads 0 whatever ITM_LAR is written and the ITM stays writable")
+{
+  rig r{cm33};
+  CHECK(r.load(itm_lsr) == 0);
+  r.store(itm_lar, 0x1234);
+  CHECK(r.load(itm_lsr) == 0);
+  r.store(itm_lar, key);
+  CHECK(r.load(itm_lsr) == 0);
+  r.store(itm_tcr, 0x0007'0006);
+  r.store(itm_ter, 0xAA);
+  r.store(itm_tpr, 0x3);
+  r.store(itm_lar, 0x1234);
+  r.store(itm_tcr, 0x0002'0002);
+  r.store(itm_ter, 0x55);
+  r.store(itm_tpr, 0);
+  CHECK(r.host(itm_tcr) == 0x0002'0002);
+  CHECK(r.host(itm_ter) == 0x55);
+  CHECK(r.host(itm_tpr) == 0);
+}
+
+TEST_CASE(
+    "a host write of ITM_LAR sets and clears the lock as a privileged CPU write does, the debugger "
+    "path is not told apart, deviation from the chip, inferred")
+{
+  rig r{cm4};
+  r.host_write(itm_lar, 0x1234);
+  CHECK(r.host(itm_lsr) == 0x3);
+  r.host_write(itm_lar, key);
+  CHECK(r.host(itm_lsr) == 0x1);
+}
+
+TEST_CASE("the ITM lock survives save and load mid-activity and clears on a power-on reset")
+{
+  rig r{cm4};
+  r.store(itm_tcr, 0x0007'0006);
+  r.store(itm_lar, 0x1234);
+  std::vector<std::byte> saved;
+  r.f.module->save(saved);
+  r.store(itm_lar, key);
+  r.store(itm_tcr, 0x0002'0002);
+  REQUIRE(r.load(itm_lsr) == 0x1);
+  r.f.module->load(saved);
+  CHECK(r.load(itm_lsr) == 0x3);
+  CHECK(r.host(itm_tcr) == 0x0007'0006);
+  r.store(itm_tcr, 0x0002'0002);
+  CHECK(r.host(itm_tcr) == 0x0007'0006);
+  r.f.target->reset();
+  CHECK(r.load(itm_lsr) == 0x1);
+}
+
+TEST_CASE(
+    "a Cortex-M33 DWT_CYCCNT that counts continues from its value over a reset the firmware "
+    "requests with SYSRESETREQ and over a watchdog reset, inferred")
+{
+  core::machine_options options;
+  options.on_reset_request = core::reset_request_policy::reset_and_continue;
+  arch_fixture f{description(cm33), "scs", options};
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  REQUIRE(f.target->mem().write(demcr, 4, trcena).has_value());
+  REQUIRE(f.target->mem().write(dwt_ctrl, 4, 1).has_value());
+  REQUIRE(f.target->mem().write(dwt_cyccnt, 4, 50'000).has_value());
+  f.set("pc", popcorn::testing::sym("scs", "reset_req"));
+  REQUIRE(f.run_to_stop().reason == stop_reason::user);
+  auto const after_request = f.target->mem().read(dwt_cyccnt, 4);
+  REQUIRE(after_request.has_value());
+  CHECK(*after_request >= 50'000);
+  CHECK(*after_request < 60'000);
+  f.target->reset(popcorn::reset_kind::watchdog);
+  auto const after_watchdog = f.target->mem().read(dwt_cyccnt, 4);
+  REQUIRE(after_watchdog.has_value());
+  CHECK(*after_watchdog >= *after_request);
+  CHECK(*after_watchdog < *after_request + 1'000);
 }
 
 TEST_CASE(
@@ -658,8 +919,8 @@ TEST_CASE(
       source.f.target->reset(kind);
       fresh.reset(kind);
       for(auto const at :
-          {sppr, acpr, ffcr, cspsr, lsr, demcr, itm_ter, itm_tpr, itm_tcr, dwt_ctrl, dwt_comp0,
-           dwt_func0, dwt_func1, dwt_cyccnt})
+          {sppr, acpr, ffcr, cspsr, lsr, demcr, itm_ter, itm_tpr, itm_tcr, itm_lsr, dwt_ctrl,
+           dwt_comp0, dwt_func0, dwt_func1, dwt_cyccnt})
       {
         CAPTURE(at);
         auto const mine   = source.f.target->mem().read(at, 4);

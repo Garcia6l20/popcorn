@@ -62,17 +62,24 @@
  *   set. The 32 ITM stimulus ports, the ITM trace enable and the ITM ID registers take
  *   unprivileged access, an unprivileged write to ITM_TPR, ITM_TCR or ITM_LAR is ignored, and an
  *   unprivileged write to ITM_TER leaves the bits of the stimulus ports `ITM_TPR.PRIVMASK`
- *   masks unchanged. ITM_LAR and ITM_LSR take unprivileged access on a Cortex-M4 and M3 too,
- *   inferred: no ARMv7-M manual lists them in the ITM. On a Cortex-M33 the TRM Table 10-1 note
+ *   masks unchanged. ITM_LAR and ITM_LSR take unprivileged access on a Cortex-M4, measured on an
+ *   STM32L476 NUCLEO-L476RG, and on a Cortex-M3, inferred: no ARMv7-M manual lists them in the
+ *   ITM. On a Cortex-M33 the TRM Table 10-1 note
  *   says "In user mode, all registers can be read", so an unprivileged read of the ITM_DEVARCH,
  *   ITM_DEVTYPE, INT_ATREADY, INT_ATVALID and ITM_ITCTRL registers completes. The read of
  *   INT_ATVALID is inferred, the register is only present in integration mode. An unprivileged
  *   write to INT_ATREADY, INT_ATVALID or ITM_ITCTRL is ignored, the TRM says "Invalid user mode
- *   writes to the ITM registers are discarded". An unprivileged access to any other ITM offset,
- *   an unimplemented stimulus port, trace enable or ID offset, takes the BusFault, DDI0553B B8.2.
- * - A Non-secure unprivileged access to the SCS_NS alias takes the same BusFault, except at STIR,
- *   which is RAZ/WI to it. The ARM ARM does not rank the RAZ/WI of the alias against the
- *   unprivileged fault, inferred.
+ *   writes to the ITM registers are discarded". An unprivileged read of any other ITM offset
+ *   reads 0 and an unprivileged write to one is ignored, with no BusFault. That is measured at
+ *   0xE0000080, 0xE0000100 and 0xE0000DFC on an STM32U575 NUCLEO-U575ZI-Q and at the seven
+ *   unlisted offsets 0xE0000080, 0xE0000100, 0xE00003FC, 0xE0000400, 0xE0000E04, 0xE0000E44 and
+ *   0xE0000F00 on an STM32L476 NUCLEO-L476RG, where DDI0553B B8.2 says the access takes the
+ *   BusFault. The other cores follow it, inferred.
+ * - An unprivileged access to the SCS_NS alias of a core without TrustZone takes the BusFault at
+ *   CPUID, VTOR, ICSR, SYST_CSR and STIR_NS, with CCR.USERSETMPEND 0 and 1, measured on an
+ *   STM32U575 NUCLEO-U575ZI-Q with TZEN 0. With TrustZone a Non-secure unprivileged access to
+ *   the alias takes the same BusFault, except at STIR, which is RAZ/WI to it. The ARM ARM does not
+ *   rank the RAZ/WI of the alias against the unprivileged fault, inferred.
  *
  * @group all rule "Reset requests"
  * - Only a lone Python `Machine` applies the reset a RESET_REQUEST stop reported at its next

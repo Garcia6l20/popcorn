@@ -12,6 +12,7 @@ constexpr std::uint32_t acpr_offset    = 0x010;
 constexpr std::uint32_t sppr_offset    = 0x0f0;
 constexpr std::uint32_t ffsr_offset    = 0x300;
 constexpr std::uint32_t ffcr_offset    = 0x304;
+constexpr std::uint32_t pscr_offset    = 0x308;
 constexpr std::uint32_t lar_offset     = 0xfb0;
 constexpr std::uint32_t lsr_offset     = 0xfb4;
 constexpr std::uint32_t devid_offset   = 0xfc8;
@@ -24,6 +25,8 @@ constexpr std::uint32_t pidr3_offset   = 0xfec;
 constexpr std::uint32_t cidr_first     = 0xff0;
 constexpr std::uint32_t acpr_prescaler = 0x0000'1fff;
 constexpr std::uint32_t sppr_txmode    = 0x3;
+constexpr std::uint32_t pscr_mask      = 0x1f;
+constexpr std::uint32_t pscr_reset     = 0xa;
 constexpr std::uint32_t ffcr_trigin    = 1u << 8;
 constexpr std::uint32_t ffcr_enfcont   = 1u << 1;
 constexpr std::uint32_t ffsr_ftnonstop = 1u << 3;
@@ -35,7 +38,7 @@ constexpr std::uint32_t ffcr_reset     = ffcr_trigin | ffcr_enfcont;
 constexpr std::uint32_t demcr_trcena   = 1u << 24;
 constexpr std::uint32_t demcr_cold_v8m = demcr_trcena | 0x0000'0ff1;
 constexpr std::uint32_t demcr_cold_v7m = demcr_trcena | 0x0000'07f1;
-constexpr std::uint32_t dwt_func_match = 0xf;
+constexpr std::uint32_t dwt_cyccntena  = 1u << 0;
 constexpr std::uint32_t devtype_value  = 0x11;
 constexpr std::uint32_t sspsr_value    = 0xf;
 constexpr std::uint32_t devid_value    = 0xca1;
@@ -87,6 +90,7 @@ constexpr auto lists(tpiu_table table, std::uint32_t offset) noexcept -> bool
     case devtype_offset:
       return table == tpiu_table::v8m or table == tpiu_table::v7m_cm4;
     case sspsr_offset:
+    case pscr_offset:
     case pidr2_offset:
     case pidr3_offset:
       return table == tpiu_table::v8m;
@@ -96,10 +100,14 @@ constexpr auto lists(tpiu_table table, std::uint32_t offset) noexcept -> bool
   }
 }
 
-constexpr auto clock_gated(tpiu_table table, scs_state const& scs) noexcept -> bool
+constexpr auto clock_gated(scs_state const& scs) noexcept -> bool
 {
-  return (table == tpiu_table::v7m or table == tpiu_table::v7m_cm4)
-     and (scs.demcr & demcr_trcena) == 0;
+  return (scs.demcr & demcr_trcena) == 0;
+}
+
+constexpr auto gated_read(tpiu_table table) noexcept -> std::uint32_t
+{
+  return table == tpiu_table::v8m ? 1u : 0u;
 }
 
 constexpr auto debugger(bus_attrs attrs) noexcept -> bool
@@ -135,9 +143,9 @@ auto tpiu_read(
   {
     return std::nullopt;
   }
-  if(clock_gated(table_of(core), scs))
+  if(clock_gated(scs))
   {
-    return 0u;
+    return gated_read(table_of(core));
   }
   auto const offset = addr - tpiu_base;
   auto const v8     = table_of(core) == tpiu_table::v8m;
@@ -155,6 +163,8 @@ auto tpiu_read(
       return ffsr_ftnonstop;
     case ffcr_offset:
       return scs.tpiu_ffcr;
+    case pscr_offset:
+      return scs.tpiu_pscr;
     case lar_offset:
       return 0u;
     case lsr_offset:
@@ -189,7 +199,7 @@ auto tpiu_write(
   {
     return false;
   }
-  if(clock_gated(table_of(core), scs))
+  if(clock_gated(scs))
   {
     return true;
   }
@@ -206,6 +216,9 @@ auto tpiu_write(
       break;
     case ffcr_offset:
       scs.tpiu_ffcr = ffcr_trigin | (value & ffcr_enfcont);
+      break;
+    case pscr_offset:
+      scs.tpiu_pscr = value & pscr_mask;
       break;
     case lar_offset:
       if(not debugger(attrs))
@@ -225,6 +238,7 @@ void tpiu_reset(scs_state& scs) noexcept
   scs.tpiu_acpr   = 0;
   scs.tpiu_sppr   = sppr_reset;
   scs.tpiu_ffcr   = ffcr_reset;
+  scs.tpiu_pscr   = pscr_reset;
   scs.tpiu_locked = true;
 }
 
@@ -239,20 +253,23 @@ void debug_domain_keep(profile const& core, scs_state& to, scs_state const& from
   to.tpiu_acpr    = from.tpiu_acpr;
   to.tpiu_sppr    = from.tpiu_sppr;
   to.tpiu_ffcr    = from.tpiu_ffcr;
+  to.tpiu_pscr    = from.tpiu_pscr;
   to.tpiu_locked  = from.tpiu_locked;
   to.itm_ter      = from.itm_ter;
   to.itm_tpr      = from.itm_tpr;
   to.itm_tcr      = from.itm_tcr;
+  to.itm_locked   = from.itm_locked;
   auto const v8m  = core.arch == architecture::v8m_main;
   auto const kept = v8m ? demcr_cold_v8m : demcr_cold_v7m;
   to.demcr        = (to.demcr & ~kept) | (from.demcr & kept);
   if(v8m)
   {
-    to.dwt_ctrl = from.dwt_ctrl;
-    for(std::size_t index = 1; index < to.dwt_comparators.size(); index += 2)
-    {
-      to.dwt_comparators[index] = from.dwt_comparators[index] & dwt_func_match;
-    }
+    to.dwt_ctrl        = from.dwt_ctrl;
+    to.dwt_comparators = from.dwt_comparators;
+  }
+  else if(table_of(core) == tpiu_table::v7m_cm4)
+  {
+    to.dwt_ctrl = from.dwt_ctrl & dwt_cyccntena;
   }
 }
 }

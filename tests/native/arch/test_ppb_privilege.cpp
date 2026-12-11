@@ -389,15 +389,16 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "an unprivileged access to an ITM offset the core does not implement takes a precise "
-    "BusFault, DDI0553B B8.2 and the M33 and M4 TRM Table 10-1, the integration and device "
-    "registers only the Cortex-M33 implements included on the others")
+    "an unprivileged access to an ITM offset the core does not implement reads 0 and ignores a "
+    "write with no fault, measured on an STM32U575 at three offsets and on an STM32L476 at seven "
+    "unlisted offsets, inferred for the other cores, the integration and device registers only "
+    "the Cortex-M33 implements included on the others")
 {
   for(auto const* const v : all_cores)
   {
-    std::vector<address> offsets{0xE000'0080, 0xE000'00A0, 0xE000'03FC, 0xE000'0400,
-                                 0xE000'0E04, 0xE000'0E1C, 0xE000'0E20, 0xE000'0FB8,
-                                 0xE000'0FC0, 0xE000'0FC4, 0xE000'0FC8};
+    std::vector<address> offsets{0xE000'0080, 0xE000'00A0, 0xE000'0100, 0xE000'03FC, 0xE000'0400,
+                                 0xE000'0DFC, 0xE000'0E04, 0xE000'0E1C, 0xE000'0E20, 0xE000'0E44,
+                                 0xE000'0FB8, 0xE000'0FC0, 0xE000'0FC4, 0xE000'0FC8};
     if(not v->v8m)
     {
       for(auto const at : {itm_atready, itm_atvalid, itm_itctrl, itm_devarch, itm_devtype})
@@ -414,9 +415,20 @@ TEST_CASE(
         CAPTURE(write);
         rig r{*v};
         r.enable_busfault();
+        r.host_write(itm_ter, 0x0F);
+        r.host_write(itm_tcr, 0x0105);
         auto const stopped =
-            write ? r.store(at, 1, who::unprivileged) : r.load(at, who::unprivileged);
-        check_precise_fault(r, stopped, at);
+            write ? r.store(at, 0xFFFF'FFFF, who::unprivileged) : r.load(at, who::unprivileged);
+        check_completed(stopped);
+        if(not write)
+        {
+          CHECK(r.f.reg("r0") == 0);
+        }
+        CHECK(r.host(cfsr) == 0);
+        CHECK(r.host(itm_ter) == 0x0F);
+        CHECK(r.host(itm_tcr) == 0x0105);
+        CHECK(r.warnings() == 0);
+        CHECK(r.hits() == 0);
       }
     }
   }
@@ -525,6 +537,43 @@ TEST_CASE("an unprivileged write to STIR pends the interrupt with CCR.USERSETMPE
       }
     }
   }
+}
+
+TEST_CASE(
+    "an unprivileged write to STIR_NS of a core without TrustZone takes the BusFault with "
+    "USERSETMPEND 0 and 1 while STIR takes it with 1, measured on an STM32U575 with TZEN 0")
+{
+  for(auto const usersetmpend_bit : {false, true})
+  {
+    CAPTURE(usersetmpend_bit);
+    rig r{cm33};
+    r.enable_busfault();
+    r.host_write(ccr, usersetmpend_bit ? r.host(ccr) | usersetmpend : r.host(ccr) & ~usersetmpend);
+    r.f.set("primask", 1);
+    check_precise_fault(r, r.store(stir_ns, 0, who::unprivileged), stir_ns);
+    CHECK_FALSE(r.f.module->is_pending(16));
+    auto const stopped = r.store(stir, 0, who::unprivileged);
+    if(usersetmpend_bit)
+    {
+      check_completed(stopped);
+      CHECK(r.f.module->is_pending(16));
+    }
+    else
+    {
+      check_precise_fault(r, stopped, stir);
+    }
+  }
+}
+
+TEST_CASE(
+    "the SCS_NS alias is not mapped on a core without TrustZone, so no write sets its "
+    "CCR.USERSETMPEND and STIR_NS stays refused to unprivileged code, inferred")
+{
+  rig r{cm33};
+  r.enable_busfault();
+  CHECK_FALSE(r.f.target->mem().write(ccr_ns, 4, usersetmpend).has_value());
+  CHECK_FALSE(r.f.target->mem().read(ccr_ns, 4).has_value());
+  check_precise_fault(r, r.store(stir_ns, 0, who::unprivileged), stir_ns);
 }
 
 TEST_CASE(

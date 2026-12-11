@@ -78,7 +78,8 @@ namespace popcorn::arch::armv8m
  *   stack-limit violation, stops the engine run when it is pended, and the handler is entered at
  *   once in the same slice. An unprivileged access to any block of the private peripheral bus
  *   takes a precise BusFault, DDI0403E B3.1 and DDI0553B B8.2 RNDML, except STIR with
- *   CCR.USERSETMPEND set and the ITM stimulus ports and registers the ITM permits.
+ *   CCR.USERSETMPEND set and the ITM stimulus ports and registers the ITM permits. An
+ *   unprivileged read of any other ITM offset reads 0 and a write to one is ignored.
  * - A bus error from a peripheral model, on a read or a write, is reported as IMPRECISERR with no
  *   BFAR, where hardware reports a failed read as a precise error.
  * - Under fault_policy::stop, an IMPRECISERR that cannot preempt is pended, and its BusFault or

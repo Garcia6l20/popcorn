@@ -199,8 +199,17 @@ struct scs_state
   std::uint32_t itm_ter{};
   /** @brief ITM_TPR. */
   std::uint32_t itm_tpr{};
-  /** @brief ITM_TCR. */
+  /**
+   * @brief ITM_TCR, the written value. An STM32L476 reads bit 23, BUSY, set after a reset, which
+   *        the model does not carry.
+   */
   std::uint32_t itm_tcr{};
+  /**
+   * @brief Whether the ITM software lock is set, ITM_LSR.SLK, a v7-M core only. A write of ITM_LAR
+   *        through the system space sets and clears it, a write to ITM_TCR, ITM_TER or ITM_TPR
+   *        is dropped while it is set. Read-only ITM_LSR is derived from it.
+   */
+  bool itm_locked{};
   /** @brief TPIU_CSPSR. */
   std::uint32_t tpiu_cspsr{};
   /** @brief TPIU_ACPR, bits 12:0. */
@@ -209,6 +218,8 @@ struct scs_state
   std::uint32_t tpiu_sppr{};
   /** @brief TPIU_FFCR, bits 8 and 1. */
   std::uint32_t tpiu_ffcr{};
+  /** @brief TPIU_PSCR, bits 4:0. */
+  std::uint32_t tpiu_pscr{};
   /** @brief Whether the TPIU software lock is set, TPIU_LSR.SLK. */
   bool tpiu_locked{};
   /** @brief Non-secure copy of the banked registers, used with TrustZone only. */

@@ -316,7 +316,8 @@ auto cortex_m::reset_state(address vector_table) const -> state
   fresh.scs.mpu_rbar = std::vector<std::uint32_t>(mpu_regions_of(security::secure), 0);
   fresh.scs.mpu_rlar = std::vector<std::uint32_t>(mpu_regions_of(security::secure), 0);
   tpiu_reset(fresh.scs);
-  if(debug_domain_retained(reset_cause_))
+  auto const retained = debug_domain_retained(reset_cause_);
+  if(retained)
   {
     debug_domain_keep(profile_, fresh.scs, state_.scs);
   }
@@ -332,7 +333,10 @@ auto cortex_m::reset_state(address vector_table) const -> state
     fresh.exceptions.targets_nonsecure = bit_words(count);
   }
 
-  auto const origin              = context_->clock.now().value;
+  auto const origin = context_->clock.now().value;
+  fresh.cyccnt      = {
+      .base   = retained and profile_.arch == architecture::v8m_main ? cyccnt_carry_ : 0,
+      .anchor = origin};
   fresh.ref_origin               = origin;
   fresh.systick.anchor           = origin;
   fresh.systick_nonsecure.anchor = origin;
@@ -342,6 +346,8 @@ auto cortex_m::reset_state(address vector_table) const -> state
 void cortex_m::reset_cause(reset_kind kind)
 {
   reset_cause_ = kind;
+  cyccnt_carry_ =
+      debug_domain_retained(kind) and profile_.arch == architecture::v8m_main ? read_cyccnt() : 0;
 }
 
 void cortex_m::reset(address reset_vector)
