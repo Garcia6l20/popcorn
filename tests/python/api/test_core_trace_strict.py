@@ -131,7 +131,7 @@ def test_a_swo_setup_runs_under_strict_and_reads_back(name: str) -> None:
     _store(m, DWT_CTRL, 1)
     assert _load(m, ITM_TER) == 0x1
     assert _load(m, ITM_TCR) & 0x10 == 0x10
-    assert _load(m, TPIU_LSR) == 0x1
+    assert _load(m, TPIU_LSR) == 0
     assert _load(m, TPIU_SPPR) == 2
     assert _load(m, TPIU_ACPR) == 0x1FFF
     assert _load(m, TPIU_FFCR) == 0x100
@@ -156,18 +156,18 @@ def test_a_swo_setup_runs_under_strict_and_reads_back(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", CORE_IDS)
-def test_the_lock_status_follows_the_lock_access_register(name: str) -> None:
-    """TPIU_LSR.SLK clears after TPIU_LAR gets the key and sets after any other value, and
-    a store to SPPR lands whatever the lock says."""
+def test_the_lock_status_reads_zero_whatever_the_lock_access_register_gets(name: str) -> None:
+    """TPIU_LSR reads 0 to a privileged load after a TPIU_LAR store of 0 or the key, measured on
+    the Cortex-M4 of an STM32L476, and after another value, on the other cores and to a host
+    read, inferred, and a store to SPPR lands."""
     m = _machine(CORES[name], strict=True)
-    assert _load(m, TPIU_LSR) == 0x3
+    assert _load(m, TPIU_LSR) == 0
     _store(m, TPIU_SPPR, 2)
     assert _load(m, TPIU_SPPR) == 2
-    _store(m, TPIU_LAR, KEY)
-    assert _load(m, TPIU_LSR) == 0x1
-    _store(m, TPIU_LAR, 0)
-    assert _load(m, TPIU_LSR) == 0x3
-    assert m.mem.u32[TPIU_LSR] == 0
+    for word in (KEY, 0, KEY ^ 1):
+        _store(m, TPIU_LAR, word)
+        assert _load(m, TPIU_LSR) == 0
+        assert m.mem.u32[TPIU_LSR] == 0
 
 
 @pytest.mark.parametrize("name", CORE_IDS)

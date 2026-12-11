@@ -30,8 +30,6 @@ constexpr std::uint32_t pscr_reset     = 0xa;
 constexpr std::uint32_t ffcr_trigin    = 1u << 8;
 constexpr std::uint32_t ffcr_enfcont   = 1u << 1;
 constexpr std::uint32_t ffsr_ftnonstop = 1u << 3;
-constexpr std::uint32_t lsr_sli        = 1u << 0;
-constexpr std::uint32_t lsr_slk        = 1u << 1;
 constexpr std::uint32_t cspsr_reset    = 0x01;
 constexpr std::uint32_t sppr_reset     = 0x01;
 constexpr std::uint32_t ffcr_reset     = ffcr_trigin | ffcr_enfcont;
@@ -110,11 +108,6 @@ constexpr auto gated_read(tpiu_table table) noexcept -> std::uint32_t
   return table == tpiu_table::v8m ? 1u : 0u;
 }
 
-constexpr auto debugger(bus_attrs attrs) noexcept -> bool
-{
-  return attrs.by == initiator::debugger;
-}
-
 constexpr auto unprivileged_cpu(bus_attrs attrs) noexcept -> bool
 {
   return attrs.by == initiator::cpu and not attrs.privileged;
@@ -166,9 +159,8 @@ auto tpiu_read(
     case pscr_offset:
       return scs.tpiu_pscr;
     case lar_offset:
-      return 0u;
     case lsr_offset:
-      return debugger(attrs) ? 0u : lsr_sli | (scs.tpiu_locked ? lsr_slk : 0u);
+      return 0u;
     case devid_offset:
       return devid_value;
     case devtype_offset:
@@ -220,12 +212,6 @@ auto tpiu_write(
     case pscr_offset:
       scs.tpiu_pscr = value & pscr_mask;
       break;
-    case lar_offset:
-      if(not debugger(attrs))
-      {
-        scs.tpiu_locked = value != tpiu_lock_key;
-      }
-      break;
     default:
       break;
   }
@@ -234,12 +220,11 @@ auto tpiu_write(
 
 void tpiu_reset(scs_state& scs) noexcept
 {
-  scs.tpiu_cspsr  = cspsr_reset;
-  scs.tpiu_acpr   = 0;
-  scs.tpiu_sppr   = sppr_reset;
-  scs.tpiu_ffcr   = ffcr_reset;
-  scs.tpiu_pscr   = pscr_reset;
-  scs.tpiu_locked = true;
+  scs.tpiu_cspsr = cspsr_reset;
+  scs.tpiu_acpr  = 0;
+  scs.tpiu_sppr  = sppr_reset;
+  scs.tpiu_ffcr  = ffcr_reset;
+  scs.tpiu_pscr  = pscr_reset;
 }
 
 auto debug_domain_retained(reset_kind kind) noexcept -> bool
@@ -254,7 +239,6 @@ void debug_domain_keep(profile const& core, scs_state& to, scs_state const& from
   to.tpiu_sppr    = from.tpiu_sppr;
   to.tpiu_ffcr    = from.tpiu_ffcr;
   to.tpiu_pscr    = from.tpiu_pscr;
-  to.tpiu_locked  = from.tpiu_locked;
   to.itm_ter      = from.itm_ter;
   to.itm_tpr      = from.itm_tpr;
   to.itm_tcr      = from.itm_tcr;

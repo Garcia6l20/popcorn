@@ -22,12 +22,14 @@ The [part pages](../generated/parts.md) list the instances with no model.
   `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7`, `CIDR0` to `CIDR3`, on a Cortex-M4 `DEVID` and `DEVTYPE`
   and, on a Cortex-M33, `SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, for a
   privileged 32-bit aligned firmware access and for a host access. The registers store the
-  written values and nothing is sent on SWO. `LAR` and `LSR` read 0 to a host access. The lock is
-  state only: a write to `SPPR` lands while it is set.
-  The lock registers and their reset state are inferred. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are
+  written values and nothing is sent on SWO. `LAR` and `LSR` read 0 and a write to `LAR` changes
+  nothing. Measured: a privileged Cortex-M4 read of `LSR` gives 0 after a write of 0 and after a
+  write of the key to `LAR`, and `ACPR`, `SPPR` and `FFCR` take every write in either state, on an
+  STM32L476 NUCLEO-L476RG. Inferred: the `LAR` read, any other `LAR` value, the Cortex-M33 and M3
+  and every host read, since no STM32U575 job reads `TPIU_LSR`. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are
   measured on an STM32U575 NUCLEO-U575ZI-Q and an STM32L476 NUCLEO-L476RG, bit 0 of the
-  Cortex-M4 `DEVID` included. `PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1 and
-  RM0481 66.10.1 give 13 bits. It resets to 0xA where the manuals say 0, inferred: the board
+  Cortex-M4 `DEVID` included. `PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1
+  and RM0481 66.10.1 give 13 bits. It resets to 0xA where the manuals say 0, inferred: the board
   record reads 0xA at the start of a session, a reset state and a state left by earlier use are
   not told apart. It is served on the STM32H5 through the same core, inferred. `CSPSR` stores any
   word, as the Cortex-M33 TRM and DDI0553B D1.2.251 say, inferred, the STM32U5 and STM32H5
@@ -35,16 +37,16 @@ The [part pages](../generated/parts.md) list the instances with no model.
 - With `DEMCR.TRCENA` clear every served TPIU register of a Cortex-M33 reads 1, ID registers
   included, and drops writes, measured on an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`,
   `FFCR`, `CSPSR` and `DEVID`, where RM0456 75.10 names no gate. `SSPSR`, `FFSR`, `LAR`, `LSR`
-  and the `PIDR` and `CIDR` words are inferred. The STM32H5 takes the rule through the same core, inferred. On the STM32L1 and STM32L4 they
-  read 0 and drop writes, RM0038 30.17.9 and RM0351 48.17.9. `ITM`, `DWT`, `FPB` and `SCS` are not
-  gated, measured at `ITM_TER` and `DWT_COMP0` on the STM32U575.
-- The TPIU registers and lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR`, and the `DEMCR` bits a Cold reset
+  and the `PIDR` and `CIDR` words are inferred. The STM32H5 takes the rule through the same core,
+  inferred. On the STM32L1 and STM32L4 they read 0 and drop writes, RM0038 30.17.9 and RM0351
+  48.17.9. `ITM`, `DWT`, `FPB` and `SCS` are not gated, measured at `ITM_TER` and `DWT_COMP0` on
+  the STM32U575.
+- The TPIU registers, `ITM_TER`, `ITM_TPR`, `ITM_TCR`, and the `DEMCR` bits a Cold reset
   alone clears, `TRCENA` and the `VC_*` bits, survive the software and pin resets. Measured with
   SYSRESETREQ and NRST: `ACPR`, `SPPR` and `FFCR` on an STM32U575 and an STM32L476, `PSCR` and
   the `DEMCR` bits on the STM32U575, `ITM_TER`, `ITM_TPR` and `ITM_TCR` on both. The other TPIU
-  words, the TPIU lock and the STM32L476 `DEMCR` bits are inferred: no record shows the lock and
-  the probe rewrites `DEMCR` there. They survive every other reset kind but
-  power-on and brown-out too, the watchdog, window watchdog, low-power exit and option-load resets
+  words and the STM32L476 `DEMCR` bits are inferred: the probe rewrites `DEMCR` there. They
+  survive every other reset kind but power-on and brown-out too, the watchdog, window watchdog, low-power exit and option-load resets
   included, inferred from the Cold and Warm reset rule of DDI0553B B1.1 and DDI0403E C1.6.5. On a
   Cortex-M33 `DWT_CTRL`, `DWT_COMP0`, `DWT_COMP1`, `DWT_FUNCTION0` and `DWT_FUNCTION1` with their
   ACTION bits survive, and a stopped `CYCCNT` keeps its value, measured on an STM32U575 after

@@ -155,8 +155,8 @@ auto name_of(core_variant const& v) -> std::string
 }
 
 TEST_CASE(
-    "the TPIU registers a manual lists read their reset values and ID rows per core, a debugger "
-    "reads TPIU_LAR and TPIU_LSR as zero, the CPU reads the lock")
+    "the TPIU registers a manual lists read their reset values and ID rows per core, TPIU_LAR and "
+    "TPIU_LSR read 0 to a privileged CPU and to a debugger")
 {
   for(auto const* const v : {&cm33, &cm4, &cm3})
   {
@@ -170,7 +170,7 @@ TEST_CASE(
     CHECK(r.host(lar) == 0);
     CHECK(r.host(lsr) == 0);
     CHECK(r.load(lar) == 0);
-    CHECK(r.load(lsr) == 0x3);
+    CHECK(r.load(lsr) == 0);
     CHECK(r.host(pidr4) == 0x04);
     CHECK(r.host(pidr4 + 4) == 0);
     CHECK(r.host(pidr4 + 8) == 0);
@@ -267,29 +267,36 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "TPIU_LAR with the key clears the lock and any other value sets it, a debugger write is "
-    "ignored and a write to a register while locked lands")
+    "TPIU_LSR reads 0 to a privileged CPU after TPIU_LAR gets 0 or the key, measured on a "
+    "Cortex-M4 of an STM32L476, and after any other value, on the Cortex-M33 and M3 and to a "
+    "debugger, inferred, and register writes land after any TPIU_LAR write")
 {
   for(auto const* const v : {&cm33, &cm4, &cm3})
   {
     CAPTURE(name_of(*v));
     rig r{*v};
-    CHECK(r.load(lsr) == 0x3);
+    CHECK(r.load(lsr) == 0);
     r.store(sppr, 0x2);
     CHECK(r.host(sppr) == 0x2);
-    r.host_write(lar, key);
-    CHECK(r.load(lsr) == 0x3);
-    r.store(lar, key);
-    CHECK(r.load(lsr) == 0x1);
-    r.host_write(lar, 0);
-    CHECK(r.load(lsr) == 0x1);
-    r.store(lar, 0);
-    CHECK(r.load(lsr) == 0x3);
-    r.store(lar, key);
-    r.store(lar, key ^ 1);
-    CHECK(r.load(lsr) == 0x3);
-    r.host_write(lsr, 0);
-    CHECK(r.load(lsr) == 0x3);
+    for(auto const word : {key, 0u, key ^ 1u, 0xFFFF'FFFFu})
+    {
+      CAPTURE(word);
+      r.store(lar, word);
+      CHECK(r.load(lsr) == 0);
+      CHECK(r.load(lar) == 0);
+      CHECK(r.host(lsr) == 0);
+      r.host_write(lar, word);
+      CHECK(r.load(lsr) == 0);
+      CHECK(r.host(lsr) == 0);
+      r.store(acpr, 0x7);
+      CHECK(r.host(acpr) == 0x7);
+      r.store(acpr, 0x1f);
+      CHECK(r.load(acpr) == 0x1f);
+    }
+    r.host_write(lsr, 0xFFFF'FFFF);
+    r.store(lsr, 0xFFFF'FFFF);
+    CHECK(r.load(lsr) == 0);
+    CHECK(r.warnings() == 0);
   }
 }
 
@@ -375,7 +382,7 @@ TEST_CASE(
     CHECK(r.load(sppr) == 0x2);
     CHECK(r.load(acpr) == 0x10);
     CHECK(r.load(ffcr) == 0x100);
-    CHECK(r.load(lsr) == 0x1);
+    CHECK(r.load(lsr) == 0);
     if(v->v8m)
     {
       r.store(pscr, 0x13);
@@ -397,7 +404,7 @@ TEST_CASE("a Cortex-M7 serves no TPIU register and keeps the read-as-zero handli
   CHECK(r.warnings() == 1);
 }
 
-TEST_CASE("the TPIU words and the lock survive save and load mid-activity and reset restores them")
+TEST_CASE("the TPIU words survive save and load mid-activity and reset restores them")
 {
   rig r{cm33};
   r.store(sppr, 0x2);
@@ -420,7 +427,6 @@ TEST_CASE("the TPIU words and the lock survive save and load mid-activity and re
   CHECK(r.host(ffcr) == 0x100);
   CHECK(r.host(cspsr) == 0x8);
   CHECK(r.host(pscr) == 0x15);
-  CHECK(r.load(lsr) == 0x1);
   r.f.target->reset();
   r.host_write(demcr, trcena);
   CHECK(r.host(pscr) == 0xA);
@@ -428,7 +434,6 @@ TEST_CASE("the TPIU words and the lock survive save and load mid-activity and re
   CHECK(r.host(acpr) == 0);
   CHECK(r.host(ffcr) == 0x102);
   CHECK(r.host(cspsr) == 0x01);
-  CHECK(r.load(lsr) == 0x3);
 }
 
 constexpr address       dwt_ctrl     = 0xE000'1000;
@@ -533,8 +538,7 @@ void dirty_debug_domain(rig& r)
   r.host_write(dwt_func3, 0x0000'00fc);
 }
 
-TEST_CASE(
-    "the TPIU words and the lock survive a warm reset and clear on a power-on or brown-out reset")
+TEST_CASE("the TPIU words survive a warm reset and clear on a power-on or brown-out reset")
 {
   for(auto const* const v : {&cm33, &cm4, &cm3})
   {
@@ -549,7 +553,6 @@ TEST_CASE(
       CHECK(r.host(acpr) == 0x55);
       CHECK(r.host(ffcr) == 0x100);
       CHECK(r.host(cspsr) == 0x8);
-      CHECK(r.load(lsr) == 0x1);
     }
     for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
     {
@@ -561,7 +564,6 @@ TEST_CASE(
       r.host_write(demcr, trcena);
       CHECK(r.host(sppr) == 0x1);
       CHECK(r.host(acpr) == 0);
-      CHECK(r.load(lsr) == 0x3);
     }
   }
 }

@@ -16,7 +16,7 @@ inline constexpr address tpiu_base = 0xE004'0000;
 /** @brief Size of the TPIU block. */
 inline constexpr std::uint32_t tpiu_size = 0x1000;
 
-/** @brief Value of a TPIU_LAR write that clears the software lock, CoreSight lock access. */
+/** @brief Value of an ITM_LAR write that clears the ITM software lock, CoreSight lock access. */
 inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
 
 /**
@@ -38,11 +38,15 @@ inline constexpr std::uint32_t tpiu_lock_key = 0xC5AC'CE55;
 
 /**
  * @brief Value of a served TPIU register, empty when the access is not served. A CPU access made
- *        unprivileged is not served. TPIU_LAR reads 0 and TPIU_LSR reads 0 to a debugger. While
- *        DEMCR.TRCENA is clear every register reads 1 on a Cortex-M33, measured on an STM32U575
- *        NUCLEO-U575ZI-Q at TPIU_SPPR, TPIU_ACPR, TPIU_PSCR, TPIU_FFCR, TPIU_CSPSR and TPIU_DEVID
- *        and inferred for TPIU_SSPSR, TPIU_FFSR, TPIU_LAR, TPIU_LSR, the ID words and the STM32H5,
- *        and 0 on a Cortex-M4 or M3, RM0351 48.17.9 and RM0038 30.17.9.
+ *        unprivileged is not served. TPIU_LAR and TPIU_LSR read 0 to every access and a TPIU_LAR
+ *        write changes nothing. Measured: a privileged Cortex-M4 read of TPIU_LSR gives 0 after a
+ *        write of 0 and after a write of the key to TPIU_LAR on an STM32L476 NUCLEO-L476RG. The
+ *        TPIU_LAR read, any other TPIU_LAR value, the Cortex-M33 and M3 and every debugger read
+ *        are inferred, no STM32U575 job reads TPIU_LSR. While DEMCR.TRCENA is clear every register
+ *        reads 1 on a Cortex-M33, measured on an STM32U575 NUCLEO-U575ZI-Q at TPIU_SPPR, TPIU_ACPR,
+ *        TPIU_PSCR, TPIU_FFCR, TPIU_CSPSR and TPIU_DEVID and inferred for TPIU_SSPSR, TPIU_FFSR,
+ *        TPIU_LAR, TPIU_LSR, the ID words and the STM32H5, and 0 on a Cortex-M4 or M3, RM0351
+ *        48.17.9 and RM0038 30.17.9.
  */
 [[nodiscard]] auto tpiu_read(
     profile const&   core,
@@ -75,8 +79,8 @@ auto tpiu_write(
 [[nodiscard]] auto debug_domain_retained(reset_kind kind) noexcept -> bool;
 
 /**
- * @brief Copies the retained debug domain words of @p from into @p to: the TPIU words and the
- *        lock, ITM_TER, ITM_TPR, ITM_TCR and the DEMCR bits a Cold reset alone clears. On a
+ * @brief Copies the retained debug domain words of @p from into @p to: the TPIU words,
+ *        ITM_TER, ITM_TPR, ITM_TCR and the DEMCR bits a Cold reset alone clears. On a
  *        Cortex-M33 these are TRCENA, VC_SFERR, VC_HARDERR, VC_INTERR, VC_BUSERR, VC_STATERR,
  *        VC_CHKERR, VC_NOCPERR, VC_MMERR and VC_CORERESET, DDI0553B D1.2.37. On a Cortex-M4 and
  *        M3 the same without VC_SFERR, DDI0403E C1.6.5. The DebugMonitor bits UMON_EN, MON_REQ,
@@ -95,6 +99,6 @@ auto tpiu_write(
  */
 void debug_domain_keep(profile const& core, scs_state& to, scs_state const& from) noexcept;
 
-/** @brief Sets the TPIU words of @p scs to their reset values, TPIU_LSR locked. */
+/** @brief Sets the TPIU words of @p scs to their reset values. */
 void tpiu_reset(scs_state& scs) noexcept;
 }

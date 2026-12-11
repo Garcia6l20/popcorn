@@ -220,8 +220,6 @@ struct scs_state
   std::uint32_t tpiu_ffcr{};
   /** @brief TPIU_PSCR, bits 4:0. */
   std::uint32_t tpiu_pscr{};
-  /** @brief Whether the TPIU software lock is set, TPIU_LSR.SLK. */
-  bool tpiu_locked{};
   /** @brief Non-secure copy of the banked registers, used with TrustZone only. */
   scs_nonsecure nonsecure{};
   /** @brief SAU_CTRL. */

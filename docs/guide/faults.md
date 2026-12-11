@@ -113,38 +113,40 @@ The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR
 `FFCR`, `LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a
 Cortex-M33 `SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID`
 and `DEVTYPE` too. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are measured on an STM32U575 and an STM32L476.
-`PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1 and RM0481 66.10.1 give
-13 bits, and resets to 0xA where the manuals say 0, inferred: the board record reads 0xA at the
-start of a session. A host
-access to one of them succeeds, for a 32-bit aligned access. They are not unmodelled data and a
-privileged aligned word access never raises under `strict`. `LAR` and `LSR` read 0 to a host
-access. The registers store the written values and no SWO output exists.
+`PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1 and RM0481 66.10.1 give 13
+bits, and resets to 0xA where the manuals say 0, inferred: the board record reads 0xA at the start
+of a session. A host access to one of them succeeds, for a 32-bit aligned access. They are not
+unmodelled data and a privileged aligned word access never raises under `strict`. `LAR` and `LSR`
+read 0 to every access and a write to `LAR` changes nothing. Measured: a privileged Cortex-M4 read
+of `LSR` gives 0 after a write of 0 and of the key to `LAR`, on an STM32L476. Inferred: the `LAR`
+read, any other `LAR` value, the Cortex-M33 and M3 and every host read, since no STM32U575 job
+reads `TPIU_LSR`. The registers store the written values and no SWO output exists.
 
-With `DEMCR.TRCENA` clear every TPIU register of a Cortex-M33 reads 1 and drops writes, measured
-on an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`, `FFCR`, `CSPSR` and `DEVID`, where
-RM0456 75.10 names no gate. The other registers and the STM32H5 are inferred. On the STM32L1 and
-STM32L4 the registers read 0 and drop writes, RM0038 30.17.9 and RM0351 48.17.9. `ITM`, `DWT`, `FPB` and `SCS` are not gated.
+With `DEMCR.TRCENA` clear every TPIU register of a Cortex-M33 reads 1 and drops writes, measured on
+an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`, `FFCR`, `CSPSR` and `DEVID`, where RM0456
+75.10 names no gate. The other registers and the STM32H5 are inferred. On the STM32L1 and STM32L4
+the registers read 0 and drop writes, RM0038 30.17.9 and RM0351 48.17.9. `ITM`, `DWT`, `FPB` and
+`SCS` are not gated.
 
 The debug domain keeps its state over every reset but a power-on or brown-out reset, so a system,
-software, pin, watchdog, window watchdog, low-power exit and option-load reset keep it. It holds
-the TPIU registers and the lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the `DEMCR` bits a Cold reset
-alone clears, DDI0553B B1.1, D1.2.37 and D1.2.160 to D1.2.162, DDI0403E C1.6.5 and C1.7. The
-retention is measured for `ACPR`, `SPPR`, `FFCR`, `PSCR`, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the
-STM32U575 `DEMCR` bits, and inferred for the rest, the lock included. Those
-`DEMCR` bits are `TRCENA`, `VC_HARDERR`, `VC_INTERR`, `VC_BUSERR`, `VC_STATERR`, `VC_CHKERR`,
-`VC_NOCPERR`, `VC_MMERR` and `VC_CORERESET`, and `VC_SFERR` on a Cortex-M33. The DebugMonitor
-bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and `SDME` reset on every kind. On a
-Cortex-M33 `DWT_CTRL`, `DWT_COMPn` and `DWT_FUNCTIONn` stay too and a stopped `CYCCNT` keeps its
-value, measured on the STM32U575 after SYSRESETREQ and NRST for n = 0 and 1, inferred for the
-other comparators, where DDI0553B D1.2.58 and D1.2.64
-name only `CYCCNTENA` and `MATCH`. A `CYCCNT` that counts continues from its value, inferred. On a
-Cortex-M4 `DWT_CTRL.CYCCNTENA` stays and `CYCCNT` counts again from 0, measured on the STM32L476,
-and the other `DWT` words reset, where DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT no
-power-on-only rule. A Cortex-M3 clears every `DWT` register on every kind, inferred. The
-FPB holds no state. A snapshot restore keeps the retained words. Which STM32 reset sources reach
-the debug domain is inferred, no local manual names them, and so is the low-power exit, where the
-core power domain is off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
-Table 8-4, marks only `DFSR` as reset by a power-on reset alone.
+software, pin, watchdog, window watchdog, low-power exit and option-load reset keep it. It holds the
+TPIU registers, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the `DEMCR` bits a Cold reset alone clears,
+DDI0553B B1.1, D1.2.37 and D1.2.160 to D1.2.162, DDI0403E C1.6.5 and C1.7. The retention is measured
+for `ACPR`, `SPPR`, `FFCR`, `PSCR`, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the STM32U575 `DEMCR` bits,
+and inferred for the rest. Those `DEMCR` bits are `TRCENA`, `VC_HARDERR`, `VC_INTERR`, `VC_BUSERR`,
+`VC_STATERR`, `VC_CHKERR`, `VC_NOCPERR`, `VC_MMERR` and `VC_CORERESET`, and `VC_SFERR` on a
+Cortex-M33. The DebugMonitor bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and
+`SDME` reset on every kind. On a Cortex-M33 `DWT_CTRL`, `DWT_COMPn` and `DWT_FUNCTIONn` stay too and
+a stopped `CYCCNT` keeps its value, measured on the STM32U575 after SYSRESETREQ and NRST for n = 0
+and 1, inferred for the other comparators, where DDI0553B D1.2.58 and D1.2.64 name only `CYCCNTENA`
+and `MATCH`. A `CYCCNT` that counts continues from its value, inferred. On a Cortex-M4
+`DWT_CTRL.CYCCNTENA` stays and `CYCCNT` counts again from 0, measured on the STM32L476, and the
+other `DWT` words reset, where DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT no power-on-only
+rule. A Cortex-M3 clears every `DWT` register on every kind, inferred. The FPB holds no state. A
+snapshot restore keeps the retained words. Which STM32 reset sources reach the debug domain is
+inferred, no local manual names them, and so is the low-power exit, where the core power domain is
+off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B Table 8-4, marks only
+`DFSR` as reset by a power-on reset alone.
 
 On a Cortex-M4 and M3 `ITM_LSR` reads 1, and 3 while the software lock is set. A privileged write
 of 0xC5ACCE55 to `ITM_LAR` clears the lock and any other value sets it, a narrow write too,
