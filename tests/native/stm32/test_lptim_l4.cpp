@@ -153,6 +153,11 @@ struct rig
         == stop_reason::time);
   }
 
+  void step() const
+  {
+    static_cast<void>(f->run({.max_instructions = icount{1}}));
+  }
+
   [[nodiscard]] auto now_ps() const -> std::uint64_t
   {
     return f->target->virtual_clock().time().ps;
@@ -466,12 +471,13 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "checklist 53 policy: a second CMP write before CMPOK replaces the value, logged once, "
-    "inferred, RM0351 34.4.10")
+    "inferred: a second CMP write two kernel clocks after the first replaces the value, logged "
+    "once, RM0351 34.4.10")
 {
   rig r;
   r.write(lptim1 + cr, enable);
   r.write(lptim1 + cmp, 4);
+  r.idle_to(r.now_ps() + 2 * cycle);
   r.write(lptim1 + cmp, 5);
   CHECK(r.warnings("before its OK flag") == 1);
   r.idle_to(r.now_ps() + 4 * cycle);
@@ -479,6 +485,7 @@ TEST_CASE(
   rig strict{true};
   strict.write(lptim1 + cr, enable);
   strict.write(lptim1 + cmp, 4);
+  strict.idle_to(strict.now_ps() + 2 * cycle);
   CHECK_THROWS_AS(
       static_cast<void>(strict.f->target->mem().write(lptim1 + cmp, 4, 5)), popcorn::model_error);
   CHECK(strict.read(lptim1 + cmp) == 4);
@@ -867,7 +874,7 @@ TEST_CASE("RM0351 34.4.10: with PRELOAD 1 a CMP write while counting applies at 
 TEST_CASE("RM0351 34.4.10: with PRELOAD 1 an ARR write while counting applies at the next wrap")
 {
   rig        r;
-  auto const t = r.started(20, 10, cntstrt, preload);
+  auto const t = r.started(0, 10, cntstrt, preload);
   auto const a = t + 3 * cycle;
   r.idle_to(a + 2 * cycle);
   r.write(lptim1 + arr, 15);
@@ -917,7 +924,7 @@ TEST_CASE("inferred: with PRELOAD 1 a second CMP write waits for its own OK and 
 TEST_CASE("inferred: with PRELOAD 1 a second ARR write waits for its own OK and wrap")
 {
   rig        r;
-  auto const t = r.started(20, 10, cntstrt, preload);
+  auto const t = r.started(0, 10, cntstrt, preload);
   auto const a = t + 3 * cycle;
   r.idle_to(a + cycle);
   r.write(lptim1 + arr, 12);
@@ -960,7 +967,7 @@ TEST_CASE("checklist 64: with PRELOAD 1 a CMP write in the third period applies 
 TEST_CASE("checklist 64: with PRELOAD 1 an ARR write in the third period applies at its next wrap")
 {
   rig        r;
-  auto const t = r.started(20, 10, cntstrt, preload);
+  auto const t = r.started(0, 10, cntstrt, preload);
   auto const a = t + 3 * cycle;
   r.idle_to(a + 23 * cycle);
   r.write(lptim1 + arr, 15);
@@ -1059,7 +1066,7 @@ TEST_CASE(
   {
     CAPTURE(written);
     rig        r;
-    auto const t = r.started(20, 5);
+    auto const t = r.started(0, 5);
     auto const a = t + 3 * cycle;
     r.idle_to(a + written * cycle);
     r.write(lptim1 + cr, enable | sngstrt);
@@ -1077,7 +1084,7 @@ TEST_CASE(
 TEST_CASE("RM0351 34.4.7: CNTSTRT in one-shot mode keeps the counter going past the wrap")
 {
   rig        r;
-  auto const t = r.started(20, 5, sngstrt);
+  auto const t = r.started(0, 5, sngstrt);
   auto const a = t + 3 * cycle;
   r.idle_to(a + cycle);
   r.write(lptim1 + cr, enable | cntstrt);
@@ -1090,7 +1097,7 @@ TEST_CASE("RM0351 34.4.7: CNTSTRT in one-shot mode keeps the counter going past 
 TEST_CASE("inferred: a CNTSTRT reaching a counter the one-shot wrap stopped starts it")
 {
   rig        r;
-  auto const t = r.started(20, 5, sngstrt);
+  auto const t = r.started(0, 5, sngstrt);
   auto const a = t + 3 * cycle;
   r.idle_to(a + 5 * cycle);
   r.write(lptim1 + cr, enable | cntstrt);
@@ -1106,7 +1113,7 @@ TEST_CASE("inferred: a CNTSTRT reaching a counter the one-shot wrap stopped star
 TEST_CASE("inferred: CNTSTRT while counting continuously is discarded, no restart, no warning")
 {
   rig        r;
-  auto const t = r.started(20, 5);
+  auto const t = r.started(0, 5);
   auto const a = t + 3 * cycle;
   r.idle_to(a + cycle);
   r.write(lptim1 + cr, enable | cntstrt);
@@ -1130,7 +1137,7 @@ TEST_CASE("inferred: a kernel rate change keeps the kernel clocks left before a 
 TEST_CASE("inferred: a SNGSTRT written with the kernel clock stopped lands 3 clocks after it runs")
 {
   rig        r;
-  auto const t = r.started(20, 5);
+  auto const t = r.started(0, 5);
   auto const a = t + 3 * cycle;
   r.idle_to(a + cycle);
   r.write(apb1enr1, 0);
@@ -1149,7 +1156,7 @@ TEST_CASE(
     "checklist 53 policy: a second CNTSTRT or SNGSTRT before the switch replaces it, inferred")
 {
   rig        r;
-  auto const t = r.started(20, 5);
+  auto const t = r.started(0, 5);
   auto const a = t + 3 * cycle;
   r.idle_to(a + cycle);
   r.write(lptim1 + cr, enable | sngstrt);
@@ -1159,7 +1166,7 @@ TEST_CASE(
   r.idle_to(a + 20 * cycle);
   CHECK(r.read(lptim1 + cnt) == 2);
   rig        strict{true};
-  auto const s = strict.started(20, 5);
+  auto const s = strict.started(0, 5);
   strict.idle_to(s + 4 * cycle);
   strict.write(lptim1 + cr, enable | sngstrt);
   CHECK_THROWS_AS(
@@ -1869,6 +1876,7 @@ TEST_CASE("RM0351 34.4.7: with COUNTMODE 1 the counter wraps after ARR, ARRM at 
   CHECK(r.read(lptim1 + cnt) == 0);
   r.idle_to(rises[4] + cycle);
   CHECK(r.read(lptim1 + cnt) == 1);
+  CHECK(r.warnings("CMP at or above ARR") == 0);
 }
 
 TEST_CASE("RM0351 34.4.7: SNGSTRT with COUNTMODE 1 counts to ARR, stops at 0 on the next edge")
@@ -2547,4 +2555,613 @@ TEST_CASE(
   CHECK(r.read(lptim1 + cnt) == 0);
   r.idle_to(first);
   CHECK(r.read(lptim1 + cnt) == 1);
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI at PRESC 0: "
+    "a counter above a lowered ARR runs on to the OK, restarts at 0 and never counts to 0xFFFF, "
+    "ARRM sets at the restart, PRESC 3 and 7 inferred")
+{
+  for(auto const level : {0u, 3u, 7u})
+  {
+    CAPTURE(level);
+    rig        r;
+    auto const t    = r.started(0, 300, cntstrt, presc(level));
+    auto const tick = cycle << level;
+    auto const a    = t + start_delay(level);
+    r.idle_to(a + 100 * tick);
+    REQUIRE(r.read(lptim1 + cnt) == 100);
+    r.write(lptim1 + icr, cmpm | arrm | cmpok | arrok);
+    auto const w = r.now_ps();
+    r.write(lptim1 + arr, 50);
+    r.idle_to(w + 4 * tick - cycle);
+    CHECK((r.read(lptim1 + isr) & arrok) == arrok);
+    CHECK((r.read(lptim1 + isr) & arrm) == 0);
+    CHECK(r.read(lptim1 + cnt) == 103);
+    CHECK(r.read(lptim1 + arr) == 50);
+    CHECK(r.pending() == w + 4 * tick);
+    r.idle_to(w + 4 * tick);
+    CHECK(r.read(lptim1 + cnt) == 0);
+    CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+    r.write(lptim1 + icr, cmpm | arrm);
+    CHECK(r.pending() == w + 4 * tick + cycle);
+    r.idle_to(w + 54 * tick);
+    CHECK(r.read(lptim1 + cnt) == 50);
+    r.write(lptim1 + icr, cmpm);
+    CHECK(r.pending() == w + 54 * tick + cycle);
+    r.idle_to(w + 55 * tick);
+    CHECK(r.read(lptim1 + cnt) == 0);
+    r.idle_to(w + 2000 * tick);
+    CHECK(r.read(lptim1 + cnt) == (2000 - 4) % 51);
+  }
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI: an ARR "
+    "raised or lowered above the counter never restarts it")
+{
+  for(auto const value : {400u, 150u})
+  {
+    CAPTURE(value);
+    rig        r;
+    auto const t = r.started(0, 300);
+    auto const a = t + 3 * cycle;
+    r.idle_to(a + 100 * cycle);
+    r.write(lptim1 + icr, arrm | arrok);
+    r.write(lptim1 + arr, value);
+    r.idle_to(a + 120 * cycle);
+    CHECK(r.read(lptim1 + cnt) == 120);
+    CHECK((r.read(lptim1 + isr) & arrm) == 0);
+    r.idle_to(a + (value + 1) * cycle);
+    CHECK(r.read(lptim1 + cnt) == 0);
+    CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+  }
+}
+
+TEST_CASE(
+    "inferred: a one-shot counter above a lowered ARR stops at 0 at the restart and sets ARRM, "
+    "a CMP lowered below a counter above its old ARR restarts it too")
+{
+  rig        r;
+  auto const t = r.started(0, 300, sngstrt);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 100 * cycle);
+  r.write(lptim1 + icr, arrm);
+  r.write(lptim1 + arr, 50);
+  r.idle_to(a + 103 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  r.idle_to(a + 104 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+  CHECK(r.pending() == std::nullopt);
+  r.idle_to(a + 400 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  rig        other;
+  auto const s = other.started(30, 20);
+  auto const b = s + 3 * cycle;
+  other.idle_to(b + 25 * cycle);
+  REQUIRE(other.read(lptim1 + cnt) == 25);
+  other.write(lptim1 + icr, arrm | cmpm);
+  other.write(lptim1 + cmp, 5);
+  other.idle_to(b + 29 * cycle);
+  CHECK(other.read(lptim1 + cnt) == 0);
+  CHECK((other.read(lptim1 + isr) & arrm) == arrm);
+}
+
+TEST_CASE("inferred: a one-shot counter above a lowered ARR sets ARRM at its restart at PRESC 3")
+{
+  rig        r;
+  auto const t    = r.started(0, 300, sngstrt, presc(3));
+  auto const tick = cycle << 3;
+  auto const a    = t + start_delay(3);
+  r.idle_to(a + 100 * tick);
+  r.write(lptim1 + icr, arrm);
+  r.write(lptim1 + arr, 50);
+  auto const written = r.now_ps();
+  r.idle_to(written + ok_delay(3) + 2 * tick);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+  CHECK(r.pending() == std::nullopt);
+}
+
+TEST_CASE(
+    "inferred: a one-shot switch written at count 10 then ARR lowered to 5 stops at the restart "
+    "and sets ARRM once at that instant")
+{
+  rig        r;
+  auto const t = r.started(0, 20);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 10 * cycle);
+  r.write(lptim1 + cr, enable | sngstrt);
+  r.idle_to(a + 14 * cycle);
+  r.write(lptim1 + arr, 5);
+  auto const written = r.now_ps();
+  r.idle_to(written + 3 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  r.idle_to(written + 4 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+  CHECK(r.pending() == std::nullopt);
+  r.write(lptim1 + icr, arrm);
+  r.idle_to(written + 400 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  CHECK(r.pending() == std::nullopt);
+}
+
+TEST_CASE(
+    "inferred: a one-shot switch written at count 10 then ARR lowered to 5 with its OK at the wrap "
+    "tick stops at the wrap and sets ARRM once at that instant")
+{
+  rig        r{false, l476rc(), true};
+  auto const t = r.started(0, 20);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 10 * cycle);
+  r.write(lptim1 + cr, enable | sngstrt);
+  r.idle_to(a + 18 * cycle);
+  r.write(lptim1 + arr, 5);
+  auto const written = r.now_ps();
+  REQUIRE(written + 3 * cycle == a + 21 * cycle);
+  r.idle_to(written + 2 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  CHECK(r.pending() == a + 21 * cycle);
+  r.idle_to(written + 3 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+  CHECK(r.pending() == std::nullopt);
+  r.write(lptim1 + icr, arrm);
+  CHECK(r.probe->pulses == std::vector{a + cycle});
+  CHECK(r.probe->falls == std::vector{a + 21 * cycle});
+  r.idle_to(written + 400 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  CHECK(r.pending() == std::nullopt);
+}
+
+TEST_CASE("a snapshot with the counter above a lowered ARR restarts it at the same instant")
+{
+  rig        r;
+  auto const t = r.started(0, 300);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 100 * cycle);
+  r.write(lptim1 + icr, arrm | arrok);
+  r.write(lptim1 + arr, 50);
+  r.idle_to(a + 103 * cycle);
+  auto const saved = r.f->target->snapshot();
+  rig        other;
+  other.f->target->restore(
+      core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  CHECK(other.saved() == r.saved());
+  CHECK(other.pending() == r.pending());
+  for(auto const* one : {&r, &other})
+  {
+    one->idle_to(a + 104 * cycle);
+    CHECK(one->read(lptim1 + cnt) == 0);
+    CHECK((one->read(lptim1 + isr) & arrm) == arrm);
+  }
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI at PRESC 0: "
+    "with CMP above ARR the counter counts to CMP + 1 and CMPM sets at CMP, ARRM sets once at ARR, "
+    "the chip sets it at every clock above ARR, PRESC 3 inferred")
+{
+  for(auto const level : {0u, 3u})
+  {
+    CAPTURE(level);
+    rig        r;
+    auto const t    = r.started(30, 20, cntstrt, presc(level));
+    auto const tick = cycle << level;
+    auto const a    = t + start_delay(level);
+    CHECK(r.warnings("CMP at or above ARR, which RM0351 34.4.9 and 34.7.7 forbid") == 1);
+    CHECK(r.pending() == a + 20 * tick + cycle);
+    r.idle_to(a + 20 * tick + cycle);
+    CHECK((r.read(lptim1 + isr) & (cmpm | arrm)) == arrm);
+    r.write(lptim1 + icr, arrm);
+    CHECK(r.pending() == a + 30 * tick + cycle);
+    r.idle_to(a + 31 * tick);
+    CHECK(r.read(lptim1 + cnt) == 31);
+    CHECK((r.read(lptim1 + isr) & (cmpm | arrm)) == cmpm);
+    r.idle_to(a + 32 * tick);
+    CHECK(r.read(lptim1 + cnt) == 0);
+    r.write(lptim1 + icr, cmpm);
+    CHECK(r.pending() == a + 52 * tick + cycle);
+    r.idle_to(a + 200 * tick);
+    CHECK(r.read(lptim1 + cnt) == 200 % 32);
+  }
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI: with CMP "
+    "equal to ARR the counter counts to CMP + 1 and CMPM and ARRM set together at CMP")
+{
+  rig        r;
+  auto const t = r.started(20, 20);
+  auto const a = t + 3 * cycle;
+  CHECK(r.pending() == a + 21 * cycle);
+  r.idle_to(a + 21 * cycle);
+  CHECK((r.read(lptim1 + isr) & (cmpm | arrm)) == (cmpm | arrm));
+  CHECK(r.read(lptim1 + cnt) == 21);
+  r.idle_to(a + 22 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK(r.warnings("CMP at or above ARR") == 1);
+}
+
+TEST_CASE("inferred: with CMP 0xFFFF and ARR 5 the counter counts to 0xFFFF and wraps at 0x10000")
+{
+  rig        r;
+  auto const t = r.started(0xFFFF, 5);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 0xFFFF * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0xFFFF);
+  r.idle_to(a + 0x10000 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  r.idle_to(a + 0x10001 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 1);
+  CHECK(r.warnings("CMP at or above ARR") == 1);
+}
+
+TEST_CASE("inferred: with CMP at or above ARR lptim1_out stays inactive")
+{
+  rig        r{false, l476rc(), true};
+  auto const t = r.started(8, 5, cntstrt);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 12 * cycle);
+  CHECK(r.pending() == a + 16 * cycle);
+  r.idle_to(a + 60 * cycle);
+  CHECK(r.out_level() == false);
+  CHECK(r.probe->pulses.empty());
+  CHECK(r.probe->falls.empty());
+}
+
+TEST_CASE(
+    "inferred: with PRELOAD 1 an ARR written in the third period of a run with CMP above ARR "
+    "applies at the next wrap, the counter keeps its phase")
+{
+  rig        r;
+  auto const t = r.started(8, 5, cntstrt, preload);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 25 * cycle);
+  r.write(lptim1 + arr, 7);
+  r.idle_to(a + 29 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 9);
+  r.idle_to(a + 30 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  r.idle_to(a + 39 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 9);
+  r.idle_to(a + 40 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+}
+
+TEST_CASE(
+    "inferred: with CMP above ARR a SNGSTRT run counts to CMP + 1 and stops at 0, ARRM sets once")
+{
+  rig        r;
+  auto const t = r.started(8, 5, sngstrt);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 9 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 9);
+  CHECK((r.read(lptim1 + isr) & (cmpm | arrm)) == (cmpm | arrm));
+  r.idle_to(a + 10 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK(r.pending() == std::nullopt);
+}
+
+TEST_CASE(
+    "inferred: with PRELOAD 1 a CMP written above ARR applies at the wrap and sets the period")
+{
+  rig        r;
+  auto const t = r.started(2, 10, cntstrt, preload);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + cycle);
+  r.write(lptim1 + cmp, 20);
+  r.idle_to(a + 5 * cycle);
+  r.write(lptim1 + icr, cmpm | cmpok);
+  r.idle_to(a + 11 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  r.idle_to(a + 11 * cycle + 21 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 21);
+  r.idle_to(a + 11 * cycle + 22 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+}
+
+TEST_CASE(
+    "inferred: CMP at or above ARR at a start or at a CMP or ARR write with the counter running "
+    "logs once and raises under strict, a lost write above ARR logs the lost pair only")
+{
+  rig strict{true};
+  strict.write(lptim1 + cr, enable);
+  strict.idle_to(strict.now_ps() + 300 * cycle);
+  strict.write(lptim1 + arr, 5);
+  strict.idle_to(strict.now_ps() + 4 * cycle);
+  strict.write(lptim1 + cmp, 9);
+  strict.idle_to(strict.now_ps() + 4 * cycle);
+  strict.write(lptim1 + icr, cmpok | arrok);
+  CHECK_THROWS_AS(
+      static_cast<void>(strict.f->target->mem().write(lptim1 + cr, 4, enable | cntstrt)),
+      popcorn::model_error);
+  CHECK(strict.read(lptim1 + cr) == enable);
+  CHECK(strict.read(lptim1 + cnt) == 0);
+  CHECK(strict.pending() == std::nullopt);
+  rig        running{true};
+  auto const t = running.started(2, 10);
+  running.idle_to(t + 10 * cycle);
+  CHECK_THROWS_AS(
+      static_cast<void>(running.f->target->mem().write(lptim1 + cmp, 4, 12)), popcorn::model_error);
+  CHECK(running.read(lptim1 + cmp) == 12);
+  running.idle_to(running.now_ps() + 4 * cycle);
+  CHECK((running.read(lptim1 + isr) & cmpok) == cmpok);
+  rig        lost;
+  auto const s = lost.started(2, 10);
+  lost.idle_to(s + 10 * cycle);
+  lost.write(lptim1 + cmp, 3);
+  lost.write(lptim1 + cmp, 12);
+  CHECK(lost.warnings("both writes are lost") == 1);
+  CHECK(lost.warnings("CMP at or above ARR") == 0);
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, the "
+    "bound of one kernel clock inferred: two CMP or ARR writes in the same kernel clock or one "
+    "clock apart lose both, the register reads the second value, no OK flag sets and the counter "
+    "keeps the value it had, two clocks apart the second replaces the first")
+{
+  for(auto const& [reg, flag] : {
+          std::pair{arr, arrok},
+          std::pair{cmp, cmpok}
+  })
+  {
+    CAPTURE(reg);
+    for(auto const gap : {0u, 1u})
+    {
+      CAPTURE(gap);
+      rig        r;
+      auto const t = r.started(0, 40);
+      r.idle_to(t + 6 * cycle);
+      r.write(lptim1 + reg, reg == arr ? 30u : 3u);
+      if(gap != 0)
+      {
+        auto const first = r.now_ps();
+        r.step();
+        CHECK(r.now_ps() - first == cycle);
+      }
+      r.write(lptim1 + reg, reg == arr ? 20u : 9u);
+      CHECK(r.read(lptim1 + reg) == (reg == arr ? 20u : 9u));
+      CHECK(r.warnings("both writes are lost") == 1);
+      r.idle_to(t + 20 * cycle);
+      CHECK((r.read(lptim1 + isr) & flag) == 0);
+      CHECK(r.pending() != std::nullopt);
+      if(reg == cmp)
+      {
+        r.write(lptim1 + icr, cmpm | arrm);
+        r.idle_to(t + 47 * cycle);
+        CHECK((r.read(lptim1 + isr) & cmpm) == cmpm);
+      }
+      r.idle_to(t + 80 * cycle);
+      CHECK(r.read(lptim1 + cnt) == (80 - 3) % 41);
+    }
+    rig        r;
+    auto const t = r.started(0, 40);
+    r.idle_to(t + 6 * cycle);
+    r.write(lptim1 + reg, reg == arr ? 30u : 3u);
+    r.step();
+    r.step();
+    r.write(lptim1 + reg, reg == arr ? 20u : 9u);
+    CHECK(r.warnings("both writes are lost") == 0);
+    CHECK(r.warnings("before its OK flag") == 1);
+    r.idle_to(t + 12 * cycle);
+    CHECK((r.read(lptim1 + isr) & flag) == flag);
+  }
+  rig strict{true};
+  static_cast<void>(strict.started(0, 40));
+  strict.write(lptim1 + arr, 30);
+  CHECK_THROWS_AS(
+      static_cast<void>(strict.f->target->mem().write(lptim1 + arr, 4, 20)), popcorn::model_error);
+  CHECK(strict.read(lptim1 + arr) == 30);
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, ENABLE "
+    "written to 0 before the ARROK flag drops a pending ARR write, the register reads the new "
+    "value and the next run keeps the old one, the gaps, the after-flag leg and CMP inferred")
+{
+  for(auto const& [reg, flag] : {
+          std::pair{arr, arrok},
+          std::pair{cmp, cmpok}
+  })
+  {
+    for(auto const gap : {0u, 1u, 2u, 3u, 10u})
+    {
+      CAPTURE(reg);
+      CAPTURE(gap);
+      rig        r;
+      auto const t = r.started(0, 10);
+      r.idle_to(t + 20 * cycle);
+      r.write(lptim1 + icr, cmpm | arrm | cmpok | arrok);
+      r.write(lptim1 + reg, reg == arr ? 20u : 8u);
+      auto const dropped = gap < 3;
+      r.idle_to(r.now_ps() + gap * cycle);
+      r.write(lptim1 + cr, 0);
+      CHECK(r.read(lptim1 + reg) == (reg == arr ? 20u : 8u));
+      r.idle_to(r.now_ps() + 10 * cycle);
+      CHECK(((r.read(lptim1 + isr) & flag) == flag) == not dropped);
+      r.write(lptim1 + icr, cmpm | arrm | cmpok | arrok);
+      r.write(lptim1 + cr, enable);
+      r.idle_to(r.now_ps() + 300 * cycle);
+      auto const again = r.now_ps();
+      r.write(lptim1 + cr, enable | cntstrt);
+      auto const b = again + 3 * cycle;
+      if(reg == arr)
+      {
+        r.idle_to(b + 11 * cycle);
+        CHECK(r.read(lptim1 + cnt) == (dropped ? 0u : 11u));
+        CHECK((r.read(lptim1 + isr) & arrm) == (dropped ? arrm : 0u));
+      }
+      else
+      {
+        CHECK(r.pending() == b + (dropped ? 1 : 9) * cycle);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, the "
+    "bound of one kernel clock inferred: with the 32768 Hz LSE kernel clock a second ARR write 2 "
+    "or 100 cycles after the first loses both, one 135 or 160 cycles after replaces it")
+{
+  for(auto const& [gap, lost] : {
+          std::pair{2 * cycle,   true },
+          std::pair{100 * cycle, true },
+          std::pair{135 * cycle, false},
+          std::pair{160 * cycle, false},
+  })
+  {
+    CAPTURE(gap);
+    rig r;
+    select_lse(r);
+    r.write(lptim1 + cr, enable);
+    r.idle_to(r.now_ps() + 1000 * cycle);
+    auto const at = r.now_ps();
+    r.write(lptim1 + arr, 2);
+    r.idle_to(at + gap);
+    r.write(lptim1 + arr, 9);
+    r.idle_to(r.now_ps() + 500 * cycle);
+    CHECK(r.read(lptim1 + arr) == 9);
+    CHECK(((r.read(lptim1 + isr) & arrok) == arrok) == not lost);
+    CHECK(r.warnings("both writes are lost") == (lost ? 1 : 0));
+  }
+}
+
+TEST_CASE(
+    "RM0351 34.4.10, the bound of one kernel clock and the store spacing inferred: at kernel "
+    "clocks whose period is not a whole ps, 24 and 48 MHz equal to the core clock and 12 MHz "
+    "under a 48 MHz core, two ARR writes one clock apart lose both at every phase, one more "
+    "instruction apart the second replaces")
+{
+  constexpr address rcc_cr = 0x4002'1000;
+  struct clock
+  {
+    std::uint32_t code;
+    std::uint32_t apb1;
+    std::uint64_t hz;
+    std::uint32_t steps;
+  };
+  for(auto const& [code, apb1, hz, steps] : {
+          clock{9,  0, 24'000'000, 1},
+          clock{11, 0, 48'000'000, 1},
+          clock{11, 5, 12'000'000, 4},
+  })
+  {
+    CAPTURE(hz);
+    rig r;
+    r.write(rcc_cr, (code << 4) | (1u << 3) | 1u);
+    r.write(rcc_cfgr, r.read(rcc_cfgr) | (apb1 << 8));
+    r.write(lptim1 + cr, enable);
+    r.idle_to(r.now_ps() + 3000 * cycle);
+    for(std::uint32_t pair = 0; pair < 16; ++pair)
+    {
+      CAPTURE(pair);
+      r.idle_to(r.now_ps() + (40 + pair) * cycle);
+      auto const first = r.now_ps();
+      r.write(lptim1 + arr, 2);
+      for(std::uint32_t index = 0; index < steps; ++index)
+      {
+        r.step();
+      }
+      auto const gap = r.now_ps() - first;
+      CHECK(gap >= 1'000'000'000'000 / hz);
+      CHECK(gap <= 1'000'000'000'000 / hz + 1);
+      r.write(lptim1 + arr, 9);
+      r.idle_to(r.now_ps() + 40 * cycle);
+      CHECK((r.read(lptim1 + isr) & arrok) == 0);
+      CHECK(r.pending() == std::nullopt);
+      r.write(lptim1 + icr, arrok);
+    }
+    r.idle_to(r.now_ps() + 40 * cycle);
+    auto const first = r.now_ps();
+    r.write(lptim1 + arr, 2);
+    for(std::uint32_t index = 0; index <= steps; ++index)
+    {
+      r.step();
+    }
+    r.write(lptim1 + arr, 9);
+    CHECK(r.now_ps() - first > 1'000'000'000'000 / hz);
+    CHECK(r.pending() != std::nullopt);
+    r.idle_to(r.now_ps() + 40 * cycle);
+    CHECK((r.read(lptim1 + isr) & arrok) == arrok);
+  }
+}
+
+TEST_CASE(
+    "inferred: with PRESC 3 two CMP or ARR writes one kernel clock apart lose both and two clocks "
+    "apart the second replaces it, the bound is in kernel clocks")
+{
+  for(auto const& [reg, flag] : {
+          std::pair{arr, arrok},
+          std::pair{cmp, cmpok}
+  })
+  {
+    CAPTURE(reg);
+    for(auto const steps : {1u, 2u})
+    {
+      CAPTURE(steps);
+      rig r;
+      r.write(lptim1 + cfgr, presc(3));
+      r.write(lptim1 + cr, enable);
+      r.idle_to(r.now_ps() + 40 * cycle);
+      auto const first = r.now_ps();
+      r.write(lptim1 + reg, 2);
+      for(std::uint32_t index = 0; index < steps; ++index)
+      {
+        r.step();
+      }
+      CHECK(r.now_ps() - first == steps * cycle);
+      r.write(lptim1 + reg, 9);
+      CHECK(r.warnings("both writes are lost") == (steps == 1 ? 1 : 0));
+      r.idle_to(r.now_ps() + 100 * cycle);
+      CHECK(((r.read(lptim1 + isr) & flag) == flag) == (steps == 2));
+    }
+  }
+}
+
+TEST_CASE(
+    "inferred: an ARRM still set when a lowered ARR restarts the counter is not set again after "
+    "it is cleared")
+{
+  rig        r;
+  auto const t = r.started(0, 60);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 70 * cycle);
+  REQUIRE((r.read(lptim1 + isr) & arrm) == arrm);
+  r.idle_to(a + 100 * cycle);
+  REQUIRE(r.read(lptim1 + cnt) == 100 % 61);
+  r.write(lptim1 + arr, 10);
+  r.idle_to(a + 100 * cycle + 4 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  r.write(lptim1 + icr, arrm | arrok);
+  r.idle_to(a + 100 * cycle + 6 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  r.idle_to(a + 100 * cycle + 15 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
+}
+
+TEST_CASE("inferred: an ARR lowered below the counter but under CMP leaves it running past ARR")
+{
+  rig        r;
+  auto const t = r.started(30, 40);
+  auto const a = t + 3 * cycle;
+  r.idle_to(a + 25 * cycle);
+  r.write(lptim1 + icr, arrok);
+  r.write(lptim1 + arr, 20);
+  r.idle_to(a + 30 * cycle);
+  CHECK((r.read(lptim1 + isr) & cmpm) == 0);
+  r.idle_to(a + 31 * cycle);
+  CHECK((r.read(lptim1 + isr) & cmpm) == cmpm);
+  CHECK(r.read(lptim1 + cnt) == 31);
+  r.idle_to(a + 32 * cycle);
+  CHECK(r.read(lptim1 + cnt) == 0);
+  CHECK((r.read(lptim1 + isr) & arrm) == 0);
+  r.idle_to(a + 53 * cycle);
+  CHECK((r.read(lptim1 + isr) & arrm) == arrm);
 }

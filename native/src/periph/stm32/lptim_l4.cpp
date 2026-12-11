@@ -145,24 +145,39 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  *        Continuous mode counts 0 to ARR and wraps, one-shot mode stops at 0 at the wrap after
  *        ARR, RM0351 34.4.7. CMPM and ARRM set the variant's event delay after the counter
  *        reaches CMP and ARR, one kernel clock on the STM32L4 by ES0250 2.18.3, also with PRESC
- *        above 0, inferred. CMP above ARR never matches, and a counter above a lowered ARR runs
- *        to 0xFFFF before it wraps, inferred. A CMP or ARR write with ENABLE 1 sets CMPOK or
- *        ARROK, and takes effect, 3 kernel clocks later with PRESC 0 and 3.5 prescaled clocks
- *        above, fits inside the windows measured on an STM32L476 NUCLEO-L476RG, 2026-12-08,
- *        LPTIM1 on LSI, 2.17 to 3.20 kernel clocks at PRESC 0 and 27.10 to 28.11 at /8, the
- *        constants and the other PRESC values inferred: RM0351 34.4.10 states a latency with no
- *        number. Counter ticks up to the OK compare with the old values, and a match of such a
- *        tick still sets its flag at its due after the OK, inferred. An OK at the one-shot wrap
- *        keeps the stop at the wrap, inferred. Terms due at the same time apply in the order
- *        CMPOK, ARROK, CMPM, ARRM, wrap, mode switch, inferred.
- *        A flag that sets while its IER bit is 1 arms the LPTIM IRQ until ICR clears it, so an
- *        IER bit set after its flag raises nothing, RM0351 34.6. ENABLE written to 0 stops the
- *        counter at 0 and keeps the flags and a pending CMP or ARR write, inferred.
+ *        above 0, inferred. With CMP at or above ARR the counter counts to CMP + 1 and CMPM sets at
+ *        CMP, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI: CMP 30 with ARR 20
+ *        counts to 31 and sets CMPM first 33.9 kernel clocks after the CNTSTRT write, CMP equal to
+ *        ARR counts to CMP + 1. ARRM sets once at ARR, the chip sets it at every clock while the
+ *        counter is above ARR. A wrap capped at 0xFFFF is inferred. RM0351 34.4.9 and 34.7.7
+ *        require ARR above CMP: a start, and a CMP or ARR write with the counter running, that
+ *        leave CMP at or above ARR log one model_warning and raise model_error under
+ *        strict_peripherals. A counter above a lowered ARR keeps counting until the OK, restarts at
+ *        0 one counter clock later and never counts to 0xFFFF, measured: ARR 50 written at CNT 100
+ *        gives CNT 103 at the OK and then 0, ARRM set, its instant at the restart inferred, as is a
+ *        CMP lowered below the counter. A CMP or ARR write with ENABLE 1 sets CMPOK or ARROK, and
+ *        takes effect, 3 kernel clocks later with PRESC 0 and 3.5 prescaled clocks above, fits
+ *        inside the windows measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, 2.17
+ *        to 3.20 kernel clocks at PRESC 0 and 27.10 to 28.11 at /8, the constants and the other
+ *        PRESC values inferred: RM0351 34.4.10 states a latency with no number. Counter ticks up to
+ *        the OK compare with the old values, and a match of such a tick still sets its flag at its
+ *        due after the OK, inferred. An OK at the one-shot wrap keeps the stop at the wrap,
+ *        inferred. Terms due at the same time apply in the order CMPOK, ARROK, CMPM, ARRM, wrap,
+ *        mode switch, inferred. A flag that sets while its IER bit is 1 arms the LPTIM IRQ until
+ *        ICR clears it, so an IER bit set after its flag raises nothing, RM0351 34.6. ENABLE
+ *        written to 0 stops the counter at 0, keeps the flags and drops a CMP or ARR write whose OK
+ *        flag is pending, the register keeping the written value, measured on an STM32L476 for ARR
+ *        at 0 and 1.6 kernel clocks after the write, CMP inferred.
  *        RM0351 34.4.12 and 34.7 allow CFGR, IER and OR writes only with ENABLE 0 and CMP and ARR
- *        writes only with ENABLE 1, and RM0351 34.4.10 a second CMP or ARR write only after its
- *        OK flag. The model keeps the register for a write outside its rule, the second write
- *        excepted, which replaces the pending value: each logs one model_warning and raises
- *        model_error under strict_peripherals, inferred. With PRELOAD 1 and the counter
+ *        writes only with ENABLE 1, and RM0351 34.4.10 a second CMP or ARR write only after its OK
+ *        flag. The model keeps the register for a write outside its rule. A second write at most
+ *        one kernel clock after the first, one clock and 1 ps of time rounding included, loses
+ *        both: no OK flag sets, the register reads the second value and the counter keeps the one
+ *        it had. A later second write replaces the pending value. Measured on an STM32L476 for ARR:
+ *        two writes 2 CPU cycles apart lose both, two 1.3 kernel clocks apart apply the second, the
+ *        bound of one clock, CMP and kernel clocks near the CPU clock inferred. Each logs one
+ *        model_warning and raises model_error under strict_peripherals, inferred. With PRELOAD 1
+ *        and the counter
  *        started, a CMP or ARR value takes effect at the first wrap at or after its OK flag,
  *        RM0351 34.4.10, the wrap being the tick after ARR, inferred. The counter counts as
  *        started from the CNTSTRT or SNGSTRT write, its start latency included, inferred. A
@@ -264,8 +279,16 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  *   a poke of the two bits reads back as this state, and they read 0 with CKSEL 1, COUNTMODE 1,
  *   ENC 1 or a stopped kernel clock, inferred.
  * - CMPM and ARRM set one kernel clock after the counter reaches CMP or ARR, ES0250 2.18.3, also
- *   with PRESC above 0, inferred. CMP above ARR never matches, and a counter above a lowered ARR
- *   counts to 0xFFFF before it wraps, inferred.
+ *   with PRESC above 0, inferred. With CMP at or above ARR the counter counts to CMP + 1 and CMPM
+ *   sets at CMP, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI: CMP 30 with ARR
+ *   20 counts to 31 and sets CMPM first 33.9 kernel clocks after the CNTSTRT write, CMP equal to
+ *   ARR counts to CMP + 1. ARRM sets once at ARR, the chip sets it at every clock while the counter
+ *   is above ARR. A wrap capped at 0xFFFF is inferred. RM0351 34.4.9 and 34.7.7 require ARR above
+ *   CMP: a start, and a CMP or ARR write with the counter running, that leave CMP at or above ARR
+ *   log one `model_warning` and raise `ModelError` under `strict`. A counter above a lowered ARR
+ *   keeps counting until the OK, restarts at 0 one counter clock later and never counts to 0xFFFF,
+ *   measured: ARR 50 written at CNT 100 gives CNT 103 at the OK and then 0, ARRM set, its instant
+ *   at the restart inferred, as is a CMP lowered below the counter.
  * - CMPOK and ARROK set 3 kernel clocks after the CMP or ARR write with PRESC 0 and 3.5 prescaled
  *   clocks above, and the value applies then, fits inside the windows measured on an STM32L476
  *   NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, 2.17 to 3.20 kernel clocks at PRESC 0 and 27.10 to
@@ -286,14 +309,19 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  *   written again while the counter runs is discarded, inferred. A second CNTSTRT or SNGSTRT before
  *   the first reaches the counter replaces it, logs one `model_warning` and raises `ModelError`
  *   under `strict`, inferred.
- * - ENABLE written to 0 stops the counter at 0 and keeps the flags and a pending CMP or ARR write,
- *   inferred.
+ * - ENABLE written to 0 stops the counter at 0, keeps the flags and drops a CMP or ARR write whose
+ *   OK flag is pending, the register keeping the written value, measured on an STM32L476 for ARR at
+ *   0 and 1.6 kernel clocks after the write, CMP inferred.
  * - A flag that sets while its IER bit is 1 arms the LPTIM IRQ until ICR clears it, so an IER bit
  *   set after its flag raises nothing, RM0351 34.6.
- * - An IER, CFGR or OR write with ENABLE 1, a CMP or ARR write with ENABLE 0, and a second CMP or
- *   ARR write before its OK flag log one `model_warning` each and raise `ModelError` under
- *   `strict`. The register keeps its value, except the second write, whose value replaces the
- *   pending one, inferred.
+ * - An IER, CFGR or OR write with ENABLE 1 and a CMP or ARR write with ENABLE 0 log one
+ *   `model_warning` each and raise `ModelError` under `strict`, the register keeps its value. A
+ *   second CMP or ARR write at most one kernel clock after the first, one clock and 1 ps of time
+ *   rounding included, loses both: no OK flag sets, the register reads the second value and the
+ *   counter keeps the one it had. A later second write replaces the pending value. Measured on an
+ *   STM32L476 for ARR: two writes 2 CPU cycles apart lose both, two 1.3 kernel clocks apart apply
+ *   the second, the bound of one clock, CMP and kernel clocks near the CPU clock inferred. Each
+ *   logs one `model_warning` and raises `ModelError` under `strict`, inferred.
  * - A start with OR_0 or OR_1 set, TRIGSEL not 0 with TRIGEN not 00, PRESC above 0 with COUNTMODE 1
  *   or ENC 1, which RM0351 34.4.11 and 34.4.13 forbid, ENC 1 with CKSEL 1, or with CKSEL 1,
  *   COUNTMODE 1 or ENC 1 CKPOL 11, CKPOL 10 with CKSEL 1 or a CKFLT above 0, logs one
@@ -408,6 +436,8 @@ private:
   [[nodiscard]] auto enabled() const -> bool;
   [[nodiscard]] auto anchor() const -> wide;
   [[nodiscard]] auto tick_unit() const -> wide;
+  [[nodiscard]] auto wrap_value() const -> std::uint32_t;
+  [[nodiscard]] auto period() const -> std::uint64_t;
   [[nodiscard]] auto first_wrap() const -> std::uint64_t;
   [[nodiscard]] auto position(std::uint64_t ticks) const -> std::uint32_t;
   [[nodiscard]] auto ticks_at(std::uint64_t ps) const -> std::optional<std::uint64_t>;
@@ -418,6 +448,7 @@ private:
   [[nodiscard]] auto start_latency() const -> wide;
   [[nodiscard]] auto ok_latency() const -> wide;
   [[nodiscard]] auto kernel_due(std::uint64_t ps, wide units) const -> std::uint64_t;
+  [[nodiscard]] auto lost_pair(std::uint64_t due, std::uint64_t ps) const -> bool;
   [[nodiscard]] auto start_bit() const -> std::uint32_t;
   [[nodiscard]] auto ticks_to(std::uint32_t value) const -> std::uint64_t;
   [[nodiscard]] auto match_at(std::uint32_t value) const -> std::optional<wide>;
@@ -452,6 +483,8 @@ private:
   void               transfer_preloaded();
   void               stop();
   void               refuse_unmodelled();
+  void               refuse_compare_at_reload();
+  void               hold_restart();
   void               refresh();
   void               reschedule();
   void               rebase(std::uint64_t ps, std::uint64_t hz);
@@ -490,6 +523,7 @@ private:
   std::array<bool, 3>               locked_logged_{};
   bool                              value_logged_   = false;
   bool                              pending_logged_ = false;
+  bool                              above_logged_   = false;
   bool                              switch_logged_  = false;
   bool                              single_logged_  = false;
   bool                              freeze_logged_  = false;
@@ -576,10 +610,25 @@ void lptim_l4::set_anchor(wide at)
   state_.anchor_frac = static_cast<std::uint64_t>(at % state_.hz);
 }
 
+auto lptim_l4::wrap_value() const -> std::uint32_t
+{
+  if(external() or state_.compare < state_.reload)
+  {
+    return state_.reload;
+  }
+  return std::min(state_.compare + 1u, counter_top);
+}
+
+auto lptim_l4::period() const -> std::uint64_t
+{
+  return std::uint64_t{wrap_value()} + 1u;
+}
+
 auto lptim_l4::first_wrap() const -> std::uint64_t
 {
   auto const from = state_.anchor_count;
-  return from <= state_.reload ? state_.reload + 1u - from : counter_top + 1u - from;
+  auto const wrap = wrap_value();
+  return from <= wrap ? wrap + 1u - from : 1u;
 }
 
 auto lptim_l4::position(std::uint64_t ticks) const -> std::uint32_t
@@ -589,7 +638,7 @@ auto lptim_l4::position(std::uint64_t ticks) const -> std::uint32_t
   {
     return static_cast<std::uint32_t>(state_.anchor_count + ticks);
   }
-  return static_cast<std::uint32_t>((ticks - wrap) % (std::uint64_t{state_.reload} + 1u));
+  return static_cast<std::uint32_t>((ticks - wrap) % period());
 }
 
 auto lptim_l4::ticks_at(std::uint64_t ps) const -> std::optional<std::uint64_t>
@@ -640,6 +689,18 @@ auto lptim_l4::kernel_due(std::uint64_t ps, wide units) const -> std::uint64_t
   return state_.hz == 0 ? static_cast<std::uint64_t>(units) : ceil_ps(wide{ps} * state_.hz + units);
 }
 
+auto lptim_l4::lost_pair(std::uint64_t due, std::uint64_t ps) const -> bool
+{
+  if(state_.hz == 0)
+  {
+    return false;
+  }
+  auto const total     = ok_latency();
+  auto const remaining = wide{due} * state_.hz - wide{ps} * state_.hz;
+  auto const elapsed   = total > remaining ? total - remaining : wide{0};
+  return elapsed <= ps_per_second + state_.hz;
+}
+
 auto lptim_l4::start_bit() const -> std::uint32_t
 {
   if(state_.switch_due != 0)
@@ -658,20 +719,19 @@ auto lptim_l4::start_bit() const -> std::uint32_t
 
 auto lptim_l4::ticks_to(std::uint32_t value) const -> std::uint64_t
 {
-  auto const from   = state_.anchor_count;
-  auto const period = std::uint64_t{state_.reload} + 1u;
-  return from <= state_.reload ? (value >= from ? value - from : period - from + value)
-                               : first_wrap() + value;
+  auto const from = state_.anchor_count;
+  return from <= wrap_value() ? (value >= from ? value - from : period() - from + value)
+                              : first_wrap() + value;
 }
 
 auto lptim_l4::match_at(std::uint32_t value) const -> std::optional<wide>
 {
-  if(state_.running == 0 or state_.hz == 0 or external() or value > state_.reload)
+  if(state_.running == 0 or state_.hz == 0 or external() or value > wrap_value())
   {
     return std::nullopt;
   }
   auto const first = ticks_to(value);
-  auto const step  = wide{std::uint64_t{state_.reload} + 1u} * tick_unit();
+  auto const step  = wide{period()} * tick_unit();
   auto const floor = wide{state_.floor_ps} * state_.hz;
   auto       tick  = anchor() + wide{first} * tick_unit();
   if(tick <= floor)
@@ -744,7 +804,7 @@ auto lptim_l4::out_due() const -> std::optional<std::uint64_t>
   {
     return std::nullopt;
   }
-  auto const step  = wide{std::uint64_t{state_.reload} + 1u} * tick_unit();
+  auto const step  = wide{period()} * tick_unit();
   auto const after = wide{state_.out_ps} * state_.hz;
   auto       best  = std::optional<std::uint64_t>{};
   for(auto const value : {state_.compare, state_.reload})
@@ -964,7 +1024,9 @@ void lptim_l4::apply(due_term const& next)
     (compare ? state_.compare_due : state_.reload_due) = 0;
     return;
   }
-  if(auto const ticks = ticks_at(next.due); ticks and state_.single != 0 and *ticks >= first_wrap())
+  auto const ticks     = ticks_at(next.due);
+  auto const wrap_held = ticks and state_.single != 0 and *ticks >= first_wrap();
+  if(wrap_held)
   {
     hold_in_flight(next.due);
     state_.wrap_held = next.due;
@@ -984,6 +1046,19 @@ void lptim_l4::apply(due_term const& next)
     state_.reload     = state_.reload_pending;
     state_.reload_due = 0;
   }
+  if(ticks and not wrap_held)
+  {
+    hold_restart();
+  }
+}
+
+void lptim_l4::hold_restart()
+{
+  if(state_.anchor_count <= wrap_value() or (state_.isr & reload_match) != 0)
+  {
+    return;
+  }
+  state_.reload_held = ceil_ps(anchor() + wide{first_wrap()} * tick_unit());
 }
 
 void lptim_l4::align_wrap(std::uint64_t ps)
@@ -994,9 +1069,9 @@ void lptim_l4::align_wrap(std::uint64_t ps)
   {
     return;
   }
-  auto const period = std::uint64_t{state_.reload} + 1u;
-  auto       count  = (*ticks - wrap) / period;
-  if(ceil_ps(anchor() + wide{wrap + count * period} * tick_unit()) < ps)
+  auto const cycle = period();
+  auto       count = (*ticks - wrap) / cycle;
+  if(ceil_ps(anchor() + wide{wrap + count * cycle} * tick_unit()) < ps)
   {
     ++count;
   }
@@ -1004,7 +1079,7 @@ void lptim_l4::align_wrap(std::uint64_t ps)
   {
     return;
   }
-  set_anchor(anchor() + wide{wrap + (count - 1) * period} * tick_unit());
+  set_anchor(anchor() + wide{wrap + (count - 1) * cycle} * tick_unit());
   state_.anchor_count = 0;
 }
 
@@ -1105,9 +1180,22 @@ void lptim_l4::stop()
   state_.wrap_held    = 0;
 }
 
+void lptim_l4::refuse_compare_at_reload()
+{
+  if(external()
+     or (regs_.peek(cmp_.offset) & counter_top) < (regs_.peek(arr_.offset) & counter_top))
+  {
+    return;
+  }
+  warn_once_or_refuse(
+      above_logged_, "CMP", cmp_.offset,
+      "CMP at or above ARR, which RM0351 34.4.9 and 34.7.7 forbid: the counter counts to CMP + 1");
+}
+
 void lptim_l4::refuse_unmodelled()
 {
   refuse_clock();
+  refuse_compare_at_reload();
   if(trigger_mode() and get(regs_, trigger_select_) != 0)
   {
     warn_once_or_refuse(
@@ -1666,6 +1754,8 @@ void lptim_l4::control_written(std::uint32_t old, std::uint32_t now)
   }
   else if(was_on and not is_on)
   {
+    state_.compare_due  = 0;
+    state_.reload_due   = 0;
     state_.switch_due   = 0;
     state_.trigger_due  = 0;
     state_.armed_mode   = 0;
@@ -1716,16 +1806,34 @@ template <term Which> void lptim_l4::value_written(std::uint32_t old, std::uint3
   auto& pending = compare ? state_.compare_pending : state_.reload_pending;
   if(due != 0)
   {
+    auto const lost = lost_pair(due, t);
     regs_.poke(at.offset, old);
     warn_once_or_refuse(
         pending_logged_, name, at.offset,
-        std::format("a {} write before its OK flag: the new value replaces the pending one", name));
+        lost ? std::format(
+                   "a {} write within one kernel clock of the previous one: both writes are lost, "
+                   "the register reads the second value and the counter keeps the one it had",
+                   name)
+             : std::format(
+                   "a {} write before its OK flag: the new value replaces the pending one", name));
     regs_.poke(at.offset, now);
+    if(lost)
+    {
+      pending = 0;
+      due     = 0;
+      refresh();
+      reschedule();
+      return;
+    }
   }
   pending = now & counter_top;
   due     = kernel_due(t, ok_latency());
   refresh();
   reschedule();
+  if(state_.running != 0 or state_.switch_due != 0)
+  {
+    refuse_compare_at_reload();
+  }
 }
 
 auto lptim_l4::on_read(
