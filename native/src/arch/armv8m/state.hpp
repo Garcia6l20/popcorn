@@ -206,8 +206,11 @@ struct scs_state
   std::uint32_t itm_tcr{};
   /**
    * @brief Whether the ITM software lock is set, ITM_LSR.SLK, a v7-M core only. A write of ITM_LAR
-   *        through the system space sets and clears it, a write to ITM_TCR, ITM_TER or ITM_TPR
-   *        is dropped while it is set. Read-only ITM_LSR is derived from it.
+   *        by the CPU sets and clears it, a CPU write to ITM_TCR, ITM_TER or ITM_TPR is dropped
+   *        while it is set. A debugger access neither sets, clears, reads nor obeys it, DDI0553B
+   *        D1.2.149 and D1.2.150, inferred for the Cortex-M4 and M3 since DDI0403E does not repeat
+   *        those two sections, and inferred for the lock gating the other registers. A DMA access
+   *        is served as a CPU access, inferred. Read-only ITM_LSR is derived from it.
    */
   bool itm_locked{};
   /** @brief TPIU_CSPSR. */

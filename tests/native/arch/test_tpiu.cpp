@@ -1,5 +1,6 @@
 #include "arch_fixture.hpp"
 
+#include "../../../native/src/core/machine_impl.hpp"
 #include "cortex_m.hpp"
 
 #include <popcorn/arch/armv8m/armv8m.hpp>
@@ -529,7 +530,7 @@ void dirty_debug_domain(rig& r)
   r.host_write(itm_ter, 0xFF);
   r.host_write(itm_tpr, 0x3);
   r.host_write(itm_tcr, 0x0001'0015);
-  r.host_write(itm_lar, 0);
+  r.store(itm_lar, 0);
   r.host_write(dwt_ctrl, 0x1);
   r.host_write(dwt_comp0, 0x2000'0000);
   r.host_write(dwt_func0, 0x0000'0015);
@@ -848,14 +849,63 @@ TEST_CASE("a Cortex-M33 ITM_LSR reads 0 whatever ITM_LAR is written and the ITM 
 }
 
 TEST_CASE(
-    "a host write of ITM_LAR sets and clears the lock as a privileged CPU write does, the debugger "
-    "path is not told apart, deviation from the chip, inferred")
+    "a debugger reads ITM_LSR as 0 and its ITM_LAR write changes nothing, DDI0553B D1.2.149 and "
+    "D1.2.150, and its ITM_TCR, ITM_TER and ITM_TPR writes land while the CPU's lock is set, "
+    "inferred on every core")
 {
-  rig r{cm4};
-  r.host_write(itm_lar, 0x1234);
-  CHECK(r.host(itm_lsr) == 0x3);
-  r.host_write(itm_lar, key);
-  CHECK(r.host(itm_lsr) == 0x1);
+  for(auto const* const v : {&cm33, &cm4, &cm3})
+  {
+    CAPTURE(name_of(*v));
+    auto const locks = not v->v8m;
+    rig        r{*v};
+    r.host_write(itm_lar, 0x1234);
+    CHECK(r.load(itm_lsr) == (locks ? 0x1u : 0u));
+    CHECK(r.host(itm_lsr) == 0);
+    r.store(itm_lar, 0x1234);
+    CHECK(r.load(itm_lsr) == (locks ? 0x3u : 0u));
+    CHECK(r.host(itm_lsr) == 0);
+    r.host_write(itm_lar, key);
+    CHECK(r.load(itm_lsr) == (locks ? 0x3u : 0u));
+    r.host_write(itm_tcr, 0x0007'0006);
+    r.host_write(itm_ter, 0xAA);
+    r.host_write(itm_tpr, 0x3);
+    CHECK(r.host(itm_tcr) == 0x0007'0006);
+    CHECK(r.host(itm_ter) == 0xAA);
+    CHECK(r.host(itm_tpr) == 0x3);
+    r.store(itm_tcr, 0x0002'0002);
+    r.store(itm_ter, 0x55);
+    r.store(itm_tpr, 0);
+    CHECK(r.host(itm_tcr) == (locks ? 0x0007'0006u : 0x0002'0002u));
+    CHECK(r.host(itm_ter) == (locks ? 0xAAu : 0x55u));
+    CHECK(r.host(itm_tpr) == (locks ? 0x3u : 0u));
+    r.host_write(itm_lar, 0);
+    r.store(itm_lar, key);
+    CHECK(r.load(itm_lsr) == (locks ? 0x1u : 0u));
+    r.host_write(itm_lar, 0x1234);
+    CHECK(r.load(itm_lsr) == (locks ? 0x1u : 0u));
+  }
+}
+
+TEST_CASE(
+    "inferred: a bus master that is neither the CPU nor a debugger obeys and reads the ITM lock, "
+    "silicon has no DMA route to the private peripheral bus")
+{
+  for(auto const* const v : {&cm4, &cm3})
+  {
+    CAPTURE(name_of(*v));
+    rig   r{*v};
+    auto& services = core::machine_internals::services(*r.f.target);
+    r.store(itm_lar, 0x1234);
+    r.host_write(itm_tcr, 0x0007'0006);
+    auto const dma = popcorn::bus_attrs{.by = popcorn::initiator::dma};
+    CHECK(services.read(itm_lsr, 4, dma) == 0x3u);
+    REQUIRE(services.write(itm_tcr, 4, 0x0002'0002, dma));
+    CHECK(r.host(itm_tcr) == 0x0007'0006);
+    REQUIRE(services.write(itm_lar, 4, key, dma));
+    CHECK(r.load(itm_lsr) == 0x1);
+    REQUIRE(services.write(itm_tcr, 4, 0x0002'0002, dma));
+    CHECK(r.host(itm_tcr) == 0x0002'0002);
+  }
 }
 
 TEST_CASE("the ITM lock survives save and load mid-activity and clears on a power-on reset")
@@ -932,6 +982,7 @@ TEST_CASE(
       }
       CHECK(fresh.mem().read(sppr, 4) == 0x2u);
       CHECK(fresh.mem().read(demcr, 4) == (v->v8m ? demcr_cold33 : demcr_cold7));
+      CHECK(fresh.snapshot().data().arch == source.f.target->snapshot().data().arch);
     }
   }
 }

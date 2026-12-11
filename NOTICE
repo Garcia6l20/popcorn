@@ -369,6 +369,15 @@ Unicorn CPU emulator, popcorn fork, submodule third_party/unicorn
     test_arm_it_state_at_exception_insns and the
     test_arm_access_tb_itstate tests after an ISB, past a page split,
     outside the IT block, for a load and through the bus filter.
+  2026-12-11, Sylvain Garcia <garcia.6l20@gmail.com>:
+  - include/unicorn/unicorn.h, qemu/include/exec/memattrs.h,
+    qemu/softmmu/memory.c, uc.c: added a debugger field to uc_mem_attrs
+    and MemTxAttrs, set from the attributes uc_mem_read_attrs and
+    uc_mem_write_attrs are given and handed to the attrs MMIO callbacks,
+    so a host serving an access can tell a debugger access from a CPU
+    access. The bus filter callbacks always see it false.
+  - tests/unit/test_arm.c: added test_arm_v8m_mmio_attrs_debugger and
+    test_arm_bus_filter_attrs_debugger.
   License: GPL-2.0-only, see LICENSES/unicorn-COPYING. Parts derived from GLib
   are under LGPL-2.1-or-later, see LICENSES/unicorn-COPYING_GLIB. Built with the ARM
   target only and linked statically into the extension with hidden symbols.

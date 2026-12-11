@@ -109,18 +109,18 @@ and a register's `read()`, `write()` and `value` setter. Unmodelled data is:
   CTI 0xE0042000 on the STM32U5 and STM32H5, the MCU ROM table 0xE00FE000 and the processor ROM
   table 0xE00FF000
 
-The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`,
-`FFCR`, `LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a
-Cortex-M33 `SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID`
-and `DEVTYPE` too. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are measured on an STM32U575 and an STM32L476.
-`PSCR` keeps 5 bits, measured on the STM32U575, where RM0456 75.10.1 and RM0481 66.10.1 give 13
-bits, and resets to 0xA where the manuals say 0, inferred: the board record reads 0xA at the start
-of a session. A host access to one of them succeeds, for a 32-bit aligned access. They are not
-unmodelled data and a privileged aligned word access never raises under `strict`. `LAR` and `LSR`
-read 0 to every access and a write to `LAR` changes nothing. Measured: a privileged Cortex-M4 read
-of `LSR` gives 0 after a write of 0 and of the key to `LAR`, on an STM32L476. Inferred: the `LAR`
-read, any other `LAR` value, the Cortex-M33 and M3 and every host read, since no STM32U575 job
-reads `TPIU_LSR`. The registers store the written values and no SWO output exists.
+The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`,
+`LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a Cortex-M33
+`SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID` and `DEVTYPE`
+too. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are measured on an STM32U575 and an STM32L476. `PSCR` keeps 5
+bits, measured on the STM32U575, where RM0456 75.10.1 and RM0481 66.10.1 give 13 bits, and resets to
+0xA where the manuals say 0, inferred: the board record reads 0xA at the start of a session. A host
+access to one of them succeeds, for a 32-bit aligned access. They are not unmodelled data and a
+privileged aligned word access never raises under `strict`. `LAR` and `LSR` read 0 to every served
+access and a write to `LAR` changes nothing. Measured: a privileged Cortex-M4 read of `LSR` gives 0
+after a write of 0 and of the key to `LAR`, on an STM32L476. Inferred: the `LAR` read, any other
+`LAR` value, the Cortex-M33 and M3 and every host read. The registers store the written values and
+no SWO output exists.
 
 With `DEMCR.TRCENA` clear every TPIU register of a Cortex-M33 reads 1 and drops writes, measured on
 an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`, `FFCR`, `CSPSR` and `DEVID`, where RM0456
@@ -150,10 +150,15 @@ off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B Tabl
 
 On a Cortex-M4 and M3 `ITM_LSR` reads 1, and 3 while the software lock is set. A privileged write
 of 0xC5ACCE55 to `ITM_LAR` clears the lock and any other value sets it, a narrow write too,
-inferred, and an unprivileged write is ignored. A set lock drops a write to `ITM_TCR`, measured on an STM32L476, and to
-`ITM_TER` and `ITM_TPR`, inferred. The lock survives a reset the debug domain keeps. A host write
-to `ITM_LAR` and a host read of `ITM_LSR` act as a privileged firmware access. A Cortex-M33
-reads `ITM_LSR` as 0, measured on an STM32U575, and ignores `ITM_LAR`, inferred.
+inferred, and an unprivileged write is ignored. A set lock drops a write to `ITM_TCR`, measured
+on an STM32L476, and to `ITM_TER` and `ITM_TPR`, inferred. The lock survives a reset the debug
+domain keeps. A host access stands for a debugger and does not see the lock: it reads `ITM_LSR`
+as 0 and its `ITM_LAR` write changes nothing, DDI0553B D1.2.149 and D1.2.150, inferred for the
+Cortex-M4 and M3 since DDI0403E does not repeat them, and its writes to `ITM_TCR`, `ITM_TER` and
+`ITM_TPR` land while the lock is set, inferred. A DMA master has no route to the private
+peripheral bus on silicon and the model serves its ITM access as a CPU access, which obeys and
+reads the lock, both inferred. A Cortex-M33 reads `ITM_LSR` as 0, measured on an STM32U575, and
+ignores `ITM_LAR`, inferred.
 
 The `value` getter, the field getters and `poke()` go to the register storage, without the
 model. Firmware and DMA accesses follow other rules:

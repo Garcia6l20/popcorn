@@ -29,6 +29,7 @@ ITM_TER = 0xE000_0E00
 ITM_TPR = 0xE000_0E40
 ITM_TCR = 0xE000_0E80
 ITM_LAR = 0xE000_0FB0
+ITM_LSR = 0xE000_0FB4
 DWT_CTRL = 0xE000_1000
 DEMCR = 0xE000_EDFC
 TRCENA = 1 << 24
@@ -168,6 +169,32 @@ def test_the_lock_status_reads_zero_whatever_the_lock_access_register_gets(name:
         _store(m, TPIU_LAR, word)
         assert _load(m, TPIU_LSR) == 0
         assert m.mem.u32[TPIU_LSR] == 0
+
+
+@pytest.mark.parametrize("name", CORE_IDS)
+def test_a_host_access_does_not_see_the_itm_lock(name: str) -> None:
+    """A host access stands for a debugger: ITM_LSR reads 0 to it and its ITM_LAR write changes
+    nothing, DDI0553B D1.2.149 and D1.2.150, inferred for the Cortex-M4 and M3 since DDI0403E
+    does not repeat them, and its writes to ITM_TCR, ITM_TER and ITM_TPR land while the lock the
+    firmware set is on, inferred. The firmware's own stores are still dropped."""
+    core = CORES[name]
+    m = _machine(core, strict=True)
+    locked = 0 if core.v8m else 0x3
+    _store(m, ITM_LAR, 0x1234)
+    assert _load(m, ITM_LSR) == locked
+    assert m.mem.u32[ITM_LSR] == 0
+    m.mem.u32[ITM_LAR] = KEY
+    assert _load(m, ITM_LSR) == locked
+    m.mem.u32[ITM_TCR] = 0x0007_0006
+    m.mem.u32[ITM_TER] = 0xAA
+    m.mem.u32[ITM_TPR] = 0x3
+    assert (m.mem.u32[ITM_TCR], m.mem.u32[ITM_TER], m.mem.u32[ITM_TPR]) == (0x0007_0006, 0xAA, 3)
+    _store(m, ITM_TCR, 0x0002_0002)
+    _store(m, ITM_TER, 0x55)
+    expected = (0x0007_0006, 0xAA) if not core.v8m else (0x0002_0002, 0x55)
+    assert (m.mem.u32[ITM_TCR], m.mem.u32[ITM_TER]) == expected
+    _store(m, ITM_LAR, KEY)
+    assert _load(m, ITM_LSR) == (0 if core.v8m else 0x1)
 
 
 @pytest.mark.parametrize("name", CORE_IDS)

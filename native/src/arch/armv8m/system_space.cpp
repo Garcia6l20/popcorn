@@ -52,6 +52,7 @@ constexpr std::uint32_t sau_rlar_writable       = 0xffff'ffe3;
 constexpr std::uint32_t itm_lsr_sli             = 1u << 0;
 constexpr std::uint32_t itm_lsr_slk             = 1u << 1;
 constexpr std::uint32_t itm_lar_offset          = 0xfb0;
+constexpr std::uint32_t itm_lock_key            = 0xc5acce55;
 
 struct itm_row
 {
@@ -257,7 +258,9 @@ auto system_space::read_word(window which, std::uint32_t offset, security view) 
       }
       if(offset == 0xfb4)
       {
-        return core_.v7() ? itm_lsr_sli | (scs.itm_locked ? itm_lsr_slk : 0u) : 0u;
+        return core_.v7() and not core_.access_attrs().debugger
+                 ? itm_lsr_sli | (scs.itm_locked ? itm_lsr_slk : 0u)
+                 : 0u;
       }
       if(offset == 0xe00)
       {
@@ -692,13 +695,13 @@ void system_space::write_word(
     case window::itm:
       if(offset == itm_lar_offset)
       {
-        if(core_.v7())
+        if(core_.v7() and not core_.access_attrs().debugger)
         {
-          scs.itm_locked = value != tpiu_lock_key;
+          scs.itm_locked = value != itm_lock_key;
         }
         return;
       }
-      if(scs.itm_locked)
+      if(scs.itm_locked and not core_.access_attrs().debugger)
       {
         return;
       }

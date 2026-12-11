@@ -16,7 +16,10 @@ namespace
 {
 constexpr auto engine_attrs(bus_attrs attrs) noexcept -> uc_mem_attrs
 {
-  return {.secure = attrs.secure, .privileged = attrs.privileged};
+  return {
+      .secure     = attrs.secure,
+      .privileged = attrs.privileged,
+      .debugger   = attrs.by == initiator::debugger};
 }
 
 constexpr auto reports_reads(bus_attrs attrs) noexcept -> bool
