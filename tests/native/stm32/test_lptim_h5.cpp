@@ -289,6 +289,42 @@ TEST_CASE("RM0481 48.3 Table 527: LPTIM1 to LPTIM6 each count and set CC1IF, ARR
   }
 }
 
+TEST_CASE(
+    "RM0481 48.4, inferred from the STM32U575 measurement: on each instance at PRESC 3 the ARR OK "
+    "flag sets 2 prescaled clocks and 1 kernel clock after the write, CNTSTRT reads 1 until 3 "
+    "prescaled clocks later, ARRM and UE set together")
+{
+  for(auto const& which : units)
+  {
+    CAPTURE(which.name);
+    rig r{which};
+    r.write(cfgr, 3u << 9);
+    r.write(cr, enable);
+    r.idle_to(r.now_ps() + 2 * tick);
+    auto const at = r.now_ps();
+    r.write(arr, 2);
+    CHECK(r.pending() == at + 17 * tick);
+    r.idle_to(at + 17 * tick - tick);
+    CHECK((r.read(isr) & arrok) == 0);
+    r.idle_to(at + 17 * tick);
+    CHECK((r.read(isr) & arrok) == arrok);
+    r.write(icr, arrok);
+    r.idle_to(r.now_ps() + 700 * tick);
+    auto const begin = r.now_ps();
+    r.write(cr, enable | cntstrt);
+    CHECK(r.read(cr) == (enable | cntstrt));
+    auto const anchor = begin + 24 * tick;
+    r.idle_to(anchor - tick);
+    CHECK(r.read(cr) == (enable | cntstrt));
+    r.idle_to(anchor);
+    CHECK(r.read(cr) == enable);
+    r.idle_to(anchor + 24 * tick - tick);
+    CHECK((r.read(isr) & (arrm | ue)) == 0);
+    r.idle_to(anchor + 24 * tick);
+    CHECK((r.read(isr) & (arrm | ue)) == (arrm | ue));
+  }
+}
+
 TEST_CASE("RM0481 48.7.19 Table 544: LPTIM4 has no CCMR1 and CCR2, the other instances have them")
 {
   for(auto const& which : units)

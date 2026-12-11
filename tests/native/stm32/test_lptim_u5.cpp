@@ -400,7 +400,9 @@ struct rig
     settle_values(compare, reload);
     auto const at = now_ps();
     write(cr, enable | mode);
-    return std::max(at + 3 * cycle, enabled_at + (cycle << ((config >> 9) & 7)) * 2);
+    return std::max(
+        at + 3 * (cycle << ((config >> 9) & 7)),
+        enabled_at + (cycle << ((config >> 9) & 7)) * 9 / 2);
   }
 };
 
@@ -419,7 +421,9 @@ auto started_with_channel_2(
   r.write(icr, cmp2ok);
   auto const at = r.now_ps();
   r.write(cr, enable | cntstrt);
-  return std::max(at + 3 * cycle, r.enabled_at + (cycle << ((config >> 9) & 7)) * 2);
+  return std::max(
+      at + 3 * (cycle << ((config >> 9) & 7)),
+      r.enabled_at + (cycle << ((config >> 9) & 7)) * 9 / 2);
 }
 
 struct firmware_run
@@ -471,15 +475,19 @@ auto gaps(std::vector<std::uint64_t> const& at) -> std::vector<std::uint64_t>
 }
 
 TEST_CASE(
-    "RM0456 58.4.7 and 58.4.19: each U5 LPTIM starts 3 kernel clocks after CNTSTRT, sets "
-    "CC1IF at CNT CCR1 + 1 and ARRM at CNT 0, one counter cycle after the match, and UE one "
-    "cycle after that, inferred, and raises its IRQ through DIER")
+    "RM0456 58.4.7 and 58.4.19: each U5 LPTIM starts 3 counter clocks after CNTSTRT and reads "
+    "CNTSTRT 1 until then, sets CC1IF at CNT CCR1 + 1 and ARRM and UE at CNT 0, one counter "
+    "cycle after the match, measured on an STM32U575, and raises its IRQ through DIER")
 {
   for(auto const& which : units)
   {
     CAPTURE(which.name);
     rig        r{which};
     auto const start = r.started(6, 10, cntstrt, cc1if | arrm);
+    CHECK(r.read(cr) == (enable | cntstrt));
+    r.idle_to(start - cycle);
+    CHECK(r.read(cr) == (enable | cntstrt));
+    r.idle_to(start);
     CHECK(r.read(cr) == enable);
     if(r.cc2 != 0)
     {
@@ -500,8 +508,7 @@ TEST_CASE(
     CHECK(r.read(isr) == (cc1if | r.cc2));
     r.idle_to(start + 11 * cycle);
     CHECK(r.read(cnt) == 0);
-    CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
-    CHECK(r.pending() == start + 12 * cycle);
+    CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
     r.idle_to(start + 12 * cycle);
     CHECK(r.read(cnt) == 1);
     CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
@@ -516,10 +523,10 @@ TEST_CASE("RM0456 58.4.8: SNGSTRT stops the counter at 0 at the wrap after ARR")
   rig        r;
   auto const start = r.started(6, 10, sngstrt);
   r.idle_to(start + 11 * cycle);
-  CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+  CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
   r.write(icr, cc1if | arrm);
   CHECK(r.read(cnt) == 0);
-  CHECK(r.pending() == start + 12 * cycle);
+  CHECK_FALSE(r.pending().has_value());
   r.idle_to(start + 12 * cycle);
   CHECK(r.read(cnt) == 0);
   CHECK_FALSE(r.pending().has_value());
@@ -529,8 +536,9 @@ TEST_CASE("RM0456 58.4.8: SNGSTRT stops the counter at 0 at the wrap after ARR")
 }
 
 TEST_CASE(
-    "RM0456 58.4.13: the counter starts 2 prescaled clocks after ENABLE when "
-    "CNTSTRT follows it at once")
+    "RM0456 58.4.13, measured on an STM32U575: the counter starts 4.5 prescaled clocks after "
+    "ENABLE when CNTSTRT follows it at once, OK flags 2 prescaled clocks and 1 kernel clock "
+    "after the write")
 {
   rig r;
   r.write(cfgr, presc(2));
@@ -539,12 +547,12 @@ TEST_CASE(
   r.write(cr, enable | cntstrt);
   r.write(arr, 10);
   r.write(ccr1, 3);
-  CHECK(r.pending() == at + 3 * cycle);
-  r.idle_to(at + 3 * cycle);
+  CHECK(r.pending() == at + 9 * cycle);
+  r.idle_to(at + 9 * cycle);
   CHECK(r.read(isr) == (cmp1ok | arrok));
-  CHECK(r.pending() == at + 8 * cycle + 4 * cycle);
-  r.idle_to(at + 8 * cycle + 4 * cycle);
-  CHECK(r.pending() == at + 8 * cycle + 16 * cycle);
+  CHECK(r.pending() == at + 18 * cycle + 4 * cycle);
+  r.idle_to(at + 18 * cycle + 4 * cycle);
+  CHECK(r.pending() == at + 18 * cycle + 16 * cycle);
 }
 
 TEST_CASE(
@@ -652,10 +660,8 @@ TEST_CASE(
   rig        r;
   auto const start = r.started(6, 10, cntstrt, cc1if | arrm);
   r.idle_to(start + 11 * cycle);
-  CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+  CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
   r.write(dier, arrm);
-  CHECK(r.pending() == start + 12 * cycle);
-  r.idle_to(start + 12 * cycle);
   CHECK(r.pending() == start + 14 * cycle);
   r.idle_to(start + 14 * cycle - cycle);
   CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
@@ -669,7 +675,7 @@ TEST_CASE(
   CHECK(r.read(isr) == (cc1if | r.cc2));
   CHECK_FALSE(r.irq_pending());
   r.idle_to(start + 22 * cycle);
-  CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+  CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
   CHECK(r.irq_pending());
 }
 
@@ -807,6 +813,293 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "RM0456 58.4.11 and 58.7.8, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08: the OK "
+    "flag of an ARR, CCR1 or DIER write sets 2 prescaled clocks and 1 kernel clock after the "
+    "write, REPOK 4 APB clocks after that, at PRESC 0, 3 and 7, the fit inferred")
+{
+  for(auto const level : {0u, 3u, 7u})
+  {
+    for(auto const& [reg, value, bus] : {
+            std::tuple{arr,  2u,    0u},
+            std::tuple{ccr1, 1u,    0u},
+            std::tuple{dier, cc1if, 0u},
+            std::tuple{rcr,  2u,    4u},
+    })
+    {
+      CAPTURE(level);
+      CAPTURE(reg);
+      rig r;
+      r.write(cfgr, presc(level));
+      r.write(cr, enable);
+      r.idle_to(r.now_ps() + 2 * cycle);
+      auto const at = r.now_ps();
+      r.write(reg, value);
+      auto const due = at + (bus + 2 * (1u << level) + 1) * cycle;
+      CHECK(r.pending() == due);
+      r.idle_to(due - cycle);
+      CHECK((r.read(isr) & (cmp1ok | arrok | dierok | repok)) == 0);
+      r.idle_to(due);
+      CHECK((r.read(isr) & (cmp1ok | arrok | dierok | repok)) != 0);
+    }
+  }
+}
+
+TEST_CASE(
+    "inferred: a kernel rate change inside the OK latency of a prescaled LPTIM keeps "
+    "the kernel clocks left")
+{
+  rig r;
+  r.hsi_on();
+  r.write(cfgr, presc(3));
+  r.write(cr, enable);
+  r.idle_to(r.now_ps() + 2 * cycle);
+  auto const at = r.now_ps();
+  r.write(arr, 4);
+  r.idle_to(at + 5 * cycle);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 2);
+  CHECK(r.pending() == at + 5 * cycle + 12 * hsi);
+  r.idle_to(at + 5 * cycle + 12 * hsi);
+  CHECK((r.read(isr) & arrok) == arrok);
+}
+
+TEST_CASE(
+    "inferred: a kernel rate change inside the start latency and the COUNTRST latency of a "
+    "prescaled LPTIM keeps the kernel clocks left")
+{
+  for(auto const mode : {cntstrt, countrst})
+  {
+    CAPTURE(mode);
+    rig r;
+    r.hsi_on();
+    r.write(cfgr, presc(3));
+    r.write(cr, enable);
+    r.write(arr, 100);
+    r.idle_to(r.now_ps() + 100 * cycle);
+    r.write(icr, arrok);
+    auto const at = r.now_ps();
+    r.write(cr, enable | mode);
+    CHECK(r.read(cr) == (enable | mode));
+    r.idle_to(at + 5 * cycle);
+    r.rcc("RCC_CCIPR3", "LPTIM1SEL", 2);
+    auto const due = at + 5 * cycle + 19 * hsi;
+    if(mode == countrst)
+    {
+      CHECK(r.pending() == due);
+    }
+    r.idle_to(at + 9 * cycle);
+    CHECK(r.read(cr) == (enable | mode));
+    r.idle_to(due);
+    CHECK(r.read(cr) == enable);
+  }
+}
+
+TEST_CASE(
+    "inferred: with the kernel clock stopped at PRESC 3 a CNTSTRT and an ARR write wait for the "
+    "clock, then take 3 prescaled clocks and 2 prescaled clocks and 1 kernel clock, CNTSTRT "
+    "reading 0 while the clock is stopped")
+{
+  rig r;
+  r.write(cfgr, presc(3));
+  r.write(cr, enable);
+  r.idle_to(r.now_ps() + 20 * cycle);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 1);
+  r.write(arr, 100);
+  r.write(cr, enable | cntstrt);
+  CHECK(r.read(cr) == enable);
+  CHECK_FALSE(r.pending().has_value());
+  r.idle_to(r.now_ps() + 100 * cycle);
+  CHECK(r.read(cr) == enable);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 0);
+  auto const resumed = r.now_ps();
+  CHECK(r.pending() == resumed + 17 * cycle);
+  CHECK(r.read(cr) == (enable | cntstrt));
+  r.idle_to(resumed + 24 * cycle - cycle);
+  CHECK(r.read(cr) == (enable | cntstrt));
+  r.idle_to(resumed + 24 * cycle);
+  CHECK(r.read(cr) == enable);
+}
+
+TEST_CASE(
+    "inferred: a kernel clock that stops inside the start latency makes CNTSTRT read 0 until the "
+    "clock runs again, the 32768 Hz LSE clock leaving a fraction of a kernel clock in the anchor")
+{
+  rig r;
+  r.rcc("RCC_AHB3ENR", "PWREN", 1);
+  auto const [dbpr, dbp] = field_of(*r.f->target, "PWR", "PWR_DBPR", "DBP");
+  r.write_at(dbpr, r.read_at(dbpr) | (1u << dbp.lsb));
+  r.rcc("RCC_BDCR", "LSEON", 1);
+  for(auto round = 0; round < 1000 and r.f->field("RCC", "RCC_BDCR", "LSERDY") == 0; ++round)
+  {
+    r.idle_to(r.now_ps() + 100 * cycle);
+  }
+  REQUIRE(r.f->field("RCC", "RCC_BDCR", "LSERDY") == 1);
+  r.rcc("RCC_BDCR", "LSESYSEN", 1);
+  for(auto round = 0; round < 1000 and r.f->field("RCC", "RCC_BDCR", "LSESYSRDY") == 0; ++round)
+  {
+    r.idle_to(r.now_ps() + 100 * cycle);
+  }
+  REQUIRE(r.f->field("RCC", "RCC_BDCR", "LSESYSRDY") == 1);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 3);
+  r.write(cr, enable);
+  r.idle_to(r.now_ps() + 1000 * cycle);
+  r.write(arr, 100);
+  r.idle_to(r.now_ps() + 1000 * cycle);
+  r.write(cr, enable | cntstrt);
+  CHECK(r.read(cr) == (enable | cntstrt));
+  r.idle_to(r.now_ps() + 10 * cycle);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 1);
+  CHECK(r.read(cr) == enable);
+  r.rcc("RCC_CCIPR3", "LPTIM1SEL", 3);
+  CHECK(r.read(cr) == (enable | cntstrt));
+}
+
+TEST_CASE(
+    "RM0456 58.4.7, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08: CNTSTRT and SNGSTRT "
+    "read 1 until the counter takes the start, which is 3 prescaled clocks after the write or "
+    "4.5 after ENABLE, the later, at PRESC 3 and 7")
+{
+  for(auto const level : {3u, 7u})
+  {
+    for(auto const mode : {cntstrt, sngstrt})
+    {
+      CAPTURE(level);
+      CAPTURE(mode);
+      auto const tick = (cycle << level);
+      {
+        rig r;
+        r.write(cfgr, presc(level));
+        r.write(cr, enable);
+        auto const enabled = r.now_ps();
+        r.write(cr, enable | mode);
+        auto const anchor = enabled + 9 * tick / 2;
+        CHECK(r.read(cr) == (enable | mode));
+        r.idle_to(anchor - cycle);
+        CHECK(r.read(cr) == (enable | mode));
+        r.idle_to(anchor);
+        CHECK(r.read(cr) == enable);
+        r.idle_to(anchor + tick - cycle);
+        CHECK(r.read(cnt) == 0);
+        r.idle_to(anchor + tick);
+        CHECK(r.read(cnt) == 1);
+      }
+      {
+        rig r;
+        r.write(cfgr, presc(level));
+        r.write(cr, enable);
+        r.idle_to(r.now_ps() + 700 * cycle);
+        auto const at = r.now_ps();
+        r.write(cr, enable | mode);
+        auto const anchor = at + 3 * tick;
+        r.idle_to(anchor - cycle);
+        CHECK(r.read(cr) == (enable | mode));
+        CHECK(r.read(cnt) == 0);
+        r.idle_to(anchor);
+        CHECK(r.read(cr) == enable);
+        r.idle_to(anchor + tick);
+        CHECK(r.read(cnt) == 1);
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0456 58.4.8, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08: a CNTSTRT or SNGSTRT "
+    "write of the other mode while the counter runs reads 1 until it takes effect "
+    "3 prescaled clocks later")
+{
+  for(auto const level : {0u, 3u})
+  {
+    CAPTURE(level);
+    rig        r;
+    auto const start = r.started(30, 10, cntstrt, 0, presc(level));
+    r.idle_to(start + 5 * cycle);
+    r.write(cr, enable | sngstrt);
+    auto const at  = r.now_ps();
+    auto const due = at + 3 * (cycle << level);
+    CHECK(r.read(cr) == (enable | sngstrt));
+    r.idle_to(due - cycle);
+    CHECK(r.read(cr) == (enable | sngstrt));
+    r.idle_to(due);
+    CHECK(r.read(cr) == enable);
+  }
+}
+
+TEST_CASE(
+    "inferred: a CR write that carries a start bit read as 1 inside the mode switch window "
+    "replaces the pending switch, logs one warning and raises under strict_peripherals")
+{
+  for(auto const strict : {false, true})
+  {
+    CAPTURE(strict);
+    rig        r{units[0], strict};
+    auto const start = r.started(9, 10);
+    r.idle_to(start + 5 * cycle);
+    r.write(cr, enable | sngstrt);
+    auto const at = r.now_ps();
+    r.idle_to(at + cycle);
+    auto const seen = r.read(cr);
+    CHECK(seen == (enable | sngstrt));
+    if(strict)
+    {
+      CHECK_THROWS_AS(r.write(cr, seen | countrst), popcorn::model_error);
+      CHECK(r.warnings("before the previous one reaches the counter") == 1);
+      continue;
+    }
+    r.write(cr, seen | countrst);
+    CHECK(r.warnings("before the previous one reaches the counter") == 1);
+    r.idle_to(at + 3 * cycle);
+    CHECK((r.read(cr) & sngstrt) == sngstrt);
+    r.idle_to(at + 4 * cycle);
+    CHECK((r.read(cr) & sngstrt) == 0);
+  }
+}
+
+TEST_CASE(
+    "RM0456 58.4.14, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08: COUNTRST reads 1 and "
+    "resets CNT 3 prescaled clocks after the write, at PRESC 0, 3 and 7")
+{
+  for(auto const level : {0u, 3u, 7u})
+  {
+    CAPTURE(level);
+    rig        r;
+    auto const start = r.started(30, 10, cntstrt, 0, presc(level));
+    auto const tick  = cycle << level;
+    r.idle_to(start + 5 * tick + cycle);
+    CHECK(r.read(cnt) >= 5);
+    r.write(cr, enable | countrst);
+    auto const at  = r.now_ps();
+    auto const due = at + 3 * tick;
+    CHECK(r.read(cr) == (enable | countrst));
+    r.idle_to(due - cycle);
+    CHECK(r.read(cr) == (enable | countrst));
+    CHECK(r.read(cnt) != 0);
+    r.idle_to(due);
+    CHECK(r.read(cr) == enable);
+    CHECK(r.read(cnt) == 0);
+  }
+}
+
+TEST_CASE(
+    "RM0456 58.4.19, measured on an STM32U575 NUCLEO-U575ZI-Q, 2026-12-08: UE sets with ARRM at "
+    "CNT 0, CC1IF one counter cycle before, counted in prescaled ticks")
+{
+  for(auto const level : {0u, 3u, 7u})
+  {
+    CAPTURE(level);
+    rig        r;
+    auto const a = r.started(2, 5, cntstrt, 0, presc(level));
+    auto const k = cycle << level;
+    r.idle_to(a + 3 * k);
+    CHECK((r.read(isr) & (cc1if | arrm | ue)) == cc1if);
+    r.idle_to(a + 6 * k - cycle);
+    CHECK((r.read(isr) & (arrm | ue)) == 0);
+    r.idle_to(a + 6 * k);
+    CHECK((r.read(isr) & (arrm | ue)) == (arrm | ue));
+    CHECK(r.read(cnt) == 0);
+  }
+}
+
 TEST_CASE("inferred: a stopped kernel clock freezes CNT and the pending OK until it runs again")
 {
   rig        r;
@@ -840,17 +1133,18 @@ TEST_CASE(
   CHECK(r.read(arr) == 1);
   CHECK(r.read(dier) == 0);
   CHECK_FALSE(r.pending().has_value());
-  auto const again = r.now_ps() + 3 * cycle;
+  auto const reset = r.now_ps();
+  auto const again = reset + 9 * cycle / 2;
   r.write(cr, enable);
   r.write(dier, cc1if);
   r.write(arr, 10);
   r.write(ccr1, 8);
   r.write(cr, enable | cntstrt);
   REQUIRE(again < start + 7 * cycle);
-  CHECK(r.pending() == again);
+  CHECK(r.pending() == reset + 3 * cycle);
   r.idle_to(start + 6 * cycle);
-  CHECK(r.read(isr) == (dierok | arrok | cmp1ok | r.cc2));
-  CHECK(r.pending() == again + 9 * cycle);
+  CHECK(r.read(isr) == (dierok | arrok | cmp1ok));
+  CHECK(r.pending() == again + (r.cc2 != 0 ? 1 : 9) * cycle);
   r.idle_to(again + 9 * cycle);
   CHECK(r.read(isr) == (dierok | arrok | cmp1ok | cc1if | r.cc2));
   CHECK(r.irq_pending());
@@ -1011,11 +1305,9 @@ TEST_CASE(
       r.idle_to(a + 9 * k);
       CHECK(r.read(cnt) == 0);
       CHECK((r.read(isr) & arrm) == arrm);
-      CHECK((r.read(isr) & ue) == 0);
+      CHECK((r.read(isr) & ue) == ue);
       CHECK(r.out_level("lptim1_ch1") == false);
       CHECK(r.probe->falls == std::vector{a + 9 * k});
-      r.idle_to(a + 10 * k - cycle);
-      CHECK((r.read(isr) & ue) == 0);
       r.idle_to(a + 10 * k);
       CHECK((r.read(isr) & ue) == ue);
     }
@@ -1032,14 +1324,14 @@ TEST_CASE(
     rig        r;
     auto const a = r.started(2, 6, cntstrt, 0, presc(3));
     auto const k = 8 * cycle;
-    auto const w = a + (reload ? 6 : 2) * k - cycle;
+    auto const w = a + (reload ? 7 : 3) * k - 23 * cycle;
     auto const m = reload ? arrm : cc1if;
     r.idle_to(w);
     CHECK((r.read(isr) & m) == 0);
     r.write(reload ? arr : ccr1, reload ? 9 : 4);
-    r.idle_to(w + 3 * cycle - cycle);
+    r.idle_to(w + 17 * cycle - cycle);
     CHECK((r.read(isr) & m) == 0);
-    r.idle_to(w + 3 * cycle);
+    r.idle_to(w + 17 * cycle);
     CHECK((r.read(isr) & m) == m);
     CHECK((r.read(isr) & (reload ? arrok : cmp1ok)) != 0);
   }
@@ -1056,10 +1348,11 @@ TEST_CASE(
       CAPTURE(config);
       CAPTURE(delta);
       rig        r;
-      auto const a  = r.started(2, 20, cntstrt, 0, config);
-      auto const k  = (config == 0 ? 1u : 8u) * cycle;
-      auto const ok = delta < 0 ? a + 2 * k - cycle : a + 2 * k + delta * cycle;
-      r.idle_to(ok - 3 * cycle);
+      auto const a   = r.started(4, 20, cntstrt, 0, config);
+      auto const k   = (config == 0 ? 1u : 8u) * cycle;
+      auto const lat = (config == 0 ? 3u : 17u) * cycle;
+      auto const ok  = delta < 0 ? a + 4 * k - cycle : a + 4 * k + delta * cycle;
+      r.idle_to(ok - lat);
       r.write(ccr1, 10);
       r.idle_to(ok);
       CHECK((r.read(isr) & cmp1ok) == cmp1ok);
@@ -1610,16 +1903,12 @@ TEST_CASE(
     auto const start = r.started(30, 10, cntstrt, ue, 0, repetition);
     auto const span  = (repetition + 1) * 11 * cycle;
     r.idle_to(start + 11 * cycle);
-    CHECK(r.read(isr) == (arrm | r.cc2));
+    CHECK(r.read(isr) == (arrm | (repetition == 0 ? ue : 0u) | r.cc2));
     if(repetition != 0)
     {
       CHECK(r.pending() == start + span);
     }
     r.idle_to(start + span);
-    CHECK(r.read(isr) == (arrm | r.cc2));
-    CHECK(r.pending() == start + span + cycle);
-    CHECK_FALSE(r.irq_pending());
-    r.idle_to(start + span + cycle);
     CHECK(r.read(isr) == (arrm | ue | r.cc2));
     CHECK(r.irq_pending());
     r.idle_to(start + span + 3 * cycle);
@@ -1643,9 +1932,6 @@ TEST_CASE("RM0456 58.4.8 and 58.4.16: SNGSTRT with REP 3 stops the counter at th
   CHECK(r.read(cnt) == 10);
   r.idle_to(start + 44 * cycle);
   CHECK(r.read(cnt) == 0);
-  CHECK(r.read(isr) == (arrm | r.cc2));
-  CHECK(r.pending() == start + 45 * cycle);
-  r.idle_to(start + 45 * cycle);
   CHECK(r.read(isr) == (arrm | ue | r.cc2));
   CHECK_FALSE(r.pending().has_value());
   r.idle_to(start + 60 * cycle);
@@ -1759,16 +2045,13 @@ TEST_CASE(
     r.idle_to(start + applied * cycle);
     CHECK(r.read(cnt) == 0);
     r.write(icr, ue | cc1if | arrm);
-    CHECK(r.pending() == start + (applied + 1) * cycle);
-    r.idle_to(start + (applied + 1) * cycle);
-    r.write(icr, ue);
     CHECK(r.pending() == start + (applied + 4) * cycle);
     r.idle_to(start + (applied + 4) * cycle);
     CHECK(r.read(isr) == (cc1if | r.cc2));
     r.idle_to(start + (applied + 21) * cycle);
-    CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+    CHECK(r.read(isr) == (cc1if | arrm | (repetition == 0 ? ue : 0u) | r.cc2));
     r.write(icr, cc1if | arrm);
-    CHECK(r.pending() == start + (applied + (repetition == 0 ? 22 : 25)) * cycle);
+    CHECK(r.pending() == start + (applied + 25) * cycle);
   }
 }
 
@@ -1865,9 +2148,9 @@ TEST_CASE(
   r.idle_to(r.now_ps() + 4 * cycle);
   auto const again = r.now_ps() + 3 * cycle;
   r.write(cr, enable | cntstrt);
-  r.idle_to(again + 33 * cycle);
+  r.idle_to(again + 32 * cycle);
   CHECK((r.read(isr) & ue) == 0);
-  r.idle_to(again + 34 * cycle);
+  r.idle_to(again + 33 * cycle);
   CHECK((r.read(isr) & ue) == ue);
 }
 
@@ -1977,7 +2260,7 @@ TEST_CASE(
   CHECK(r.read(isr) == (cc1if | r.cc2));
   CHECK(r.irq_pending());
   r.idle_to(again + 21 * cycle);
-  CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+  CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
 }
 
 TEST_CASE(
@@ -1990,7 +2273,7 @@ TEST_CASE(
   r.idle_to(start + cycle);
   CHECK(r.pending() == start + 11 * cycle);
   r.idle_to(start + 11 * cycle);
-  CHECK(r.read(isr) == (cc1if | arrm | r.cc2));
+  CHECK(r.read(isr) == (cc1if | arrm | ue | r.cc2));
   rig        lowered;
   auto const from = lowered.started(30, 20);
   lowered.idle_to(from + 15 * cycle);
@@ -2053,11 +2336,8 @@ TEST_CASE(
   r.write(arr, 20);
   CHECK(r.pending() == start + 11 * cycle);
   r.idle_to(start + 11 * cycle);
-  CHECK(r.read(isr) == (arrm | arrok | r.cc2));
-  CHECK(r.read(cnt) == 0);
-  CHECK(r.pending() == start + 12 * cycle);
-  r.idle_to(start + 12 * cycle);
   CHECK(r.read(isr) == (arrm | arrok | ue | r.cc2));
+  CHECK(r.read(cnt) == 0);
   CHECK_FALSE(r.pending().has_value());
 }
 
@@ -2110,9 +2390,6 @@ TEST_CASE(
   CHECK(r.read(isr) == (arrm | r.cc2));
   CHECK(r.pending() == start + 22 * cycle);
   r.idle_to(start + 22 * cycle);
-  CHECK(r.read(isr) == (arrm | r.cc2));
-  CHECK(r.pending() == start + 23 * cycle);
-  r.idle_to(start + 23 * cycle);
   CHECK(r.read(isr) == (arrm | ue | r.cc2));
   CHECK_FALSE(r.pending().has_value());
 }
@@ -2170,7 +2447,7 @@ TEST_CASE("inferred: a COUNTRST written with CNTSTRT clears its bit at the due, 
   r.write(cr, enable | cntstrt);
   auto const at = r.now_ps();
   r.write(cr, enable | countrst);
-  CHECK(r.read(cr) == (enable | countrst));
+  CHECK(r.read(cr) == (enable | cntstrt | countrst));
   r.idle_to(at + 3 * cycle);
   CHECK(r.read(cr) == enable);
   CHECK(r.read(cnt) == 0);
@@ -2205,11 +2482,13 @@ TEST_CASE(
       r.write(cr, enable | countrst);
     }
     r.idle_to(enabled + 12 * cycle);
+    CHECK((r.read(cr) & countrst) == (by_read ? 0u : countrst));
+    r.idle_to(enabled + 33 * cycle);
     CHECK((r.read(cr) & countrst) == 0);
     CHECK(r.read(cnt) == 0);
-    CHECK(r.pending() == enabled + 16 * cycle + 8 * cycle);
-    r.idle_to(enabled + 16 * cycle + 8 * cycle);
-    CHECK(r.pending() == enabled + 16 * cycle + 7 * 8 * cycle);
+    CHECK(r.pending() == enabled + 36 * cycle + 8 * cycle);
+    r.idle_to(enabled + 36 * cycle + 8 * cycle);
+    CHECK(r.pending() == enabled + 36 * cycle + 7 * 8 * cycle);
   }
 }
 
@@ -2219,6 +2498,7 @@ TEST_CASE(
 {
   rig        r;
   auto const start = r.started(30, 10);
+  r.idle_to(start);
   r.write(cr, enable | rstare);
   CHECK(r.read(cr) == (enable | rstare));
   r.idle_to(start + 5 * cycle);
@@ -2284,6 +2564,38 @@ auto pulses(stm32::gpio_port& port, std::uint8_t pin, std::uint64_t from, std::u
   }
   return rises;
 }
+}
+
+TEST_CASE(
+    "inferred: with COUNTMODE 1 the start waits ENABLE plus 2 prescaled clocks and CNTSTRT reads "
+    "0, with CKSEL 1 CNTSTRT reads 0")
+{
+  for(auto const& [offset, counted] : {
+          std::pair{15 * cycle / 4, 0u},
+          std::pair{17 * cycle / 4, 1u},
+  })
+  {
+    CAPTURE(offset);
+    rig   r;
+    auto& pins = lptim1_in1(r);
+    r.write(cfgr, countmode);
+    r.write(cr, enable);
+    auto const enabled = r.now_ps();
+    r.write(arr, 100);
+    r.idle_to(enabled + cycle);
+    r.write(cr, enable | cntstrt);
+    CHECK(r.read(cr) == enable);
+    pins.drive_at(5, true, vtime{enabled + offset});
+    pins.drive_at(5, false, vtime{enabled + offset + 2 * cycle});
+    r.idle_to(enabled + offset + 3 * cycle);
+    CHECK(r.read(cnt) == counted);
+  }
+  rig r;
+  r.write(cfgr, cksel);
+  r.write(cr, enable);
+  r.write(arr, 100);
+  r.write(cr, enable | cntstrt);
+  CHECK(r.read(cr) == enable);
 }
 
 TEST_CASE(
@@ -2863,6 +3175,25 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "inferred: after a trigger start CNTSTRT reads 1 for the 2 prescaled clocks before "
+    "the counter takes it")
+{
+  rig        r;
+  auto&      pins = lptim1_etr(r);
+  auto const t    = r.started(9, 100, cntstrt, 0, rising);
+  r.idle_to(t + 20 * cycle);
+  CHECK(r.read(cr) == enable);
+  auto const e = r.now_ps() + 4 * cycle;
+  pins.drive_at(6, true, vtime{e});
+  r.idle_to(e);
+  CHECK(r.read(cr) == (enable | cntstrt));
+  r.idle_to(e + cycle);
+  CHECK(r.read(cr) == (enable | cntstrt));
+  r.idle_to(e + 2 * cycle);
+  CHECK(r.read(cr) == enable);
+}
+
 TEST_CASE("RM0456 58.7.10 TRIGEN: 10 starts on the falling PB6 edge, 11 on either edge")
 {
   for(auto const& [config, rise_starts] : {
@@ -3305,6 +3636,31 @@ TEST_CASE(
     CHECK(
         (r.read(isr) & (counting_up | counting_down)) == (direction == down ? counting_down : 0u));
     CHECK(r.logged.empty());
+  }
+}
+
+TEST_CASE("inferred: with ENC 1 the start waits ENABLE plus 2 prescaled clocks and CNTSTRT reads 0")
+{
+  for(auto const& [offset, counted] : {
+          std::pair{15 * cycle / 4, false},
+          std::pair{17 * cycle / 4, true },
+  })
+  {
+    CAPTURE(offset);
+    rig   r;
+    auto& pins = lptim1_in1(r);
+    lptim1_in2(r).drive(pin_in2, true);
+    r.write(cfgr, enc);
+    r.write(cr, enable);
+    auto const enabled = r.now_ps();
+    r.write(arr, 100);
+    r.idle_to(enabled + cycle);
+    r.write(cr, enable | cntstrt);
+    CHECK(r.read(cr) == enable);
+    pins.drive_at(pin_in1, true, vtime{enabled + offset});
+    pins.drive_at(pin_in1, false, vtime{enabled + offset + 2 * cycle});
+    r.idle_to(enabled + offset + 3 * cycle);
+    CHECK((r.read(cnt) != 0) == counted);
   }
 }
 
