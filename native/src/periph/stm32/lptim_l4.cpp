@@ -127,21 +127,34 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  * @brief LPTIM of the STM32L4, RM0351 section 34, clocked by RCC's `lptim1` or `lptim2` domain
  *        from CCIPR. The 16-bit counter is derived from the kernel clock, the prescaler and the
  *        virtual time of its last anchor, never ticked. CNTSTRT and SNGSTRT written with ENABLE
- *        already 1 start it from 0 at the later of the write plus the variant's start cycles,
- *        RM0351 34.4.6, and ENABLE plus two prescaled clocks, RM0351 34.4.12, the second term and
- *        its prescaled reading inferred. A write setting them with ENABLE 0 is discarded, RM0351
- *        34.4.6, also when the same write sets ENABLE, inferred. They read 0 at once, inferred.
+ *        already 1 start it from 0 at the later of the write plus 3 kernel clocks with PRESC 0 and
+ *        2.5 prescaled clocks above, RM0351 34.4.6, and ENABLE plus two prescaled clocks, RM0351
+ *        34.4.12, the second term inferred. The first count follows one counter clock later: the
+ *        board reads CNT not 0 3.6 to 4.05 kernel clocks after the write at PRESC 0 and 3.0 to 3.5
+ *        prescaled clocks at /8, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI,
+ *        the model giving 4.0 and 3.5, the fit and the other PRESC values inferred. The ENABLE
+ *        term never binds with an internal clock or CKSEL 1, and binds only with COUNTMODE 1 or ENC
+ *        1 and PRESC above 0, which RM0351 34.4.11 and 34.4.13 forbid, and the board's shorter
+ *        start at /8 with a longer gap since ENABLE is not modelled, inferred. A write setting them
+ *        with ENABLE 0 is discarded, RM0351 34.4.6, also when the same write sets ENABLE, measured.
+ *        CNTSTRT reads 1 right after the write and 0 once the counter takes the start, measured
+ *        on the same board: CR reads 5 right after the write and 1 at +1500 cycles, the instant
+ *        the bit clears inferred. SNGSTRT, the two prescaled clocks after a trigger edge and a
+ *        pending mode switch read the same, a poke of the two bits reads back as this state, and
+ *        they read 0 with CKSEL 1, COUNTMODE 1, ENC 1 or a stopped kernel clock, inferred.
  *        Continuous mode counts 0 to ARR and wraps, one-shot mode stops at 0 at the wrap after
  *        ARR, RM0351 34.4.7. CMPM and ARRM set the variant's event delay after the counter
  *        reaches CMP and ARR, one kernel clock on the STM32L4 by ES0250 2.18.3, also with PRESC
  *        above 0, inferred. CMP above ARR never matches, and a counter above a lowered ARR runs
  *        to 0xFFFF before it wraps, inferred. A CMP or ARR write with ENABLE 1 sets CMPOK or
- *        ARROK, and takes effect, the variant's OK cycles later, 3 kernel clocks inferred:
- *        RM0351 34.4.10 states a latency with no number. Counter ticks up to the OK compare with
- *        the old values, and a match of such a tick still sets its flag at its due after the OK,
- *        inferred. An OK at the one-shot wrap keeps the stop at the wrap, inferred. Terms due at
- *        the same time apply in the order CMPOK, ARROK, CMPM, ARRM, wrap, mode switch,
- *        inferred.
+ *        ARROK, and takes effect, 3 kernel clocks later with PRESC 0 and 3.5 prescaled clocks
+ *        above, fits inside the windows measured on an STM32L476 NUCLEO-L476RG, 2026-12-08,
+ *        LPTIM1 on LSI, 2.17 to 3.20 kernel clocks at PRESC 0 and 27.10 to 28.11 at /8, the
+ *        constants and the other PRESC values inferred: RM0351 34.4.10 states a latency with no
+ *        number. Counter ticks up to the OK compare with the old values, and a match of such a
+ *        tick still sets its flag at its due after the OK, inferred. An OK at the one-shot wrap
+ *        keeps the stop at the wrap, inferred. Terms due at the same time apply in the order
+ *        CMPOK, ARROK, CMPM, ARRM, wrap, mode switch, inferred.
  *        A flag that sets while its IER bit is 1 arms the LPTIM IRQ until ICR clears it, so an
  *        IER bit set after its flag raises nothing, RM0351 34.6. ENABLE written to 0 stops the
  *        counter at 0 and keeps the flags and a pending CMP or ARR write, inferred.
@@ -157,7 +170,7 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  *        apply such a value at once, inferred. SNGSTRT written while the counter
  *        runs in continuous mode makes it stop at a later wrap, and CNTSTRT written in one-shot
  *        mode makes it go on counting, RM0351 34.4.7. The new mode reaches the counter the
- *        variant's start cycles after the write, inferred, so a wrap before then keeps the old
+ *        start latency after the write, inferred, so a wrap before then keeps the old
  *        mode, and a CNTSTRT reaching a counter that the one-shot wrap stopped starts it. The
  *        same mode written again while the counter runs is discarded, inferred. A second
  *        CNTSTRT or SNGSTRT before the first reaches the counter replaces it, logs one
@@ -235,18 +248,32 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  * STM32L4 LPTIM1 and LPTIM2, RM0351 section 34, count the kernel clock of RCC_CCIPR LPTIM1SEL or
  * LPTIM2SEL through the prescaler, started by CNTSTRT or SNGSTRT.
  *
- * - The counter starts at the later of the CNTSTRT or SNGSTRT write plus 3 kernel clocks, RM0351
- *   34.4.6, and the ENABLE write plus two prescaled clocks, inferred from RM0351 34.4.12. A start
- *   write made with ENABLE 0 is discarded, also when the same write sets ENABLE, inferred. CNTSTRT
- *   and SNGSTRT read 0 at once, inferred.
+ * - The counter starts at the later of the CNTSTRT or SNGSTRT write plus 3 kernel clocks with PRESC
+ *   0 and 2.5 prescaled clocks above, RM0351 34.4.6, and the ENABLE write plus two prescaled
+ *   clocks, inferred from RM0351 34.4.12. The first count follows one counter clock later: the
+ *   board reads CNT not 0 3.6 to 4.05 kernel clocks after the write at PRESC 0 and 3.0 to 3.5
+ *   prescaled clocks at /8, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, the
+ *   model giving 4.0 and 3.5, the fit and the other PRESC values inferred. The ENABLE term never
+ *   binds in a supported configuration, only with COUNTMODE 1 or ENC 1 and PRESC above 0, which
+ *   RM0351 34.4.11 and 34.4.13 forbid, and the board's shorter start at /8 with a longer gap since
+ *   ENABLE is not modelled, inferred. A start write made with ENABLE 0 is discarded, also when the
+ *   same write sets ENABLE, measured.
+ * - CNTSTRT reads 1 right after the write, measured: CR reads 5 right after the write and 1 at
+ *   +1500 cycles, and 0 once the counter takes the start, the instant the bit clears inferred.
+ *   SNGSTRT, the two prescaled clocks after a trigger edge and a pending mode switch read the same,
+ *   a poke of the two bits reads back as this state, and they read 0 with CKSEL 1, COUNTMODE 1,
+ *   ENC 1 or a stopped kernel clock, inferred.
  * - CMPM and ARRM set one kernel clock after the counter reaches CMP or ARR, ES0250 2.18.3, also
  *   with PRESC above 0, inferred. CMP above ARR never matches, and a counter above a lowered ARR
  *   counts to 0xFFFF before it wraps, inferred.
- * - CMPOK and ARROK set 3 kernel clocks after the CMP or ARR write, and the value applies then,
- *   inferred: RM0351 34.4.10 states a latency with no number. Counter ticks up to the OK compare
- *   with the old values, and a match of such a tick still sets its flag at its due after the OK,
- *   inferred. An OK at the one-shot wrap keeps the stop at the wrap, inferred. Terms due at the
- *   same time apply in the order CMPOK, ARROK, CMPM, ARRM, wrap, mode switch, inferred.
+ * - CMPOK and ARROK set 3 kernel clocks after the CMP or ARR write with PRESC 0 and 3.5 prescaled
+ *   clocks above, and the value applies then, fits inside the windows measured on an STM32L476
+ *   NUCLEO-L476RG, 2026-12-08, LPTIM1 on LSI, 2.17 to 3.20 kernel clocks at PRESC 0 and 27.10 to
+ *   28.11 at /8, the constants and the other PRESC values inferred: RM0351 34.4.10 states a
+ *   latency with no number. Counter ticks up to the OK compare with the old values, and a match of
+ *   such a tick still sets its flag at its due after the OK, inferred. An OK at the one-shot wrap
+ *   keeps the stop at the wrap, inferred. Terms due at the same time apply in the order CMPOK,
+ *   ARROK, CMPM, ARRM, wrap, mode switch, inferred.
  * - With PRELOAD 1 and the counter started, a CMP or ARR value takes effect at the first wrap at or
  *   after its OK flag, RM0351 34.4.10, the wrap being the tick after ARR, inferred. The counter
  *   counts as started from the CNTSTRT or SNGSTRT write, its start latency included, inferred. A
@@ -254,7 +281,7 @@ constexpr std::array<unmodelled_use, unmodelled_uses> unmodelled_table{
  *   a value at once, inferred.
  * - SNGSTRT written while the counter runs in continuous mode makes it stop at a later wrap, and
  *   CNTSTRT written in one-shot mode makes it go on counting, RM0351 34.4.7. The new mode reaches
- *   the counter 3 kernel clocks after the write, inferred, so a wrap before then keeps the old
+ *   the counter the start latency after the write, inferred, so a wrap before then keeps the old
  *   mode, and a CNTSTRT reaching a counter that the one-shot wrap stopped starts it. The same mode
  *   written again while the counter runs is discarded, inferred. A second CNTSTRT or SNGSTRT before
  *   the first reaches the counter replaces it, logs one `model_warning` and raises `ModelError`
@@ -386,6 +413,12 @@ private:
   [[nodiscard]] auto ticks_at(std::uint64_t ps) const -> std::optional<std::uint64_t>;
   [[nodiscard]] auto count_at(std::uint64_t ps) const -> std::uint32_t;
   [[nodiscard]] auto ceil_ps(wide at) const -> std::uint64_t;
+  [[nodiscard]] auto latency(std::uint8_t presc0, std::uint8_t prescaled, std::uint8_t cycles) const
+      -> wide;
+  [[nodiscard]] auto start_latency() const -> wide;
+  [[nodiscard]] auto ok_latency() const -> wide;
+  [[nodiscard]] auto kernel_due(std::uint64_t ps, wide units) const -> std::uint64_t;
+  [[nodiscard]] auto start_bit() const -> std::uint32_t;
   [[nodiscard]] auto ticks_to(std::uint32_t value) const -> std::uint64_t;
   [[nodiscard]] auto match_at(std::uint32_t value) const -> std::optional<wide>;
   [[nodiscard]] auto wave() const -> bool;
@@ -578,6 +611,49 @@ auto lptim_l4::count_at(std::uint64_t ps) const -> std::uint32_t
 auto lptim_l4::ceil_ps(wide at) const -> std::uint64_t
 {
   return static_cast<std::uint64_t>((at + state_.hz - 1) / state_.hz);
+}
+
+auto lptim_l4::latency(std::uint8_t presc0, std::uint8_t prescaled, std::uint8_t cycles) const
+    -> wide
+{
+  if(external())
+  {
+    return wide{cycles} * ps_per_second;
+  }
+  auto const halves = get(regs_, prescaler_) == 0 ? presc0 : prescaled;
+  return wide{halves} * tick_unit() / 2;
+}
+
+auto lptim_l4::start_latency() const -> wide
+{
+  return latency(
+      variant_.start_halves_presc0, variant_.start_halves_prescaled, variant_.start_cycles);
+}
+
+auto lptim_l4::ok_latency() const -> wide
+{
+  return latency(variant_.ok_halves_presc0, variant_.ok_halves_prescaled, variant_.ok_cycles);
+}
+
+auto lptim_l4::kernel_due(std::uint64_t ps, wide units) const -> std::uint64_t
+{
+  return state_.hz == 0 ? static_cast<std::uint64_t>(units) : ceil_ps(wide{ps} * state_.hz + units);
+}
+
+auto lptim_l4::start_bit() const -> std::uint32_t
+{
+  if(state_.switch_due != 0)
+  {
+    return state_.switch_single != 0 ? single_start : continuous_run;
+  }
+  if(state_.running != 0
+     and state_.hz != 0
+     and not external()
+     and wide{now_ps()} * state_.hz < anchor())
+  {
+    return state_.single != 0 ? single_start : continuous_run;
+  }
+  return 0;
 }
 
 auto lptim_l4::ticks_to(std::uint32_t value) const -> std::uint64_t
@@ -968,14 +1044,14 @@ void lptim_l4::start(std::uint64_t ps, bool single)
   if(state_.hz == 0)
   {
     state_.paused_counting = 0;
-    state_.paused_units    = std::uint64_t{variant_.start_cycles} * ps_per_second;
+    state_.paused_units    = static_cast<std::uint64_t>(start_latency());
     state_.anchor_count    = 0;
     state_.floor_ps        = ps;
     state_.running         = 1;
     state_.single          = single ? 1 : 0;
     return;
   }
-  begin(wide{ps} * state_.hz + wide{variant_.start_cycles} * ps_per_second, ps, single);
+  begin(wide{ps} * state_.hz + start_latency(), ps, single);
 }
 
 void lptim_l4::begin(wide at, std::uint64_t ps, bool single)
@@ -1001,9 +1077,7 @@ void lptim_l4::switch_mode(std::uint64_t ps, bool single)
   {
     return;
   }
-  auto const cycles = wide{variant_.start_cycles} * ps_per_second;
-  state_.switch_due =
-      state_.hz == 0 ? static_cast<std::uint64_t>(cycles) : ceil_ps(wide{ps} * state_.hz + cycles);
+  state_.switch_due    = kernel_due(ps, start_latency());
   state_.switch_single = single ? 1 : 0;
 }
 
@@ -1067,6 +1141,7 @@ void lptim_l4::refresh()
   sync_out(now_ps());
   regs_.poke(isr_.offset, state_.isr);
   regs_.poke(cnt_.offset, count_at(now_ps()));
+  regs_.poke(cr_.offset, (regs_.peek(cr_.offset) & ~(single_start | continuous_run)) | start_bit());
   if(state_.armed != 0)
   {
     line_->raise();
@@ -1637,7 +1712,8 @@ template <term Which> void lptim_l4::value_written(std::uint32_t old, std::uint3
   }
   auto const t = now_ps();
   catch_up(t);
-  auto& due = compare ? state_.compare_due : state_.reload_due;
+  auto& due     = compare ? state_.compare_due : state_.reload_due;
+  auto& pending = compare ? state_.compare_pending : state_.reload_pending;
   if(due != 0)
   {
     regs_.poke(at.offset, old);
@@ -1646,9 +1722,8 @@ template <term Which> void lptim_l4::value_written(std::uint32_t old, std::uint3
         std::format("a {} write before its OK flag: the new value replaces the pending one", name));
     regs_.poke(at.offset, now);
   }
-  (compare ? state_.compare_pending : state_.reload_pending) = now & counter_top;
-  auto const cycles = wide{variant_.ok_cycles} * ps_per_second;
-  due = state_.hz == 0 ? static_cast<std::uint64_t>(cycles) : ceil_ps(wide{t} * state_.hz + cycles);
+  pending = now & counter_top;
+  due     = kernel_due(t, ok_latency());
   refresh();
   reschedule();
 }
