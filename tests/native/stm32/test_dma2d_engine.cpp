@@ -136,7 +136,7 @@ TEST_CASE("dma2d engine: memory byte order of the direct formats")
   CHECK(decode(layer_of(in_format::argb4444), bytes({0x34, 0x12}), 0, 1) == words{0x11223344u});
 }
 
-TEST_CASE("dma2d engine: indexed formats read the CLUT (inferred)")
+TEST_CASE("dma2d engine: indexed formats read the CLUT, measured on an STM32U575")
 {
   auto const clut = test_clut();
   auto       l    = layer_of(in_format::l8);
@@ -161,7 +161,7 @@ TEST_CASE("dma2d engine: indexed formats read the CLUT (inferred)")
   CHECK(decode(l, src, 3, 1) == words{clut[2]});
 }
 
-TEST_CASE("dma2d engine: a 24-bit CLUT entry is opaque (inferred)")
+TEST_CASE("dma2d engine: a 24-bit CLUT entry is opaque, measured on an STM32U575")
 {
   std::array<std::uint32_t, 256> clut{};
   clut[1]       = 0x7F102030u;
@@ -173,7 +173,8 @@ TEST_CASE("dma2d engine: a 24-bit CLUT entry is opaque (inferred)")
   CHECK(decode(l, bytes({1}), 0, 1) == words{0x7F102030u});
 }
 
-TEST_CASE("dma2d engine: A8 and A4 take the color from the layer register (inferred)")
+TEST_CASE(
+    "dma2d engine: A8 and A4 take the color from the layer register, measured on an STM32U575")
 {
   auto l  = layer_of(in_format::a8);
   l.color = 0xAB123456u;
@@ -346,14 +347,16 @@ TEST_CASE("dma2d engine: blend hand table with floor division")
   CHECK(d2d::blend(0x01FFFFFFu, 0x01000000u) == 0x027F7F7Fu);
 }
 
-TEST_CASE("dma2d engine: a zero output alpha gives a zero pixel (inferred)")
+TEST_CASE(
+    "dma2d engine: a foreground of alpha 0 over a background of alpha 0 gives 0x00FFFFFF, measured "
+    "on an STM32U575")
 {
   constexpr std::array<std::uint32_t, 4> values{0x00000000u, 0x00112233u, 0x00FFFFFFu, 0x00ABCDEFu};
   for(auto fg : values)
   {
     for(auto bg : values)
     {
-      CHECK(d2d::blend(fg, bg) == 0u);
+      CHECK(d2d::blend(fg, bg) == 0x00FFFFFFu);
     }
   }
 }
@@ -425,7 +428,7 @@ TEST_CASE("dma2d engine: blend_line applies blend per pixel")
   std::array<std::uint32_t, 3> bg{0xFF0000FFu, 0x01000000u, 0};
   std::array<std::uint32_t, 3> out{};
   d2d::blend_line(fg, bg, out);
-  CHECK(out == std::array<std::uint32_t, 3>{0xFF80007Fu, 0x027F7F7Fu, 0u});
+  CHECK(out == std::array<std::uint32_t, 3>{0xFF80007Fu, 0x027F7F7Fu, 0x00FFFFFFu});
   std::array<std::uint32_t, 2> two{};
   d2d::blend_line(fg, bg, two);
   CHECK(two == std::array<std::uint32_t, 2>{0xFF80007Fu, 0x027F7F7Fu});
@@ -657,7 +660,7 @@ TEST_CASE("dma2d engine: the rounding policy swaps one inferred rule at compile 
   CHECK(as_ints(dst) == ints{0x0A, 0xFC});
 
   CHECK(d2d::blend<marked_zero>(0, 0) == 0xDEADBEEFu);
-  CHECK(d2d::blend(0, 0) == 0u);
+  CHECK(d2d::blend(0, 0) == 0x00FFFFFFu);
   CHECK(d2d::blend<marked_zero>(0x01000000u, 0x00000000u) == 0x01000000u);
 }
 }

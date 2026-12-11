@@ -111,12 +111,13 @@ async def test_a_register_to_memory_fill_writes_each_line_and_keeps_the_bytes_be
     dma2d.OMAR.write(output)
     dma2d.OOR.write(2)
     dma2d.NLR.write((2 << 16) | 2)
+    dma2d.LWR.write(2)
     dma2d.CR.write(3 << 16)
     dma2d.CR.write((3 << 16) | 1)
     assert m.mem.read(output, 16) == bytes([0xA5] * 16)
     await m.run(for_=us(20))
     assert dma2d.ISR.read() == TCIF | TWIF
-    pixels = struct.pack("<2H", 0x001F, 0x001F)
+    pixels = struct.pack("<2H", 0xF800, 0xF800)
     assert m.mem.read(output, 16) == pixels + bytes([0xA5] * 4) + pixels + bytes([0xA5] * 4)
 
 
@@ -137,6 +138,7 @@ async def test_a_blend_of_an_argb8888_foreground_over_an_rgb565_background_lands
     dma2d.OPFCCR.write(2)
     dma2d.OMAR.write(output)
     dma2d.NLR.write((2 << 16) | 1)
+    dma2d.LWR.write(1)
     dma2d.CR.write(2 << 16)
     dma2d.CR.write((2 << 16) | 1)
     assert dma2d.ISR.read() == 0
@@ -172,7 +174,7 @@ async def test_an_l8_image_converts_through_a_clut_the_dma2d_loaded(part: str) -
     dma2d.CR.write(1 << 16)
     dma2d.CR.write((1 << 16) | 1)
     await m.run(for_=us(20))
-    assert dma2d.ISR.read() == TCIF | TWIF
+    assert dma2d.ISR.read() == TCIF
     assert m.mem.read(output, 16) == struct.pack(
         "<4I", entries[2], entries[0], entries[3], entries[1]
     )

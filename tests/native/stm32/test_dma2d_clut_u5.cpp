@@ -57,6 +57,7 @@ constexpr std::uint32_t ocolr   = 0x38;
 constexpr std::uint32_t omar    = 0x3C;
 constexpr std::uint32_t oor     = 0x40;
 constexpr std::uint32_t nlr     = 0x44;
+constexpr std::uint32_t lwr     = 0x48;
 constexpr std::uint32_t amtcr   = 0x4C;
 constexpr std::uint32_t fgclut  = 0x400;
 constexpr std::uint32_t bgclut  = 0x800;
@@ -435,12 +436,13 @@ struct input
 
 struct scene
 {
-  std::uint32_t mode   = mode_convert;
-  std::uint32_t pixels = 16;
-  std::uint32_t lines  = 3;
-  input         fg     = {.address = fg_at};
-  input         bg     = {.address = bg_at};
-  std::uint32_t out_cm = argb8888;
+  std::uint32_t mode      = mode_convert;
+  std::uint32_t pixels    = 16;
+  std::uint32_t lines     = 3;
+  std::uint32_t watermark = 1;
+  input         fg        = {.address = fg_at};
+  input         bg        = {.address = bg_at};
+  std::uint32_t out_cm    = argb8888;
 };
 
 constexpr auto fetches_fg(std::uint32_t m) -> bool
@@ -467,6 +469,7 @@ void program(rig const& r, scene const& s)
 {
   r.write(cr, mode(s.mode));
   r.write(nlr, (s.pixels << 16) | s.lines);
+  r.write(lwr, s.watermark);
   r.write(fgpfccr, pfc_word(s.fg));
   r.write(fgcolr, s.fg.color);
   r.write(fgmar, s.fg.address);
@@ -821,6 +824,7 @@ TEST_CASE("a CLUT START that fails its check or meets a busy block loads nothing
 
   r.write(ocolr, 0x1234'5678);
   r.write(nlr, (64u << 16) | 4);
+  r.write(lwr, 1);
   r.write(omar, out_at);
   r.write(cr, mode(mode_fill) | start);
   auto const transfer = r.dues();
@@ -975,6 +979,47 @@ TEST_CASE("an index above CS reads the entry as stored and a CPU-filled CLUT con
   r.finish();
   CHECK(r.read(isr) == done_flags);
   CHECK(r.bytes_at(ram_at, ram_size) == simulate(s, ram, words, {}));
+}
+
+TEST_CASE(
+    "an L8 and an AL88 transfer after an RCC reset and a system reset read the retained CLUT "
+    "words, measured on an STM32U575")
+{
+  for(auto const machine_reset : {false, true})
+  {
+    for(auto const format : {l8, al88})
+    {
+      CAPTURE(machine_reset);
+      CAPTURE(format);
+      rig const r;
+      r.reset_cluts();
+      clut_array words{};
+      for(auto at = 0u; at < 256; ++at)
+      {
+        words[at] = marker(0, at);
+      }
+      if(machine_reset)
+      {
+        r.f.target->reset(popcorn::reset_kind::software);
+        r.f.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
+      }
+      else
+      {
+        r.pulse_reset();
+      }
+      auto const ram = initial_ram();
+      r.put(ram_at, ram);
+      scene const s{
+          .pixels = 64, .lines = 4, .fg = {.cm = format, .address = fg_at},
+                  .out_cm = rgb565
+      };
+      program(r, s);
+      r.write(cr, mode(s.mode) | start);
+      r.finish();
+      CHECK(r.read(isr) == done_flags);
+      CHECK(r.bytes_at(ram_at, ram_size) == simulate(s, ram, words, {}));
+    }
+  }
 }
 
 TEST_CASE("the foreground and the background use their own bank in every blend mode")
@@ -1210,6 +1255,7 @@ TEST_CASE(
       {
         r.write(ocolr, 0x1234'5678);
         r.write(nlr, (64u << 16) | 4);
+        r.write(lwr, 1);
         r.write(opfccr, 0);
         r.write(omar, out_at);
         r.write(oor, 0);
@@ -1484,7 +1530,8 @@ TEST_CASE("a machine reset and an RCC reset cancel a loading, a stale event acts
     }
     CHECK((r.read(fgpfccr) & clut_start) == 0);
     CHECK(r.dues().empty() == machine_reset);
-    CHECK(r.clut(0) == no_clut);
+    CHECK(r.clut(0) == expected_clut(0, {}));
+    CHECK(r.clut(1) == expected_clut(1, {}));
     auto const second = r.f.now().ps;
     begin_load(r, 0, 256, false);
     r.run_to(second + cycles_ps(255, reset_hclk_hz));

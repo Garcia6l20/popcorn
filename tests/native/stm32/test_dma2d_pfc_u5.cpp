@@ -55,6 +55,7 @@ constexpr std::uint32_t ocolr   = 0x38;
 constexpr std::uint32_t omar    = 0x3C;
 constexpr std::uint32_t oor     = 0x40;
 constexpr std::uint32_t nlr     = 0x44;
+constexpr std::uint32_t lwr     = 0x48;
 constexpr std::uint32_t amtcr   = 0x4C;
 
 constexpr std::uint32_t start       = 1u << 0;
@@ -232,6 +233,7 @@ struct scene
   bool          bytes       = false;
   std::uint32_t pixels      = 7;
   std::uint32_t lines       = 5;
+  std::uint32_t watermark   = 1;
   input         fg          = {.address = fg_at};
   input         bg          = {.address = bg_at};
   std::uint32_t out_cm      = argb8888;
@@ -266,6 +268,7 @@ void program(rig const& r, scene const& s)
 {
   r.write(cr, control_of(s));
   r.write(nlr, (s.pixels << 16) | s.lines);
+  r.write(lwr, s.watermark);
   r.write(fgpfccr, pfc_word(s.fg));
   r.write(fgcolr, s.fg.color);
   r.write(fgmar, s.fg.address);
@@ -734,7 +737,8 @@ TEST_CASE("mode 2 takes AM, ALPHA, RBS and AI of each layer on its own, inferred
 }
 
 TEST_CASE(
-    "mode 2 gives the output the blend equation of the six alpha pairs, by hand, inferred rounding")
+    "mode 2 gives the output the blend equation of the six alpha pairs, by hand, the zero alpha "
+    "pair 0x00FFFFFF measured on an STM32U575, inferred rounding")
 {
   rig const r;
   struct pair
@@ -745,7 +749,7 @@ TEST_CASE(
     std::uint32_t rgb;
   };
   for(auto const& entry : {
-          pair{0,   0,   0x00, 0x000000},
+          pair{0,   0,   0x00, 0xFFFFFF},
           pair{0,   255, 0xFF, 0xABCDEF},
           pair{255, 0,   0xFF, 0x123456},
           pair{255, 255, 0xFF, 0x123456},
@@ -1037,10 +1041,12 @@ TEST_CASE(
   CHECK(r.bytes_at(ram_at, ram_size) == ram);
 }
 
-TEST_CASE("mode 0 ignores RBS, AI, AM and the output CM and applies SB, inferred")
+TEST_CASE(
+    "mode 0 ignores RBS, AI, AM, the output CM and SB, SB measured on an STM32U575 for RGB565")
 {
   rig const  r;
   auto const data = pattern(64, 3);
+  REQUIRE(swapped(data) != data);
   for(auto const swap : {false, true})
   {
     CAPTURE(swap);
@@ -1066,7 +1072,7 @@ TEST_CASE("mode 0 ignores RBS, AI, AM and the output CM and applies SB, inferred
     launch(r, s);
     r.finish();
     check_done(r);
-    CHECK(r.bytes_at(out_at, 64) == (swap ? swapped(data) : data));
+    CHECK(r.bytes_at(out_at, 64) == data);
   }
 }
 
@@ -1467,4 +1473,48 @@ TEST_CASE("a half frame blend of 400x240 gives the same lines with the SRAM fire
   rig const r{tz_options()};
   open_every_sram_block(r);
   run_frame(r, s, "400x240 ARGB8888 over RGB565 into RGB565, firewall on");
+}
+
+TEST_CASE("with the reset LW 0 a format conversion and a blend never set TWIF")
+{
+  for(auto const mode : {mode_convert, mode_blend})
+  {
+    CAPTURE(mode);
+    rig const r;
+    r.put(ram_at, initial_ram());
+    launch(r, {.mode = mode, .watermark = 0});
+    r.finish();
+    CHECK(r.read(isr) == tcif);
+    CHECK((r.read(cr) & start) == 0);
+    CHECK(r.dues().empty());
+  }
+}
+
+TEST_CASE(
+    "an output alpha of 0 gives 0x00FFFFFF in a mixed line of mode 2 and in mode 4 with AI, "
+    "measured on an STM32U575")
+{
+  rig const  r;
+  auto const foreground = combined(
+      combined(at_alpha(0, 0x123456), at_alpha(0, 0x234567)),
+      combined(at_alpha(0xFF, 0x345678), at_alpha(0xFF, 0x456789)));
+  auto const background = combined(
+      combined(at_alpha(0, 0x0A0B0C), at_alpha(0xFF, 0x1A1B1C)),
+      combined(at_alpha(0, 0x2A2B2C), at_alpha(0xFF, 0x3A3B3C)));
+  check_bytes(
+      r, {.pixels = 4, .lines = 1}, foreground, background,
+      combined(
+          combined(at_alpha(0, 0xFFFFFF), at_alpha(0xFF, 0x1A1B1C)),
+          combined(at_alpha(0xFF, 0x345678), at_alpha(0xFF, 0x456789))));
+  check_bytes(
+      r,
+      {
+          .mode   = mode_fixed_fg,
+          .pixels = 2,
+          .lines  = 1,
+          .fg     = {.cm = a8, .ai = true, .color = opaque_color},
+          .bg     = {.cm = argb8888, .address = bg_at}
+  },
+      {}, combined(at_alpha(0, 0x0A0B0C), at_alpha(0xFF, 0x1A1B1C)),
+      combined(at_alpha(0, 0xFFFFFF), at_alpha(0xFF, 0x1A1B1C)));
 }

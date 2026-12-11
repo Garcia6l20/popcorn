@@ -95,6 +95,7 @@ struct config
   bool          bytes       = false;
   std::uint32_t pixels      = 8;
   std::uint32_t lines       = 2;
+  std::uint32_t watermark   = 1;
   std::uint32_t fg_format   = 0;
   std::uint32_t fg_alpha    = 0;
   std::uint32_t fg_address  = 0x2000'0000;
@@ -280,6 +281,7 @@ struct rig
   {
     write(cr, c.control | mode(c.mode) | (c.bytes ? byte_offset : 0));
     write(nlr, (c.pixels << 16) | c.lines);
+    write(lwr, c.watermark);
     write(fgpfccr, (c.fg_alpha << 16) | c.fg_format);
     write(fgmar, c.fg_address);
     write(fgor, c.fg_offset);
@@ -400,30 +402,30 @@ auto conditions() -> std::vector<condition>
     c.out_format = 1;
     c.out_address += 1;
   });
-  add("SB with an odd PL for RGB565", every_mode, [](config& c) {
+  add("SB with an odd PL for RGB565", out_modes, [](config& c) {
     c.out_format = 2;
     c.pixels     = 7;
     c.swap       = true;
   });
-  add("SB with an odd PL for RGB888", every_mode, [](config& c) {
+  add("SB with an odd PL for RGB888", out_modes, [](config& c) {
     c.out_format = 1;
     c.fg_format  = 1;
     c.pixels     = 7;
     c.swap       = true;
   });
-  add("SB with an odd OMAR", every_mode, [](config& c) {
+  add("SB with an odd OMAR", out_modes, [](config& c) {
     c.out_format = 1;
     c.fg_format  = 1;
     c.out_address += 1;
     c.swap = true;
   });
-  add("SB with an odd OOR in bytes", every_mode, [](config& c) {
+  add("SB with an odd OOR in bytes", out_modes, [](config& c) {
     c.out_format = 2;
     c.out_offset = 3;
     c.bytes      = true;
     c.swap       = true;
   });
-  add("SB with an odd OOR in RGB888 pixels", every_mode, [](config& c) {
+  add("SB with an odd OOR in RGB888 pixels", out_modes, [](config& c) {
     c.out_format = 1;
     c.fg_format  = 1;
     c.out_offset = 1;
@@ -1085,10 +1087,11 @@ TEST_CASE("a snapshot restores the registers and the CLUT into a machine that ne
 }
 
 TEST_CASE(
-    "a machine reset and an RCC reset return registers and flags to reset and the CLUT to "
-    "zero, inferred")
+    "an RCC reset keeps the CLUT words, measured on an STM32U575, and returns registers and flags "
+    "to reset, a system reset of every kind does the same, inferred")
 {
   auto const dirty = [](rig const& r) {
+    r.write(fgclut, 0x0BAD'F00D);
     r.write(fgclut + 8, 0xDEAD'BEEF);
     r.write(bgclut, 0x1234'5678);
     r.write(fgmar, 0x2000'0040);
@@ -1097,29 +1100,78 @@ TEST_CASE(
     r.poke(isr, 1u << 4);
     REQUIRE(r.line());
   };
-  auto const clean = [](rig const& r) {
+  auto const clean = [](rig const& r, bool kept) {
     for(auto const offset : register_offsets)
     {
       CAPTURE(offset);
       CHECK(r.read(offset) == 0);
     }
-    CHECK(r.read(fgclut + 8) == 0);
-    CHECK(r.read(bgclut) == 0);
-    CHECK(r.peek(bgclut) == 0);
+    CHECK(r.read(fgclut) == (kept ? 0x0BAD'F00D : 0));
+    CHECK(r.peek(fgclut) == (kept ? 0x0BAD'F00D : 0));
+    CHECK(r.read(fgclut + 8) == (kept ? 0xDEAD'BEEF : 0));
+    CHECK(r.read(bgclut) == (kept ? 0x1234'5678 : 0));
+    CHECK(r.peek(bgclut) == (kept ? 0x1234'5678 : 0));
     CHECK_FALSE(r.line());
   };
   {
     rig const r;
     dirty(r);
     r.pulse_reset();
-    clean(r);
+    clean(r, true);
   }
+  for(auto const kind :
+      {popcorn::reset_kind::software, popcorn::reset_kind::pin, popcorn::reset_kind::watchdog,
+       popcorn::reset_kind::window_watchdog, popcorn::reset_kind::low_power,
+       popcorn::reset_kind::option_load})
   {
+    CAPTURE(static_cast<int>(kind));
     rig const r;
     dirty(r);
-    r.f.target->reset(popcorn::reset_kind::software);
-    clean(r);
+    r.f.target->reset(kind);
+    clean(r, true);
   }
+  for(auto const kind : {popcorn::reset_kind::power_on, popcorn::reset_kind::brown_out})
+  {
+    CAPTURE(static_cast<int>(kind));
+    rig const r;
+    dirty(r);
+    r.f.target->reset(kind);
+    clean(r, false);
+  }
+}
+
+TEST_CASE(
+    "a poked CLUT window word and a snapshot round trip survive an RCC reset and a system reset")
+{
+  rig const r;
+  r.write(fgclut + 8, 0xDEAD'BEEF);
+  r.poke(fgclut, 0x0BAD'0002);
+  r.poke(bgclut, 0xCAFE'0001);
+  r.pulse_reset();
+  CHECK(r.read(fgclut) == 0x0BAD'0002);
+  CHECK(r.peek(fgclut) == 0x0BAD'0002);
+  CHECK(r.read(bgclut) == 0xCAFE'0001);
+  CHECK(r.peek(bgclut) == 0xCAFE'0001);
+  CHECK(r.read(fgclut + 8) == 0xDEAD'BEEF);
+  r.f.target->reset(popcorn::reset_kind::software);
+  CHECK(r.read(fgclut) == 0x0BAD'0002);
+  CHECK(r.peek(fgclut) == 0x0BAD'0002);
+  CHECK(r.read(bgclut) == 0xCAFE'0001);
+  CHECK(r.peek(bgclut) == 0xCAFE'0001);
+  auto const    saved = r.f.target->snapshot();
+  stm32_fixture other{popcorn::testing::no_reset, u575(), "rcc_ll", options_of(false)};
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  other.target->reset(popcorn::reset_kind::software);
+  auto const word = [&](std::uint32_t offset) {
+    auto const value = other.target->mem().read(base + offset, 4);
+    REQUIRE(value.has_value());
+    return *value;
+  };
+  CHECK(word(fgclut) == 0x0BAD'0002);
+  CHECK(word(bgclut) == 0xCAFE'0001);
+  CHECK(word(fgclut + 8) == 0xDEAD'BEEF);
+  CHECK(other.target->peripheral("DMA2D").peek(fgclut) == 0x0BAD'0002);
+  CHECK(other.target->peripheral("DMA2D").peek(bgclut) == 0xCAFE'0001);
 }
 
 TEST_CASE("an RCC reset holds writes off while it lasts")
@@ -1489,7 +1541,7 @@ TEST_CASE("LO[15:14] counts in bytes and is ignored in pixels, for the source an
   }
 }
 
-TEST_CASE("register-to-memory applies RBS, AI and SB of OPFCCR to the color, inferred order")
+TEST_CASE("register-to-memory writes OCOLR as it stands with RBS and AI set, SB swaps, inferred")
 {
   rig const r;
   r.put_fill(dest_at, 32, canary_byte);
@@ -1497,13 +1549,13 @@ TEST_CASE("register-to-memory applies RBS, AI and SB of OPFCCR to the color, inf
   r.launch({.mode = 3, .pixels = 4, .out_address = dest_at, .out_rbs = true, .out_ai = true});
   r.finish();
   check_done(r);
-  CHECK(r.bytes_at(dest_at, 16) == repeated(color_bytes(0x5ED4'C3B2, 4), 4));
+  CHECK(r.bytes_at(dest_at, 16) == repeated(color_bytes(color, 4), 4));
 
   r.write(ifcr, all_flags);
   r.write(ocolr, 0xF001);
   r.launch({.mode = 3, .pixels = 2, .out_format = 2, .out_address = dest_at + 16, .out_rbs = true});
   r.finish();
-  CHECK(r.bytes_at(dest_at + 16, 4) == repeated(color_bytes(0x081E, 2), 2));
+  CHECK(r.bytes_at(dest_at + 16, 4) == repeated(color_bytes(0xF001, 2), 2));
 
   r.write(ifcr, all_flags);
   r.write(ocolr, color);
@@ -1511,6 +1563,37 @@ TEST_CASE("register-to-memory applies RBS, AI and SB of OPFCCR to the color, inf
   r.finish();
   CHECK(r.bytes_at(dest_at + 32, 8) == repeated(color_bytes(0xB2A1'D4C3, 4), 2));
   CHECK(r.read(isr) == done_flags);
+}
+
+TEST_CASE(
+    "register-to-memory with RBS and AI set writes OCOLR unchanged in each of the five output "
+    "formats, measured on an STM32U575")
+{
+  constexpr std::array<std::size_t, 5> bytes_per_pixel{4, 3, 2, 2, 2};
+  for(auto const format : {0u, 1u, 2u, 3u, 4u})
+  {
+    CAPTURE(format);
+    rig const  r;
+    auto const size = 4 * bytes_per_pixel[format];
+    r.write(ocolr, 0x80FF'4020);
+    r.launch(
+        {.mode        = 3,
+         .pixels      = 4,
+         .out_format  = format,
+         .out_address = dest_at,
+         .out_rbs     = true,
+         .out_ai      = true});
+    r.finish();
+    auto const with_bits = r.bytes_at(dest_at, size);
+    r.write(ifcr, all_flags);
+    r.launch({.mode = 3, .pixels = 4, .out_format = format, .out_address = dest_at + 64});
+    r.finish();
+    CHECK(r.bytes_at(dest_at + 64, size) == with_bits);
+    if(format == 0)
+    {
+      CHECK(with_bits == repeated(color_bytes(0x80FF'4020, 4), 4));
+    }
+  }
 }
 
 TEST_CASE("memory-to-memory copies the source bytes of each line, no conversion, five formats")
@@ -1563,7 +1646,9 @@ TEST_CASE("memory-to-memory copies the source bytes of each line, no conversion,
   }
 }
 
-TEST_CASE("memory-to-memory with SB swaps the bytes two by two of each written line, inferred")
+TEST_CASE(
+    "memory-to-memory with SB copies the bytes unswapped, measured on an STM32U575 for RGB565, "
+    "inferred for the other formats")
 {
   rig const  r;
   auto const data = pattern(64);
@@ -1580,12 +1665,26 @@ TEST_CASE("memory-to-memory with SB swaps the bytes two by two of each written l
        .swap        = true});
   r.finish();
   check_done(r);
-  auto swapped = data;
-  for(auto at = 0uz; at < 64; at += 2)
-  {
-    std::swap(swapped[at], swapped[at + 1]);
-  }
-  CHECK(r.bytes_at(dest_at, 64) == swapped);
+  CHECK(r.bytes_at(dest_at, 64) == data);
+  CHECK(r.read(isr) == done_flags);
+}
+
+TEST_CASE("memory-to-memory with SB and an odd pixel count starts and sets no CEIF, inferred")
+{
+  rig const  r;
+  auto const data = pattern(14);
+  r.put(source_at, data);
+  r.launch(
+      {.mode        = 0,
+       .pixels      = 7,
+       .fg_format   = 2,
+       .fg_address  = source_at,
+       .out_format  = 2,
+       .out_address = dest_at,
+       .swap        = true});
+  r.finish();
+  CHECK(r.read(isr) == done_flags);
+  CHECK(r.bytes_at(dest_at, 14) == std::vector<std::byte>(data.begin(), data.begin() + 14));
 }
 
 TEST_CASE("a 4-bit memory-to-memory transfer with an odd OOR in pixels is unsupported")
@@ -2333,7 +2432,9 @@ TEST_CASE("the stopped pixels count the start latency and the line overhead, inf
   }
 }
 
-TEST_CASE("a stop under SB rounds the pixels down to whole byte pairs, RGB888 and 8-bit, inferred")
+TEST_CASE(
+    "a stop under SB rounds RGB888 pixels down to whole byte pairs, a memory-to-memory stop is "
+    "not rounded, inferred")
 {
   {
     rig const  r;
@@ -2387,9 +2488,9 @@ TEST_CASE("a stop under SB rounds the pixels down to whole byte pairs, RGB888 an
          .swap        = true});
     run_cycles(r, first, 3);
     r.write(cr, mode(0) | suspend);
-    auto const whole = swapped(data);
+    auto const whole = data;
     auto       want  = std::vector<std::byte>(16, std::byte{canary_byte});
-    std::copy_n(whole.begin(), 4, want.begin());
+    std::copy_n(whole.begin(), 5, want.begin());
     CHECK(r.bytes_at(dest_at, 16) == want);
     r.write(cr, mode(0));
     r.finish();
@@ -2463,22 +2564,24 @@ TEST_CASE("ABORT clears a START that stays set for an unsupported offset and log
   CHECK(r.logged.size() == 1);
 }
 
-TEST_CASE("the watermark sets TWIF with the write of line LW counted from 0, inferred")
+TEST_CASE(
+    "the watermark sets TWIF with the line LW counted from 1, never for LW 0 or above NL, "
+    "measured, the model sets it with the write of that line, the chip later")
 {
-  for(auto const mark : {0u, 1u, 3u, 4u, 65535u})
+  for(auto const mark : {0u, 1u, 3u, 4u, 5u, 65535u})
   {
     CAPTURE(mark);
-    rig const r;
-    r.write(lwr, mark);
+    rig const  r;
     auto const first = prefilled(
         r, {.mode        = 3,
             .control     = enable_of(twif) | enable_of(tcif),
             .pixels      = 16,
             .lines       = 4,
+            .watermark   = mark,
             .out_address = dest_at});
-    if(mark < 4)
+    if(mark >= 1 and mark <= 4)
     {
-      auto const due = first + cycles_ps(16 * (mark + 1), reset_hclk_hz);
+      auto const due = first + cycles_ps(16 * mark, reset_hclk_hz);
       r.run_to(due - cycles_ps(1, reset_hclk_hz));
       CHECK((r.read(isr) & twif) == 0);
       CHECK_FALSE(r.line());
@@ -2487,12 +2590,32 @@ TEST_CASE("the watermark sets TWIF with the write of line LW counted from 0, inf
       CHECK(r.line());
       CHECK(r.f.pending(irq_number));
       r.write(ifcr, twif);
-      CHECK(r.line() == (mark == 3));
+      CHECK(r.line() == (mark == 4));
     }
     r.finish();
     CHECK(r.read(isr) == tcif);
     CHECK((r.read(cr) & start) == 0);
   }
+}
+
+TEST_CASE("with the reset LW 0 a register-to-memory and a memory-to-memory transfer never set TWIF")
+{
+  rig const r;
+  r.put(dest_at + 0x1000, pattern(4 * 64));
+  r.write(ocolr, color);
+  r.launch({.mode = 3, .pixels = 16, .lines = 4, .watermark = 0, .out_address = dest_at});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
+  r.write(ifcr, all_flags);
+  r.launch(
+      {.mode        = 0,
+       .pixels      = 16,
+       .lines       = 4,
+       .watermark   = 0,
+       .fg_address  = dest_at + 0x1000,
+       .out_address = dest_at});
+  r.finish();
+  CHECK(r.read(isr) == tcif);
 }
 
 TEST_CASE("a line that fails to write does not set TWIF, inferred")
@@ -2969,7 +3092,7 @@ struct firmware_rig
 
 TEST_CASE(
     "the LL firmware fills, converts, blends, loads an L8 CLUT and converts through it to the "
-    "bytes and checksums of the engine, TWIF of the reset LW accepted")
+    "bytes and checksums of the engine, TWIF clear at the reset LW 0")
 {
   firmware_rig const r;
   r.enter("polled");
@@ -3042,11 +3165,11 @@ TEST_CASE(
   CHECK(r.area("l8_out", indexed.size()) == indexed);
   CHECK(r.word("sums", 4) == fnv(indexed));
 
-  CHECK(r.word("flags", 0) == done_flags);
-  CHECK(r.word("flags", 1) == done_flags);
-  CHECK(r.word("flags", 2) == done_flags);
+  CHECK(r.word("flags", 0) == tcif);
+  CHECK(r.word("flags", 1) == tcif);
+  CHECK(r.word("flags", 2) == tcif);
   CHECK(r.word("flags", 3) == ctcif);
-  CHECK(r.word("flags", 4) == done_flags);
+  CHECK(r.word("flags", 4) == tcif);
   CHECK(r.register_word(isr) == 0);
 }
 
@@ -3061,13 +3184,13 @@ TEST_CASE("the polled fill of the LL firmware ends at start_latency + NL * line_
 }
 
 TEST_CASE(
-    "the LL firmware takes TWIF with the write of line LW and the end of the fill as a second "
-    "interrupt, inferred")
+    "the LL firmware takes TWIF with the line LW counted from 1 and the end of the fill as a "
+    "second interrupt, the model's instant is the write of the line")
 {
   firmware_rig const r;
   r.enter("interrupt");
-  auto const started   = r.run_to_launch();
-  auto const watermark = started + cycles_ps(fill_due_cycles(watermark_line + 1), reset_hclk_hz);
+  auto const started       = r.run_to_launch();
+  auto const watermark     = started + cycles_ps(fill_due_cycles(watermark_line), reset_hclk_hz);
   auto const lines_written = [&] {
     auto const bytes = r.area("partial565", std::size_t{area_width} * 2 * area_height);
     auto       lines = 0u;
@@ -3078,9 +3201,9 @@ TEST_CASE(
     return lines;
   };
   CHECK((r.run_to_time(watermark - cycles_ps(1, reset_hclk_hz)) & twif) == 0);
-  CHECK(lines_written() == watermark_line);
+  CHECK(lines_written() == watermark_line - 1);
   CHECK((r.run_to_time(watermark) & twif) != 0);
-  CHECK(lines_written() == watermark_line + 1);
+  CHECK(lines_written() == watermark_line);
   r.run();
   CHECK(r.word("irq_count") == 2);
   CHECK(r.word("irq_flags", 0) == twif);
@@ -3102,7 +3225,7 @@ TEST_CASE("the LL firmware suspends a fill, finds it frozen and resumes it to th
   CHECK(r.word("frozen_after") == written);
   CHECK((r.word("frozen_control") & (start | suspend)) == (start | suspend));
   CHECK((r.word("frozen_flags") & tcif) == 0);
-  CHECK(r.word("resumed_flags") == done_flags);
+  CHECK(r.word("resumed_flags") == tcif);
   CHECK(r.word("resumed_sum") == fnv(fill_expected(area_height)));
   CHECK((r.register_word(cr) & (start | suspend)) == 0);
 }

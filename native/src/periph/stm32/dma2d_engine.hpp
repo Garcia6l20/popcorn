@@ -54,8 +54,11 @@ struct rounding
   bool am_product_floor{true};
   /** @brief Narrowing of an 8-bit channel drops the low bits, otherwise rounds to nearest. */
   bool narrow_truncates{true};
-  /** @brief Pixel the blender produces when the output alpha is zero. */
-  std::uint32_t zero_alpha_out{0};
+  /**
+   * @brief Pixel the blender produces when the output alpha is zero, measured on an STM32U575 for
+   *        a foreground of alpha 0 over a background of alpha 0 and for mode 4 with `AI`.
+   */
+  std::uint32_t zero_alpha_out{0x00FFFFFF};
 };
 
 /** @brief A CLUT that holds 256 zero entries, the default of a layer with a direct format. */
@@ -363,10 +366,11 @@ inline void put16(std::span<std::byte> dst, std::size_t i, std::uint32_t v)
  * 4-bit formats @p first_pixel selects the nibble through its parity. The steps are: look up or
  * expand, `RBS`, then `AI` on the pixel alpha and `ALPHA`, then `AM`.
  *
- * Inferred: the order of those steps, `AI` also inverting the opaque alpha of a format without an
- * alpha channel and of a 24-bit CLUT entry, the alpha of an AL44 or AL88 pixel coming from the
- * pixel with RGB from the CLUT, the AL44 CLUT index being the `L` nibble, and the 4-bit alpha of
- * A4 and AL44 widening by replication.
+ * Inferred: the order of those steps and `AI` also inverting the opaque alpha of a 24-bit CLUT
+ * entry. Measured on an STM32U575: `AI` inverting the opaque alpha of a format without an alpha
+ * channel, the alpha of an AL44 or AL88 pixel coming from the pixel with RGB from the CLUT, the
+ * AL44 CLUT index being the `L` nibble, and the 4-bit alpha of A4 and AL44 widening by
+ * replication.
  * @throws std::length_error when @p src is shorter than the pixels need, @p argb is untouched.
  * @throws std::invalid_argument for a value of `l.fmt` outside 0 to 10, @p argb is untouched.
  */
@@ -524,7 +528,9 @@ void encode_line(sink const& s, std::span<std::uint32_t const> argb, std::span<s
  * @brief Fills @p dst with whole pixels of the `DMA2D_OCOLR` word @p ocolr in the output format.
  *
  * @p ocolr is laid out as the format: `0xAARRGGBB`, `0xRRGGBB`, or a 16-bit pixel in the low half.
- * `RBS` swaps its R and B fields, `AI` inverts its alpha bits, `SB` swaps the bytes written.
+ * `RBS` swaps its R and B fields, `AI` inverts its alpha bits, `SB` swaps the bytes written. The
+ * DMA2D register-to-memory transfer passes `RBS` and `AI` false, the chip writes `OCOLR` as it
+ * stands, measured on an STM32U575.
  * A trailing partial pixel of @p dst stays.
  * @throws std::invalid_argument when `SB` is set and the whole pixels take an odd byte count,
  * @p dst is untouched. A whole line with an odd `PL` under `SB` is a configuration error, RM0456

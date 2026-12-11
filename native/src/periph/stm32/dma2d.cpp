@@ -13,7 +13,6 @@
 #include <expected>
 #include <format>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -310,11 +309,6 @@ constexpr auto ps_of(std::uint64_t cycles, std::uint32_t hz) -> std::uint64_t
       (static_cast<unsigned __int128>(cycles) * ps_per_second + hz - 1) / hz);
 }
 
-constexpr auto copy_granule(unsigned bits, bool swap_bytes) -> std::uint32_t
-{
-  return swap_bytes ? std::lcm(16u, bits) / bits : 1u;
-}
-
 struct layer_regs
 {
   reg_ref   memory;
@@ -372,17 +366,22 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        line is read and the destination line written at that completion, so a read of the
  *        destination between two events sees the earlier lines only. Line addresses advance by the
  *        line bytes plus `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
- *        Register-to-memory writes `OCOLR` in the `OPFCCR` format with `RBS` and `AI`.
- *        Memory-to-memory copies the source bytes unchanged, `SB` swaps them two by two in the
- *        written line, inferred. When the last line has been written START, ABORT and SUSP clear
- *        and `TCIF` sets. `TWIF` sets with the write of line `LW`, counted from 0 and never for
- *        `LW` of `NL` or more, inferred, so the reset `LW` of 0 sets it with the first line of
- *        every transfer. A written ABORT clears START, ABORT and SUSP with no `TCIF`. A written
- *        SUSP freezes the elapsed cycles until it is cleared and START ends at the last line as if
- *        the transfer had started later by the time suspended. At an ABORT and at a SUSP the pixels
- *        of the current line the elapsed cycles cover, `elapsed * PL / line_cycles` rounded down,
- *        are written, rounded down to a count whose bytes pair whole under `SB` (2 pixels for
- *        RGB888 and for 8-bit pixels, 4 for 4-bit) and in memory-to-memory to whole bytes,
+ *        Register-to-memory writes `OCOLR` in the `OPFCCR` format as written, `RBS` and `AI` do not
+ *        apply there while they apply in the PFC mode 1, measured on an STM32U575, RM0456 19.3.8
+ *        says otherwise, and `SB` swaps the bytes written, inferred. `RBS` and `AI` of the output
+ *        stage of the blend modes 2, 4 and 5 are inferred. Memory-to-memory copies the source bytes
+ *        unchanged and `SB` has no effect there, measured on an STM32U575 for 16 RGB565 pixels and
+ *        inferred for the other formats, so a `SB` configuration the PFC modes refuse does not set
+ *        `CEIF`, inferred. When the last line has been written START, ABORT and SUSP clear and
+ *        `TCIF` sets. `TWIF` sets with the line `LW` counted from 1, never for an `LW` of 0 or
+ *        above `NL`, and with the last line for `LW` = `NL`, measured on an STM32U575. The model
+ *        sets it with the write of the line `LW`, the board sets it later, see the deviations. A
+ *        written ABORT clears START and ABORT with no `TCIF`, measured on an STM32U575, and SUSP
+ *        too, inferred. A written SUSP freezes the elapsed cycles until it is cleared and START
+ *        ends at the last line as if the transfer had started later by the time suspended. At an
+ *        ABORT and at a SUSP the pixels of the current line the elapsed cycles cover, `elapsed * PL
+ *        / line_cycles` rounded down, are written, rounded down to a count whose bytes pair whole
+ *        under `SB` in the PFC modes (2 pixels for RGB888) and in memory-to-memory to whole bytes,
  *        inferred. Resuming writes the rest of the line at its end, inferred. ABORT or SUSP written
  *        while no START is set stay set, a START that then passes the check aborts at once with
  *        ABORT and starts suspended with SUSP, inferred. A refused access of either block call, an
@@ -399,18 +398,20 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  *        Modes 1, 2, 4 and 5 convert each line. A fetched layer expands to ARGB8888 with `RBS`,
  *        then `AI` on its alpha and on `ALPHA`, then `AM`, in that order, inferred. `AM` replaces
- *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, inferred. Mode 1 writes
- *        that layer. Modes 2, 4 and 5 blend the foreground over the background with both divisions
- *        of the blend equation rounded down and the pixel 0 when the output alpha is 0, inferred,
- *        and the layer that fetches nothing in modes 4 and 5 is the pixel of its `xxCOLR` with
- *        alpha 0xFF, `RBS`, `AI`, `AM` and `ALPHA` of that layer applied and its `CM` ignored,
- *        inferred. The output pixel narrows to the `OPFCCR` format by dropping the low bits,
- *        inferred, with `RBS` and `AI` applied first and `SB` after. The foreground, the background
- *        and the output each follow their own `xxOR` and format, `PL` and `NL` are shared, and a
- *        line is read from every fetched layer before it is written, so an output that overlaps a
- *        source sees the lines written before it, inferred. A line stopped by SUSP reads the rest
- *        of its sources when it resumes, so an overlapping output sees the stopped prefix,
- *        inferred.
+ *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, measured on an
+ *        STM32U575. Mode 1 writes that layer. Modes 2, 4 and 5 blend the foreground over the
+ *        background with both divisions of the blend equation rounded down and the pixel 0x00FFFFFF
+ *        when the output alpha is 0, measured on an STM32U575 for a foreground of alpha 0 over a
+ *        background of alpha 0 and for mode 4 with `AI`, the colors of the layers varied. The layer
+ *        that fetches nothing in modes 4 and 5 is the pixel of its `xxCOLR` with alpha 0xFF, `RBS`,
+ *        `AI`, `AM` and `ALPHA` of that layer applied, measured on an STM32U575, and its `CM`
+ *        ignored, inferred. The output pixel narrows to the `OPFCCR` format by dropping the low
+ *        bits, with `RBS` and `AI` applied first and `SB` after, in the PFC mode 1, measured on an
+ *        STM32U575, in the blend modes inferred. The foreground, the background and the output each
+ *        follow their own `xxOR` and format, `PL` and `NL` are shared, and a line is read from
+ *        every fetched layer before it is written, so an output that overlaps a source sees the
+ *        lines written before it, inferred. A line stopped by SUSP reads the rest of its sources
+ *        when it resumes, so an overlapping output sees the stopped prefix, inferred.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -438,31 +439,35 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  *        A fetched layer with an L8, AL44, AL88 or L4 format looks its pixels up in the CLUT of
  *        its own bank, the foreground in `FGCLUT` and the background in `BGCLUT`, an index above
- *        `CS` reading the entry stored, inferred.
+ *        `CS` reading the entry stored, measured on an STM32U575.
  *
  *        `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800, their first word is the
  *        register of that name. A 32-bit access reaches their words. A byte or half-word write of
  *        the CPU or a DMA is dropped and a read returns the stored lanes, each logs one warning and
- *        raises model_error under strict_peripherals, inferred. They read 0 after every reset, an
- *        RCC reset of `DMA2DRST` included, inferred. An RCC reset of `DMA2DRST` returns the
- *        registers, the flags and the CLUT words to their reset values.
+ *        raises model_error under strict_peripherals, inferred. They keep their words over an RCC
+ *        reset of `DMA2DRST`, measured on an STM32U575 in 20 of 20 repeats for both banks. A system
+ *        reset of every kind keeps them, inferred, the board record names no kind. A power-on and a
+ *        brown-out reset clear them to 0, a stand-in for the undefined SRAM content of the chip,
+ *        inferred. An RCC reset of `DMA2DRST` returns the registers and the flags to their reset
+ *        values.
  *
  *        A START in `FGPFCCR` or `BGPFCCR` that passes the check loads `CS + 1` entries from
  *        `xxCMAR` into the CLUT of that bank, 4 bytes each for `CCM` 0 and 3 bytes each, blue
  *        first, for `CCM` 1. The table is read with one block call at the end of the loading, the
  *        DMA master attributes of a transfer, and a 24-bit entry is stored with alpha 0xFF,
- *        inferred. The loading ends `start_latency` plus the words of the table times the cycles
- *        per word and the dead time, plus `line_overhead`, HCLK cycles after START, as one line of
- *        a transfer, inferred. It then sets `CTCIF`, clears START and raises `DMA2D_IRQn` with
- *        `CTCIE`. A refused access of the block call sets `TEIF` instead and no `CTCIF`, the
- *        entries wholly before the refused access stay stored, inferred. A table that leaves the
- *        32-bit space sets `TEIF` and stores no entry, inferred. ABORT and SUSP of `CR` act on a
- *        loading as on a transfer. At either the entries the elapsed cycles cover,
- *        `elapsed * entries / line_cycles` rounded down, are stored. An abort sets no `CTCIF` and
- *        clears START of the bank, ABORT and SUSP, a suspend freezes the elapsed cycles,
- *        inferred. An ABORT stored while idle aborts a CLUT START that passes the check at once
- *        and stores no entry, a SUSP stored while idle starts it suspended, inferred. A data
- *        START refused as busy clears SUSP and releases a suspended loading, inferred.
+ *        measured on an STM32U575 through an L8 pixel into ARGB8888. The loading ends
+ *        `start_latency` plus the words of the table times the cycles per word and the dead time,
+ *        plus `line_overhead`, HCLK cycles after START, as one line of a transfer, inferred. It
+ *        then sets `CTCIF`, clears START and raises `DMA2D_IRQn` with `CTCIE`. A refused access of
+ *        the block call sets `TEIF` instead and no `CTCIF`, the entries wholly before the refused
+ *        access stay stored, inferred. A table that leaves the 32-bit space sets `TEIF` and stores
+ *        no entry, inferred. ABORT and SUSP of `CR` act on a loading as on a transfer. At either
+ *        the entries the elapsed cycles cover, `elapsed * entries / line_cycles` rounded down, are
+ *        stored. An abort sets no `CTCIF` and clears START of the bank, ABORT and SUSP, a suspend
+ *        freezes the elapsed cycles, inferred. An ABORT stored while idle aborts a CLUT START that
+ *        passes the check at once and stores no entry, a SUSP stored while idle starts it
+ *        suspended, inferred. A data START refused as busy clears SUSP and releases a suspended
+ *        loading, inferred.
  *
  *        RM0456 19.3.13 makes the CLUT inaccessible to the CPU while a transfer that uses it runs
  *        and 19.3.16 lists a CLUT access during a loading or a transfer as the `CAEIF` case. An
@@ -480,14 +485,18 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *   register encoding of RM0456 19.5.1.
  * - A fetched layer in ARGB8888, RGB888, RGB565, ARGB1555, ARGB4444, L8, AL44, AL88, L4, A8 or A4
  *   expands to ARGB8888. The output is ARGB8888, RGB888, RGB565, ARGB1555 or ARGB4444 and narrows
- *   by dropping the low bits of each channel, inferred. `RBS` and `AI` of `OPFCCR` apply before the
- *   narrowing and `SB` after it, inferred.
- * - Register-to-memory writes `OCOLR` in the `OPFCCR` format, `RBS` swapping its R and B fields and
- *   `AI` inverting its alpha, RM0456 19.3.8.
- * - Memory-to-memory copies the source bytes unchanged and `SB` swaps them two by two in the
- *   written line, inferred.
- * - The fixed layer of mode 4 and 5 is the pixel of its color register with alpha 0xFF, its `CM`
- *   is ignored and `RBS`, `AI`, `AM` and `ALPHA` of that layer apply, inferred.
+ *   by dropping the low bits of each channel, measured on an STM32U575. `RBS` and `AI` of `OPFCCR`
+ *   apply before the narrowing and `SB` after it in the PFC mode 1, measured on an STM32U575, and
+ *   in the blend modes 2, 4 and 5, inferred.
+ * - Register-to-memory writes `OCOLR` in the `OPFCCR` format as written, `RBS` and `AI` do not
+ *   apply, measured on an STM32U575, RM0456 19.3.8 says they swap its R and B fields and invert
+ *   its alpha. `SB` swaps the bytes written, inferred.
+ * - Memory-to-memory copies the source bytes unchanged, `SB` has no effect, measured on an
+ *   STM32U575 for 16 RGB565 pixels and inferred for the other formats. A `SB` configuration that
+ *   the alignment check of the PFC modes refuses starts and sets no `CEIF`, inferred.
+ * - The fixed layer of mode 4 and 5 is the pixel of its color register with alpha 0xFF, and `RBS`,
+ *   `AI`, `AM` and `ALPHA` of that layer apply, measured on an STM32U575. Its `CM` is ignored,
+ *   inferred.
  * - A memory-to-memory START of a 4-bit format with an odd `OOR` in pixels logs one warning and
  *   leaves START set with no line scheduled until ABORT or a reset clears it. Under
  *   strict_peripherals it raises model_error and leaves START clear. While START is set the CLUT
@@ -513,41 +522,49 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  * @group u5 rule "Conversion and rounding"
  * - A fetched layer applies `RBS`, then `AI` on its alpha and on `ALPHA`, then `AM`, in that
- *   order, inferred. `AI` also inverts the opaque alpha of a format with no alpha channel and of a
- *   24-bit CLUT entry, inferred.
- * - `AM` 2 takes the product `alpha * ALPHA / 255` rounded down, inferred. `AM` 3 of a fetched
- *   layer, or of the fixed layer of mode 4 and 5, sets `CEIF` at START, inferred.
+ *   order, inferred. `AI` also inverts the opaque alpha of a format with no alpha channel,
+ *   measured on an STM32U575, and of a 24-bit CLUT entry, inferred.
+ * - `AM` 2 takes the product `alpha * ALPHA / 255` rounded down, measured on an STM32U575. `AM` 3
+ *   of a fetched layer, or of the fixed layer of mode 4 and 5, sets `CEIF` at START, inferred.
  * - The blend of RM0456 19.3.13 rounds the division of the alpha product and the division of each
- *   channel down, as the manual says. An output alpha of 0 gives the pixel 0, inferred.
- * - The alpha of A4 and AL44 widens by replication, inferred. An AL44 or AL88 pixel takes its alpha
- *   from the pixel and its color from the CLUT, and an AL44 index is the `L` nibble, inferred.
- * - A pixel index above `CS` reads the entry stored, inferred. A 24-bit CLUT entry is stored with
- *   alpha 0xFF, inferred.
+ *   channel down, measured on an STM32U575. An output alpha of 0 gives the pixel 0x00FFFFFF,
+ *   measured on an STM32U575 for a foreground of alpha 0 over a background of alpha 0, 16 of 16
+ *   pixels with varied colors, and for mode 4 with `AI`, 2 of 16 pixels. RM0456 does not describe
+ *   the division by an output alpha of 0.
+ * - The alpha of A4 and AL44 widens by replication, measured on an STM32U575 into ARGB8888. An AL44
+ *   pixel takes its color from the CLUT, its index is the `L` nibble and its alpha comes from the
+ *   pixel, measured on an STM32U575. An AL88 pixel takes its color from the CLUT and its alpha from
+ *   the pixel, measured on an STM32U575.
+ * - A pixel index above `CS` reads the entry stored, measured on an STM32U575. A 24-bit CLUT entry
+ *   is stored with alpha 0xFF, measured on an STM32U575 through an L8 pixel into ARGB8888.
  * - An RGB888 pixel and a 24-bit CLUT entry need byte alignment, inferred.
  *
  * @group u5 rule "Abort, suspend and watermark"
  * - ABORT and SUSP write the pixels of the current line that the elapsed cycles cover,
  *   `elapsed * PL / line_cycles` rounded down. The count rounds down to a whole byte pair under
- *   `SB`, 2 pixels for RGB888 and 8-bit pixels and 4 for 4-bit pixels, and in memory-to-memory to
- *   whole bytes, inferred.
- * - A written ABORT clears START, ABORT and SUSP with no `TCIF`, and wins over SUSP in one write,
- *   inferred. A written SUSP freezes the elapsed cycles, the transfer ends later by the time
- *   suspended and the rest of the stopped line is written at its end, inferred. A line stopped by
- *   SUSP reads the rest of its sources when it resumes, so an overlapping output sees the stopped
- *   prefix, inferred.
+ *   `SB` in the PFC modes, 2 pixels for RGB888, and in memory-to-memory to whole bytes, inferred.
+ * - A written ABORT clears START and ABORT with no `TCIF`, measured on an STM32U575. It clears
+ *   SUSP too and wins over SUSP in one write, inferred. A written SUSP reads back START and SUSP
+ *   set, measured on an STM32U575, and freezes the elapsed cycles, the transfer ends later by the
+ *   time suspended and the rest of the stopped line is written at its end, inferred. A line stopped
+ *   by SUSP reads the rest of its sources when it resumes, so an overlapping output sees the
+ *   stopped prefix, inferred.
  * - ABORT or SUSP written while no START is set stay set. A START that passes the check aborts at
  *   once with ABORT set and starts suspended with SUSP set, inferred.
  * - A stopped prefix that reaches a refused address ends the transfer with `TEIF`, START and SUSP
  *   cleared, inferred.
- * - `TWIF` sets with the write of line `LW` counted from 0, never for an `LW` of `NL` or more,
- *   inferred. The reset `LW` of 0 sets `TWIF` with the first line of every transfer, whatever
- *   `TWIE` says, inferred.
+ * - `TWIF` sets with the line `LW` counted from 1, never for an `LW` of 0 or above `NL`, and with
+ *   the last line for `LW` = `NL`, measured on an STM32U575 with `NL` 4 and `LW` 0 to 5. The model
+ *   sets it with the write of the line `LW`, the board sets it later, see the deviations.
  *
  * @group u5 rule "CLUT"
  * - `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800. A 32-bit access reaches a word.
  *   A byte or half-word write is dropped and a read returns the stored lanes, each logs one
  *   warning and raises model_error under strict_peripherals, inferred.
- * - The CLUT words read 0 after every reset, an RCC reset of `DMA2DRST` included, inferred.
+ * - The CLUT words keep their values over an RCC reset of `DMA2DRST`, measured on an STM32U575 in
+ *   20 of 20 repeats for both banks. A system reset of every kind keeps them, inferred, the board
+ *   record names no kind. A power-on and a brown-out reset clear them to 0, a stand-in for the
+ *   undefined SRAM content of the chip, inferred.
  * - A START in `xxPFCCR` that passes the check loads `CS + 1` entries from `xxCMAR`, 4 bytes each
  *   for `CCM` 0 and 3 bytes each, blue first, for `CCM` 1. It sets `CTCIF` and clears START at the
  *   end. A refused table access sets `TEIF` and no `CTCIF`, and the entries wholly before the
@@ -588,6 +605,12 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *   inferred.
  * - The cycle count is the throughput of one word per cycle, an upper bound that a real master
  *   loses to arbitration, inferred.
+ * - ABORT and SUSP write whole bursts of 32 bytes at about 1.6 bytes per cycle on the chip for a
+ *   128 pixel ARGB8888 line, 32 bytes at 20 cycles and 448 at 300, measured on an STM32U575 at 4
+ *   MHz. The model writes 2 bytes per cycle at pixel granularity.
+ * - `TWIF` rises on the chip 0 to 27 cycles after the end of the line `LW` for an `LW` below `NL`
+ *   and with `TCIF` for `LW` = `NL`, measured on an STM32U575 at 4 MHz. The model sets it with the
+ *   write of the line.
  * - `PWR_CR2.DMA2DRAMPDS` set to 1 loses the DMA2D SRAM content in Stop modes, RM0456 10.10.2. The
  *   CLUT keeps its content across Stop whatever the bit says, inferred.
  *
@@ -688,7 +711,7 @@ private:
       std::string      what);
   void               set_flag(field_ref flag);
   void               update_interrupt();
-  void               restore_reset_values();
+  void               restore_reset_values(bool keep_clut);
   void               store_clut(std::uint32_t index, std::uint32_t value);
   [[nodiscard]] auto clut_read(std::uint32_t offset, std::uint8_t size, access_ctx access)
       -> std::expected<std::uint32_t, bus_error>;
@@ -1029,8 +1052,9 @@ auto dma2d_model::read_layer(layer_regs const& layer) const -> layer_config
 
 auto dma2d_model::read_transfer() const -> transfer_config
 {
+  auto const mode = get(regs_, mode_);
   return {
-      .mode           = get(regs_, mode_),
+      .mode           = mode,
       .byte_offsets   = get(regs_, byte_offsets_) != 0,
       .pixels         = get(regs_, pixels_),
       .lines          = get(regs_, line_count_),
@@ -1040,9 +1064,9 @@ auto dma2d_model::read_transfer() const -> transfer_config
       .output_address = regs_.peek(output_memory_.offset),
       .output_offset  = regs_.peek(output_offset_.offset) & 0xFFFFu,
       .output_color   = regs_.peek(output_color_.offset),
-      .output_rbs     = get(regs_, output_rbs_) != 0,
-      .output_ai      = get(regs_, output_ai_) != 0,
-      .swap_bytes     = get(regs_, swap_bytes_) != 0};
+      .output_rbs     = get(regs_, output_rbs_) != 0 and mode != register_fill,
+      .output_ai      = get(regs_, output_ai_) != 0 and mode != register_fill,
+      .swap_bytes     = get(regs_, swap_bytes_) != 0 and mode != memory_to_memory};
 }
 
 void dma2d_model::set_flag(field_ref flag)
@@ -1260,7 +1284,7 @@ void dma2d_model::on_event(std::uint32_t kind, std::uint64_t payload)
     end_transfer(error_flag_);
     return;
   }
-  if(state_.line == get(regs_, watermark_line_))
+  if(state_.line + 1 == get(regs_, watermark_line_))
   {
     set_flag(watermark_flag_);
   }
@@ -1313,10 +1337,6 @@ auto dma2d_model::move_span(transfer_config const& transfer, std::uint32_t from,
     if(not source or not ctx_.services.read_block(*source + from, line_buffer_, attrs))
     {
       return false;
-    }
-    if(transfer.swap_bytes)
-    {
-      pix::swap_pairs(line_buffer_);
     }
   }
   else if(transfer.mode == register_fill)
@@ -1413,11 +1433,7 @@ auto dma2d_model::stopped_bytes(transfer_config const& transfer) const -> std::u
                        ? transfer.pixels
                        : static_cast<std::uint32_t>(into * transfer.pixels / state_.line_len);
   auto const bits  = output_bits(transfer);
-  if(transfer.mode == memory_to_memory)
-  {
-    count -= count % copy_granule(bits, transfer.swap_bytes);
-  }
-  else
+  if(transfer.mode != memory_to_memory)
   {
     count -= count % pix::stop_granule(output_sink(transfer));
   }
@@ -1676,17 +1692,17 @@ void dma2d_model::flags_cleared(std::uint32_t, std::uint32_t now)
   update_interrupt();
 }
 
-void dma2d_model::reset(register_file&, reset_kind)
+void dma2d_model::reset(register_file&, reset_kind kind)
 {
-  restore_reset_values();
+  restore_reset_values(kind != reset_kind::power_on and kind != reset_kind::brown_out);
 }
 
 void dma2d_model::on_bus_reset()
 {
-  restore_reset_values();
+  restore_reset_values(true);
 }
 
-void dma2d_model::restore_reset_values()
+void dma2d_model::restore_reset_values(bool keep_clut)
 {
   for(auto const& name : claims())
   {
@@ -1696,11 +1712,14 @@ void dma2d_model::restore_reset_values()
       regs_.poke(reg(name).offset, describe(name).reset);
     }
   }
-  state_.clut.fill(0);
-  drop_transfer();
-  for(auto const& window : clut_window_)
+  if(not keep_clut)
   {
-    regs_.poke(window.offset, 0);
+    state_.clut.fill(0);
+  }
+  drop_transfer();
+  for(auto bank = 0u; bank < clut_banks; ++bank)
+  {
+    regs_.poke(clut_window_[bank].offset, state_.clut[bank * clut_bank_words]);
   }
   update_interrupt();
 }
