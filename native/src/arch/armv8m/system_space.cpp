@@ -27,6 +27,7 @@ constexpr std::uint32_t ccr_v7_writable =
 constexpr std::uint32_t rbar_valid              = 1u << 4;
 constexpr std::uint32_t scr_writable            = (1u << 1) | (1u << 2) | (1u << 4);
 constexpr std::uint32_t vtor_writable           = 0xffff'ff80;
+constexpr std::uint32_t id_pfr1_index           = 1;
 constexpr std::uint32_t syst_calib              = 0x4000'0000;
 constexpr std::uint32_t cpacr_writable          = 0x00f0'0000;
 constexpr std::uint32_t dwt_numcomp             = 4u << 28;
@@ -529,7 +530,11 @@ auto system_space::read_scs(std::uint32_t offset, security view) const -> std::u
   }
   if(in(offset, 0xd40, 0xd7c))
   {
-    return core_.profile_.ids[(offset - 0xd40) / 4];
+    auto const index = (offset - 0xd40) / 4;
+    auto const word  = core_.profile_.ids[index];
+    return index == id_pfr1_index and not core_.trustzone()
+             ? word & ~core_.profile_.id_pfr1_security
+             : word;
   }
   if(in(offset, 0xf40, 0xf48))
   {

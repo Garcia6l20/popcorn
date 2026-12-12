@@ -40,6 +40,16 @@
  * neither word of the crossing D register. A load takes the same fault and leaves its register
  * unchanged, as on silicon.
  *
+ * @group u5,h5 rule "ID_PFR1 follows TrustZone"
+ * On a Cortex-M33 ID_PFR1, 0xE000ED44, reads 0x200 with TrustZone off and 0x210 with TrustZone on,
+ * the Security field, bits 7:4, being 0b0000 or 0b0001. 0x200 is measured on an STM32U575
+ * NUCLEO-U575ZI-Q and an STM32H573I-DK, both with TZEN 0, read through the debugger with the core
+ * halted, 3 runs each. The TZEN 1 value 0x210 is inferred from DDI0553B D1.2.141, where 0b0001
+ * means "Security Extension implemented" and 0b0011 adds the state handling instructions VSCCLRM,
+ * CLRM, FPCXT access and the disabling of SG Thread mode re-entrancy. The Cortex-M33 TRM r1p0
+ * gives 0b0011 in the note of Table 3-1 and 0b0001 in footnote 3 of Table 3-2. With TrustZone on
+ * the other ID words read as with it off, inferred.
+ *
  * @group all deviation "Stop time of a time bound"
  * A run bounded in virtual time stops at the first instruction whose time is at or past the
  * bound, since time advances in whole core instruction periods. The stop is up to one core period

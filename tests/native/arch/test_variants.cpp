@@ -163,6 +163,16 @@ TEST_CASE("CM4 opens a Thumb engine on the M4 model without MCLASS, CPUIDs by pa
   }
 }
 
+TEST_CASE("ID_PFR1 reads 0x200 on M4, M7 and M3, which have no TrustZone")
+{
+  for(auto const& v : {cm4, cm7, cm3})
+  {
+    CAPTURE(v.cpu);
+    auto f = booted("exceptions", v);
+    CHECK(f.target->mem().read(0xE000'ED44, 4) == 0x0000'0200u);
+  }
+}
+
 TEST_CASE("the exception firmware logs the same sequence on M4 and M7, and without FP on M3")
 {
   auto const reference = exceptions_log(nullptr);
