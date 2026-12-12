@@ -472,6 +472,11 @@ template <typename Signal> struct bus_gate
  *   inferred, and an option-byte load sets OBLRSTF with PINRSTF there, inferred. The STM32H5
  *   lists no option byte loader reset in RM0481 11.3.2 and reloads its option bytes with no reset,
  *   RM0481 7.4.2, so it sets no reset flag for it.
+ * - SRAM1, SRAM2 and, on the STM32U5 and STM32H5, SRAM3 keep their content over a software reset
+ *   and an NRST pin reset, measured with the option bytes as delivered on an STM32U575
+ *   NUCLEO-U575ZI-Q and an STM32H573I-DK with 50 resets of each kind and a marker in each SRAM read
+ *   back every time, 150 of 150, and on an STM32L476 NUCLEO-L476RG with 50 resets of each kind and
+ *   a marker in SRAM1 and SRAM2, SRAM2 not erased by a reset, 2026-12-08.
  *
  * @group u5,h5 rule "TrustZone"
  * - TrustZone: an RCC bit shared by several peripherals is Secure while any of them is, on the

@@ -184,11 +184,12 @@ model. Firmware and DMA accesses follow other rules:
   `ITM_ITCTRL` is ignored, the TRM says "Invalid user mode writes to the ITM registers are
   discarded". An unprivileged read of any other ITM offset reads 0 and a write to one is ignored,
   with no BusFault, measured at three offsets on the STM32U575 and at seven on the STM32L476,
-  inferred for the other cores. The DBGMCU is at
-  0xE0044000 on the STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, and the privilege rule for it is inferred
-  from the bus rule, the reference manuals name none. The STM32H5 DBGMCU is at 0x44024000 for the
-  CPU, outside the bus, and takes unprivileged access. A DMA, debugger or host access is not
-  subject to the rule.
+  inferred for the other cores. The DBGMCU is at 0xE0044000 on the STM32U5 and 0xE0042000 on the
+  STM32L1 and STM32L4. An unprivileged read of it faults, measured at three offsets on the
+  STM32U575 and two on the STM32L476, 50 of 50 each, the reference manuals name no rule, and the
+  STM32L1 takes the rule, inferred. The STM32H5 DBGMCU is at 0x44024000 for the CPU, outside the
+  bus, and takes unprivileged access, inferred. A DMA, debugger or host access is not subject to
+  the rule.
 - A privileged firmware access to a TPIU register the core serves reads and writes it, with no
   warning. A DMA access to it, a byte or halfword access and every other TPIU offset, `PSCR`,
   `CLAIMSET` and `CLAIMCLR` included, follow the next rule.

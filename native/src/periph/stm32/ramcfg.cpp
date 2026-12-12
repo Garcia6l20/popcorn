@@ -291,6 +291,9 @@ struct group_refs
  *   the end of the erase and then lands, measured on an STM32H573IIKxQ, 2026-11-17.
  *
  * @group u5,h5 note "Measured"
+ * - SRAM1, SRAM2 and SRAM3 keep their content over a software reset and an NRST pin reset with the
+ *   option bytes as delivered, measured on an STM32U575ZITxQ and an STM32H573IIKxQ with 50 resets
+ *   of each kind and a marker in each SRAM read back every time, 150 of 150, 2026-12-08.
  * - The erase of SRAM2 zeroes all 64 KB, ends after N cycles for N words with SRAMBUSY and SRAMER
  *   set meanwhile, and a GPDMA write during it lands after the zeroing and is kept. A CPU read
  *   during it returns 0 at once. Measured on an STM32U575ZITxQ and an STM32H573IIKxQ, 2026-11-17.

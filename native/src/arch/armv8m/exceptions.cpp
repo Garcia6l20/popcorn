@@ -55,9 +55,12 @@
  *   DDI0553B B8.2. The ITM, DWT, FPB and SCS blocks apply it in the system space. The TPIU, the
  *   ETM, the CTI, the ROM tables and the DBGMCU where it sits in the bus, 0xE0044000 on the
  *   STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, apply it at any offset, size and register
- *   the model serves or not, with no model warning. The privilege rule for the DBGMCU is
- *   inferred, the reference manuals name none. The STM32H5 DBGMCU at 0x44024000 is outside the
- *   bus. A DMA, debugger or host access is not subject to the rule.
+ *   the model serves or not, with no model warning. The DBGMCU faults for an unprivileged read,
+ *   measured at 0xE0044000, 0xE0044004 and 0xE0044100 on an STM32U575 and at 0xE0042000 and
+ *   0xE0042004 on an STM32L476, 50 of 50 each, 2026-12-08, the reference manuals name no rule. The
+ *   STM32L1 DBGMCU takes the rule, inferred. The STM32H5 DBGMCU at 0x44024000 is outside the bus
+ *   and takes unprivileged access, inferred. A DMA, debugger or host access is not subject to the
+ *   rule.
  * - STIR takes an unprivileged write when `CCR.USERSETMPEND` of the access's security state is
  *   set. The 32 ITM stimulus ports, the ITM trace enable and the ITM ID registers take
  *   unprivileged access, an unprivileged write to ITM_TPR, ITM_TCR or ITM_LAR is ignored, and an

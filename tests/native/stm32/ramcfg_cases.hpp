@@ -936,14 +936,17 @@ TEST_CASE("the delivery option values erase no SRAM at a system reset and a load
   auto const&               spec = b.spec;
   b.fill(spec.sram1_start, 0x2000, 0xA5A5'A5A5);
   b.fill(spec.sram2_start, 0x10000, 0xA5A5'A5A5);
+  b.fill(spec.sram3_start, 0x2000, 0xA5A5'A5A5);
   b.reset();
   CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+  CHECK(b.word(spec.sram3_start) == 0xA5A5'A5A5);
   for(auto const kind :
       {popcorn::reset_kind::software, popcorn::reset_kind::pin, popcorn::reset_kind::watchdog})
   {
     b.reset(kind);
     CHECK(b.word(spec.sram1_start) == 0xA5A5'A5A5);
     CHECK(b.word(spec.sram2_start) == 0xA5A5'A5A5);
+    CHECK(b.word(spec.sram3_start) == 0xA5A5'A5A5);
     CHECK(b.read(2, "ISR") == 0);
   }
 }
