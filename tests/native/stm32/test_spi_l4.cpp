@@ -41,6 +41,7 @@ using popcorn::testing::sym;
 
 constexpr std::string_view firmware  = "l476_l4_rcc_ll";
 constexpr address          spi1      = 0x4001'3000;
+constexpr address          spi3      = 0x4000'3C00;
 constexpr address          cr1       = 0x00;
 constexpr address          cr2       = 0x04;
 constexpr address          sr        = 0x08;
@@ -194,20 +195,28 @@ struct rig
   std::unique_ptr<stm32_fixture>    f;
   std::vector<core::log_record>     logged;
   core::hook_handle                 sink;
+  std::string                       unit;
+  address                           base;
 
   rig(rig const&)                    = delete;
   auto operator=(rig const&) -> rig& = delete;
 
-  explicit rig(bool strict = false, part_description const& desc = l476rc(), bool target = false)
+  explicit rig(
+      bool                    strict = false,
+      part_description const& desc   = l476rc(),
+      bool                    target = false,
+      std::string_view        which  = "SPI1",
+      address                 at     = spi1)
+      : unit{which}, base{at}
   {
     stm32::board board{};
     if(target)
     {
-      board.spi_controllers["SPI1"] = controller;
+      board.spi_controllers[unit] = controller;
     }
     else
     {
-      board.spi["SPI1"].push_back({.device = device});
+      board.spi[unit].push_back({.device = device});
     }
     auto options               = popcorn::testing::stm32_options();
     options.models             = stm32::factories(board, desc);
@@ -224,7 +233,7 @@ struct rig
     f->set("pc", sym(firmware, "idle"));
     sink = f->target->add_log_sink(
         [this](core::log_record const& record) { logged.push_back(record); });
-    write(spi1 + cr2, ds(8) | ssoe);
+    write(base + cr2, ds(8) | ssoe);
   }
 
   [[nodiscard]] auto read(address at) const -> std::uint32_t
@@ -260,7 +269,7 @@ struct rig
 
   [[nodiscard]] auto port() const -> periph::spi_controller_port&
   {
-    auto* const found = dynamic_cast<periph::spi_controller_port*>(f->target->model("SPI1"));
+    auto* const found = dynamic_cast<periph::spi_controller_port*>(f->target->model(unit));
     REQUIRE(found != nullptr);
     return *found;
   }
@@ -295,7 +304,7 @@ struct rig
   {
     auto const& units = f->target->description().peripherals;
     auto const  found =
-        std::ranges::find(units, std::string_view{"SPI1"}, &popcorn::peripheral_desc::name);
+        std::ranges::find(units, std::string_view{unit}, &popcorn::peripheral_desc::name);
     REQUIRE(found != units.end());
     auto const owner   = static_cast<std::uint32_t>(found - units.begin());
     auto const pending = f->target->snapshot().data().events.pending;
@@ -456,7 +465,9 @@ TEST_CASE("RM0351 Figure 466: a 16-bit write sends two DS 8 frames, FRXTH 0 read
   CHECK(frlvl(r.read(spi1 + sr)) == 0);
 }
 
-TEST_CASE("inferred: a 32-bit DR write and read pack two DS 8 frames as the 16-bit access does")
+TEST_CASE(
+    "a 32-bit DR write packs two DS 8 frames as the 16-bit access does, measured on an STM32L476, "
+    "the 32-bit read inferred")
 {
   rig r;
   popcorn::testing::enable_clocks(
@@ -536,6 +547,84 @@ TEST_CASE("RM0351 42.4.10: TXE is 1 up to 2 bytes queued, FTLVL reads 11 at 3 an
     CHECK((r.read(spi1 + sr) & txe) == (index < 2 ? txe : 0));
     CHECK(ftlvl(r.read(spi1 + sr)) == std::min(index + 1, 3u));
   }
+}
+
+TEST_CASE(
+    "a byte write to DR + 1 after a 32-bit write raises FTLVL from 2 to 3, measured on an "
+    "STM32L476 NUCLEO-L476RG")
+{
+  rig r;
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB2ENR", "SPI1EN"}
+  });
+  r.write(spi1 + cr1, master);
+  r.cpu_write(spi1 + dr, 0x4433'2211);
+  CHECK(ftlvl(r.read(spi1 + sr)) == 2);
+  r.cpu_write(spi1 + dr + 1, 0xAB, 1);
+  CHECK(ftlvl(r.read(spi1 + sr)) == 3);
+  CHECK((r.read(spi1 + sr) & txe) == 0);
+  SUBCASE("inferred: the byte pushed is the byte written, the frames sent are 0x11, 0x22, 0xAB")
+  {
+    r.write(spi1 + cr1, master | spe);
+    r.idle_to(r.now_ps() + 4 * frame_ps(8));
+    CHECK(r.device->outs == std::vector<std::uint32_t>{0x11, 0x22, 0xAB});
+    CHECK(ftlvl(r.read(spi1 + sr)) == 0);
+  }
+}
+
+TEST_CASE(
+    "inferred: a byte write to DR + 1, DR + 2 and DR + 3 pushes the byte written until the TXFIFO "
+    "is full, then the write is dropped whole and logged once")
+{
+  rig r;
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB2ENR", "SPI1EN"}
+  });
+  r.write(spi1 + cr1, master);
+  constexpr std::array<address, 5> lanes{1, 2, 3, 1, 2};
+  for(std::uint32_t index = 0; index < lanes.size(); ++index)
+  {
+    CAPTURE(index);
+    r.cpu_write(spi1 + dr + lanes[index], 0x10 + index, 1);
+    CHECK(ftlvl(r.read(spi1 + sr)) == std::min(index + 1, 3u));
+  }
+  CHECK(r.warnings("does not fit the 4-byte TXFIFO") == 1);
+  r.write(spi1 + cr1, master | spe);
+  r.idle_to(r.now_ps() + 5 * frame_ps(8));
+  CHECK(r.device->outs == std::vector<std::uint32_t>{0x10, 0x11, 0x12, 0x13});
+}
+
+TEST_CASE("inferred: a half-word write to DR + 2 pushes nothing")
+{
+  rig r;
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB2ENR", "SPI1EN"}
+  });
+  r.write(spi1 + cr1, master | spe);
+  r.cpu_write(spi1 + dr + 2, 0x4433, 2);
+  CHECK(ftlvl(r.read(spi1 + sr)) == 0);
+  CHECK_FALSE(r.frame_due().has_value());
+  CHECK(r.device->outs.empty());
+}
+
+TEST_CASE("inferred: a byte write to DR + 1 on SPI3 pushes one byte as on SPI1")
+{
+  rig r{false, l476rc(), false, "SPI3", spi3};
+  popcorn::testing::enable_clocks(
+      *r.f->target, {
+                        {"APB1ENR1", "SPI3EN"}
+  });
+  r.write(spi3 + cr1, master);
+  r.cpu_write(spi3 + dr, 0x4433'2211);
+  CHECK(ftlvl(r.read(spi3 + sr)) == 2);
+  r.cpu_write(spi3 + dr + 1, 0xAB, 1);
+  CHECK(ftlvl(r.read(spi3 + sr)) == 3);
+  r.write(spi3 + cr1, master | spe);
+  r.idle_to(r.now_ps() + 4 * frame_ps(8, 1));
+  CHECK(r.device->outs == std::vector<std::uint32_t>{0x11, 0x22, 0xAB});
 }
 
 TEST_CASE("inferred: a byte write to a full TXFIFO is dropped, logged once")
@@ -785,7 +874,7 @@ TEST_CASE("RM0351 42.4.10 note: controller receive-only keeps BSY 1 in RXONLY an
   CHECK((r.read(spi1 + sr) & bsy) == bsy);
 }
 
-TEST_CASE("inferred: a read of an empty RXFIFO slot returns 0, DR + 1 moves no FIFO byte")
+TEST_CASE("inferred: a read of an empty RXFIFO slot returns 0, a byte read at DR + 1 pops no byte")
 {
   rig r;
   popcorn::testing::enable_clocks(
@@ -794,9 +883,6 @@ TEST_CASE("inferred: a read of an empty RXFIFO slot returns 0, DR + 1 moves no F
   });
   r.write(spi1 + cr2, ds(8) | ssoe | frxth);
   r.write(spi1 + cr1, master | spe);
-  r.cpu_write(spi1 + dr + 1, 0x77, 1);
-  CHECK(ftlvl(r.read(spi1 + sr)) == 0);
-  CHECK_FALSE(r.frame_due().has_value());
   r.cpu_write(spi1 + dr, 0x5A, 1);
   r.idle_to(r.now_ps() + frame_ps(8) + 1);
   static_cast<void>(r.cpu_read(spi1 + dr + 1, 1));

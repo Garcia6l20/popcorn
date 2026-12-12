@@ -872,7 +872,7 @@ TEST_CASE("RM0481 11.8.46: every reset kind leaves its own RCC_RSR flag, RMVF cl
       write(f, "RCC_RSR", peek(f, "RCC_RSR") | lsb_of("RCC_RSR", "RMVF"));
       CHECK(peek(f, "RCC_RSR") == 0);
       f.target->reset(reset_kind::software);
-      CHECK(peek(f, "RCC_RSR") == lsb_of("RCC_RSR", "SFTRSTF"));
+      CHECK(peek(f, "RCC_RSR") == (lsb_of("RCC_RSR", "SFTRSTF") | lsb_of("RCC_RSR", "PINRSTF")));
     }
   }
 }
@@ -885,14 +885,14 @@ TEST_CASE("RM0481 11.8.46: every machine reset kind sets exactly its own RCC_RSR
     std::array<std::string_view, 2> flags;
   };
   constexpr auto rows  = std::to_array<row>({
-      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {}                    },
+      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {}                     },
   });
   constexpr auto names = std::to_array<std::string_view>(
       {"BORRSTF", "PINRSTF", "SFTRSTF", "IWDGRSTF", "WWDGRSTF", "LPWRRSTF"});
@@ -917,6 +917,24 @@ TEST_CASE(
   auto f = idle_fixture();
   CHECK(f.field("RCC", "RCC_RSR", "BORRSTF") == 1);
   CHECK(f.field("RCC", "RCC_RSR", "PINRSTF") == 1);
+}
+
+TEST_CASE(
+    "RM0481 Table 118, measured on an STM32H573: a software reset sets SFTRSTF and PINRSTF, a pin "
+    "reset keeps both")
+{
+  auto       f   = idle_fixture();
+  auto const sft = lsb_of("RCC_RSR", "SFTRSTF");
+  auto const pin = lsb_of("RCC_RSR", "PINRSTF");
+  auto const rmv = lsb_of("RCC_RSR", "RMVF");
+  write(f, "RCC_RSR", peek(f, "RCC_RSR") | rmv);
+  f.target->reset(reset_kind::software);
+  CHECK(peek(f, "RCC_RSR") == (sft | pin));
+  CHECK(f.field("RCC", "RCC_RSR", "BORRSTF") == 0);
+  f.target->reset(reset_kind::pin);
+  CHECK(peek(f, "RCC_RSR") == (sft | pin));
+  write(f, "RCC_RSR", peek(f, "RCC_RSR") | rmv);
+  CHECK(peek(f, "RCC_RSR") == 0);
 }
 
 TEST_CASE("RM0481 11.8.1: the oscillator driving SYSCLK stays on, with no log record")
@@ -2158,6 +2176,111 @@ auto booted_on_pll1(core::machine_options options) -> stm32_fixture
   f.set("pc", popcorn::testing::sym("h573_rcc_ll", "idle"));
   return f;
 }
+}
+
+TEST_CASE(
+    "RM0481 11.8.7, measured on an STM32H573I-DK: PLLxVCOSEL keeps its value on a write while PLLx "
+    "is on and ready, on PLL1, PLL2 and PLL3")
+{
+  for(unsigned pll = 1; pll <= 3; ++pll)
+  {
+    CAPTURE(pll);
+    auto                          f = idle_fixture(strict_options(false));
+    std::vector<core::log_record> logged;
+    auto const                    sink =
+        f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+    auto const config = std::format("RCC_PLL{}CFGR", pll);
+    auto const vcosel = std::format("PLL{}VCOSEL", pll);
+    auto const enable = std::format("PLL{}PEN", pll);
+    set_range(f, 3);
+    configure_pll(f, pll, 0, 16, 225, {.p = 7, .q = 7, .r = 7}, 0);
+    set(f, "RCC_CR", std::format("PLL{}ON", pll), 1);
+    idle_until(f, delay);
+    REQUIRE(f.field("RCC", "RCC_CR", std::format("PLL{}RDY", pll)) == 1);
+    set(f, config, vcosel, 1);
+    CHECK(f.field("RCC", config, vcosel) == 0);
+    write(f, config, peek(f, config) | lsb_of(config, vcosel) | lsb_of(config, enable));
+    CHECK(f.field("RCC", config, vcosel) == 0);
+    CHECK(f.field("RCC", config, enable) == 1);
+    CHECK(messages_with(logged, "outside its limits") == 0);
+    auto& regs = f.target->peripheral("RCC");
+    regs.poke(offset_of(config), peek(f, config) | lsb_of(config, vcosel));
+    CHECK(f.field("RCC", config, vcosel) == 1);
+  }
+}
+
+TEST_CASE(
+    "RM0481 11.8.7, inferred: PLLxVCOSEL keeps its value while PLLx is ready with PLLxON clear, a "
+    "poke state, and takes it with its own limits table once the PLL is off")
+{
+  for(unsigned pll = 1; pll <= 3; ++pll)
+  {
+    CAPTURE(pll);
+    auto                          f = idle_fixture(strict_options(false));
+    std::vector<core::log_record> logged;
+    auto const                    sink =
+        f.target->add_log_sink([&](core::log_record const& record) { logged.push_back(record); });
+    auto const config = std::format("RCC_PLL{}CFGR", pll);
+    auto const vcosel = std::format("PLL{}VCOSEL", pll);
+    auto const on     = std::format("PLL{}ON", pll);
+    auto const ready  = std::format("PLL{}RDY", pll);
+    set_range(f, 3);
+    configure_pll(f, pll, 0, 16, 225, {.p = 7, .q = 7, .r = 7}, 0);
+    set(f, "RCC_CR", on, 1);
+    idle_until(f, delay);
+    REQUIRE(f.field("RCC", "RCC_CR", ready) == 1);
+    auto& regs = f.target->peripheral("RCC");
+    regs.poke(offset_of("RCC_CR"), peek(f, "RCC_CR") & ~lsb_of("RCC_CR", on));
+    REQUIRE(f.field("RCC", "RCC_CR", on) == 0);
+    REQUIRE(f.field("RCC", "RCC_CR", ready) == 1);
+    set(f, config, vcosel, 1);
+    CHECK(f.field("RCC", config, vcosel) == 0);
+    regs.poke(offset_of("RCC_CR"), peek(f, "RCC_CR") & ~lsb_of("RCC_CR", ready));
+    set(f, config, vcosel, 1);
+    CHECK(f.field("RCC", config, vcosel) == 1);
+    CHECK(messages_with(logged, "outside its limits") == 0);
+    set(f, "RCC_CR", on, 1);
+    idle_until(f, delay);
+    CHECK(f.field("RCC", "RCC_CR", ready) == 1);
+    CHECK(messages_with(logged, "outside its limits") == 1);
+  }
+}
+
+TEST_CASE(
+    "RM0481 11.8.7, inferred: PLLxVCOSEL keeps its value on a write while PLLxON is set and "
+    "PLLxRDY is not")
+{
+  for(unsigned pll = 1; pll <= 3; ++pll)
+  {
+    CAPTURE(pll);
+    auto f = idle_fixture(strict_options(false));
+    set_range(f, 3);
+    configure_pll(f, pll, 0, 16, 225, {.p = 7, .q = 7, .r = 7}, 0);
+    auto const config = std::format("RCC_PLL{}CFGR", pll);
+    auto const vcosel = std::format("PLL{}VCOSEL", pll);
+    set(f, "RCC_CR", std::format("PLL{}ON", pll), 1);
+    REQUIRE(f.field("RCC", "RCC_CR", std::format("PLL{}RDY", pll)) == 0);
+    set(f, config, vcosel, 1);
+    CHECK(f.field("RCC", config, vcosel) == 0);
+  }
+}
+
+TEST_CASE(
+    "RM0481 11.8.7, measured on an STM32H573I-DK: the PLLySRC of an off PLL takes a write while "
+    "another PLL runs, the own PLLxSRC held inferred")
+{
+  auto f = idle_fixture(strict_options(false));
+  set_range(f, 3);
+  configure_pll(f, 1, 0, 16, 225, {.p = 7, .q = 7, .r = 7}, 0);
+  set(f, "RCC_CR", "PLL1ON", 1);
+  idle_until(f, delay);
+  REQUIRE(f.field("RCC", "RCC_CR", "PLL1RDY") == 1);
+  set(f, "RCC_PLL2CFGR", "PLL2SRC", 2);
+  CHECK(f.field("RCC", "RCC_PLL2CFGR", "PLL2SRC") == 2);
+  set(f, "RCC_PLL3CFGR", "PLL3SRC", 3);
+  CHECK(f.field("RCC", "RCC_PLL3CFGR", "PLL3SRC") == 3);
+  set(f, "RCC_PLL1CFGR", "PLL1SRC", 2);
+  CHECK(f.field("RCC", "RCC_PLL1CFGR", "PLL1SRC") == 1);
 }
 
 TEST_CASE("ES0565 2.2.27 H573: a PLL1PEN clear while PLL1P is SYSCLK lands with one warning")

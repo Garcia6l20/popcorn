@@ -47,7 +47,10 @@ constexpr address       source     = 0x2000'2000;
 constexpr address       target     = 0x2000'2400;
 constexpr std::uint32_t en         = 1u << 0;
 constexpr std::uint32_t word_sizes = (2u << 8) | (2u << 10);
-constexpr std::uint64_t latency_ps = 4'000'000'000'000 / 4'000'000;
+constexpr std::uint64_t cycle_ps   = 4'000'000'000'000 / 4'000'000 / 4;
+constexpr std::uint64_t latency_ps = 4 * cycle_ps;
+constexpr std::uint64_t memory_ps  = 6 * cycle_ps;
+constexpr std::uint64_t apb_ps     = 5 * cycle_ps;
 
 constexpr auto ccr(std::uint32_t ch) -> address
 {
@@ -62,7 +65,8 @@ constexpr auto cndtr(std::uint32_t ch) -> address
 class requester final : public popcorn::testing::inert_model, public stm32::dma_requester
 {
 public:
-  requester(periph::model_context& ctx, std::vector<std::string> names) : names_{std::move(names)}
+  requester(periph::model_context& ctx, std::vector<std::string> names)
+      : ctx_{&ctx}, names_{std::move(names)}
   {
     for(auto const& name : names_)
     {
@@ -70,9 +74,25 @@ public:
     }
   }
 
-  std::vector<std::string> acks;
-  std::size_t              calls{};
-  bool                     drop_on_ack = true;
+  void at(std::uint64_t ps, std::string_view name, bool level)
+  {
+    auto const found = std::ranges::find(names_, name);
+    REQUIRE(found != names_.end());
+    ctx_->events.schedule_at(
+        popcorn::vtime{ps}, static_cast<std::uint32_t>(found - names_.begin()), level ? 1 : 0,
+        ctx_->clock);
+  }
+
+  void on_event(std::uint32_t kind, std::uint64_t payload) override
+  {
+    fired.push_back(ctx_->clock.time().ps);
+    signals_[kind].set(payload != 0);
+  }
+
+  std::vector<std::string>   acks;
+  std::vector<std::uint64_t> fired;
+  std::size_t                calls{};
+  bool                       drop_on_ack = true;
 
   void set(std::string_view name, bool level)
   {
@@ -118,6 +138,7 @@ public:
   }
 
 private:
+  periph::model_context*         ctx_;
   std::vector<std::string>       names_;
   std::vector<stm32::dma_signal> signals_;
 };
@@ -605,7 +626,7 @@ TEST_CASE("a held request moves items a whole number of latencies apart at any c
     {
       CAPTURE(index);
       CHECK(seen[index] > seen[index - 1]);
-      CHECK((seen[index] - seen[0]) % latency_ps == 0);
+      CHECK((seen[index] - seen[0]) % memory_ps == 0);
     }
   }
 }
@@ -678,4 +699,885 @@ TEST_CASE("RM0351 11.4.7: EN cannot be set while TEIFx is set and takes effect o
     write(f, dma + ccr(1), mem2mem | word_sizes | en);
     CHECK((read(f, dma + ccr(1)) & en) != 0);
   }
+}
+
+namespace
+{
+constexpr address       tim2_cnt     = 0x4000'0024;
+constexpr address       rcc_cfgr     = 0x4002'1000 + 0x08;
+constexpr std::uint32_t minc_bit     = 1u << 7;
+constexpr std::uint32_t pinc_bit     = 1u << 6;
+constexpr std::uint32_t word_copy    = mem2mem | word_sizes | minc_bit | pinc_bit;
+constexpr std::uint32_t word_stream  = word_sizes | minc_bit | pinc_bit;
+constexpr std::uint32_t transfer_due = 0;
+constexpr std::uint32_t grant_due    = 1;
+
+constexpr auto cpar(std::uint32_t ch) -> address
+{
+  return 0x10 + 20 * (ch - 1);
+}
+
+constexpr auto cmar(std::uint32_t ch) -> address
+{
+  return 0x14 + 20 * (ch - 1);
+}
+
+constexpr auto priority(std::uint32_t level) -> std::uint32_t
+{
+  return level << 12;
+}
+
+void fill_words(stm32_fixture const& f, address at, std::uint32_t tag, std::uint32_t count)
+{
+  for(std::uint32_t index = 0; index < count; ++index)
+  {
+    write(f, at + 4 * index, tag + index);
+  }
+}
+
+void clear_words(stm32_fixture const& f, address at, std::uint32_t count)
+{
+  for(std::uint32_t index = 0; index < count; ++index)
+  {
+    write(f, at + 4 * index, 0);
+  }
+}
+
+auto words(stm32_fixture const& f, address at, std::uint32_t count) -> std::vector<std::uint32_t>
+{
+  std::vector<std::uint32_t> out;
+  for(std::uint32_t index = 0; index < count; ++index)
+  {
+    out.push_back(read(f, at + 4 * index));
+  }
+  return out;
+}
+
+auto run_of(std::uint32_t tag, std::uint32_t first, std::uint32_t last)
+    -> std::vector<std::uint32_t>
+{
+  std::vector<std::uint32_t> out;
+  for(std::uint32_t index = first; index < last; ++index)
+  {
+    out.push_back(tag + index);
+  }
+  return out;
+}
+
+void set_up(
+    stm32_fixture const& f,
+    address              dma,
+    std::uint32_t        ch,
+    address              par,
+    address              mar,
+    std::uint32_t        items)
+{
+  write(f, dma + ccr(ch), 0);
+  write(f, dma + cpar(ch), static_cast<std::uint32_t>(par));
+  write(f, dma + cmar(ch), static_cast<std::uint32_t>(mar));
+  write(f, dma + cndtr(ch), items);
+}
+
+void go(stm32_fixture const& f, address dma, std::uint32_t ch, std::uint32_t control)
+{
+  write(f, dma + ccr(ch), control | en);
+}
+
+auto name_of(address dma) -> std::string
+{
+  return dma == dma1 ? "DMA1" : "DMA2";
+}
+
+auto dues_of(stm32_fixture const& f, std::string_view unit)
+    -> std::vector<std::pair<std::uint32_t, std::uint64_t>>
+{
+  auto const& units = f.target->description().peripherals;
+  auto const  owner = static_cast<std::uint32_t>(
+      std::ranges::find(units, unit, &popcorn::peripheral_desc::name) - units.begin());
+  std::vector<std::pair<std::uint32_t, std::uint64_t>> out;
+  for(auto const& event : f.target->snapshot().data().events.pending)
+  {
+    if(event.id.owner == owner)
+    {
+      out.emplace_back(event.id.kind, event.due_ps);
+    }
+  }
+  return out;
+}
+
+auto timers() -> names_by_unit
+{
+  return {
+      {"TIM2", {"tim2_cc3_dma", "tim2_upd_dma", "tim2_cc1_dma", "tim2_cc2_dma"}}
+  };
+}
+
+auto pacing(double cpi = 1.0) -> core::machine_options
+{
+  auto options = with_requesters(timers());
+  options.cpi  = cpi;
+  return options;
+}
+
+constexpr auto signal_of(std::uint32_t channel) -> std::string_view
+{
+  switch(channel)
+  {
+    case 1:
+      return "tim2_cc3_dma";
+    case 2:
+      return "tim2_upd_dma";
+    case 5:
+      return "tim2_cc1_dma";
+    default:
+      return "tim2_cc2_dma";
+  }
+}
+
+struct pending_request
+{
+  std::uint32_t channel;
+  std::uint32_t level;
+  std::uint64_t cycle;
+};
+
+auto service_order(std::vector<pending_request> const& list, address dma = dma1)
+    -> std::vector<std::uint32_t>
+{
+  auto const f = parked(pacing());
+  popcorn::testing::enable_clocks(
+      *f.target, {
+                     {"AHB1ENR",  "DMA1EN"},
+                     {"AHB1ENR",  "DMA2EN"},
+                     {"APB1ENR1", "TIM2EN"}
+  });
+  auto&      p  = peer(f, "TIM2");
+  auto const t0 = now_ps(f) + 16 * cycle_ps;
+  for(auto const& one : list)
+  {
+    select(f, dma, one.channel, 4);
+    set_up(f, dma, one.channel, tim2_cnt, target + 0x40 * one.channel, 1);
+    go(f, dma, one.channel, word_sizes | priority(one.level));
+    p.at(t0 + one.cycle * cycle_ps, signal_of(one.channel), true);
+  }
+  std::vector<std::uint32_t> order;
+  for(std::uint64_t step = 1; step <= 70; ++step)
+  {
+    idle_to(f, t0 + step * cycle_ps);
+    for(auto const& one : list)
+    {
+      if(read(f, dma + cndtr(one.channel)) == 0 and not std::ranges::contains(order, one.channel))
+      {
+        order.push_back(one.channel);
+      }
+    }
+  }
+  return order;
+}
+
+using order_t = std::vector<std::uint32_t>;
+}
+
+TEST_CASE(
+    "RM0351 11.6.5 and 11.6.6, measured on an STM32L476 2026-12-08: CPAR and CMAR written while "
+    "EN is 1 move the next item and keep the items done")
+{
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    fill_words(f, source + 0x100, 0x200, 8);
+    clear_words(f, target, 8);
+    clear_words(f, target + 0x100, 8);
+    set_up(f, dma, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+    REQUIRE(read(f, dma + cndtr(1)) == 5);
+    write(f, dma + cpar(1), static_cast<std::uint32_t>(source + 0x100));
+    write(f, dma + cmar(1), static_cast<std::uint32_t>(target + 0x100));
+    idle_to(f, t0 + 9 * memory_ps);
+    CHECK(read(f, dma + cndtr(1)) == 0);
+    CHECK(words(f, target, 8) == std::vector<std::uint32_t>{0x100, 0x101, 0x102, 0, 0, 0, 0, 0});
+    CHECK(
+        words(f, target + 0x100, 8)
+        == std::vector<std::uint32_t>{0, 0, 0, 0x203, 0x204, 0x205, 0x206, 0x207});
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.6.5 and 11.6.6, measured on an STM32L476 2026-12-08: a circular channel takes a "
+    "new CPAR in the pass at the same offset and from its first item at the reload")
+{
+  for(auto const& [dma, ch] : {
+          std::pair{dma1, 1u},
+          std::pair{dma2, 3u},
+  })
+  {
+    CAPTURE(dma);
+    auto const f  = parked(with_requesters({
+        {"ADC1", {"adc1_dma"}}
+    }));
+    auto&      p  = peer(f, "ADC1");
+    p.drop_on_ack = false;
+    fill_words(f, source, 0xA0, 4);
+    fill_words(f, source + 0x100, 0xB0, 4);
+    clear_words(f, target, 4);
+    set_up(f, dma, ch, source, target, 4);
+    auto const t0 = now_ps(f);
+    go(f, dma, ch, word_stream | circ_bit);
+    p.set("adc1_dma", true);
+    idle_to(f, t0 + 2 * memory_ps + cycle_ps);
+    write(f, dma + cpar(ch), static_cast<std::uint32_t>(source + 0x100));
+    idle_to(f, t0 + 4 * memory_ps + cycle_ps);
+    CHECK(words(f, target, 4) == std::vector<std::uint32_t>{0xA0, 0xA1, 0xB2, 0xB3});
+    idle_to(f, t0 + 8 * memory_ps + cycle_ps);
+    CHECK(words(f, target, 4) == std::vector<std::uint32_t>{0xB0, 0xB1, 0xB2, 0xB3});
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: a channel disabled at NDT 5 and enabled "
+    "with no CNDTR write resumes at item 4, HTIF keeps the threshold of the count it started")
+{
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    clear_words(f, target, 8);
+    set_up(f, dma, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+    REQUIRE(read(f, dma + cndtr(1)) == 5);
+    write(f, dma + ccr(1), word_copy);
+    idle_to(f, t0 + 7 * memory_ps);
+    REQUIRE(read(f, dma + cndtr(1)) == 5);
+    CHECK((read(f, dma + isr) & (1u << 2)) == 0);
+    auto const t1 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t1 + memory_ps + cycle_ps);
+    CHECK(read(f, dma + cndtr(1)) == 4);
+    CHECK((read(f, dma + isr) & (1u << 2)) != 0);
+    idle_to(f, t1 + 6 * memory_ps);
+    CHECK(read(f, dma + cndtr(1)) == 0);
+    CHECK(words(f, target, 8) == run_of(0x100, 0, 8));
+    CHECK((read(f, dma + isr) & (1u << 1)) != 0);
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.6.5 and 11.6.6, measured on an STM32L476 2026-12-08: CPAR and CMAR written while "
+    "the channel is disabled, then EN with no CNDTR write, continue at the same offset")
+{
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    fill_words(f, source + 0x100, 0x200, 8);
+    clear_words(f, target, 8);
+    clear_words(f, target + 0x100, 8);
+    set_up(f, dma, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+    write(f, dma + ccr(1), word_copy);
+    write(f, dma + cpar(1), static_cast<std::uint32_t>(source + 0x100));
+    write(f, dma + cmar(1), static_cast<std::uint32_t>(target + 0x100));
+    REQUIRE(read(f, dma + cndtr(1)) == 5);
+    auto const t1 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t1 + 6 * memory_ps);
+    CHECK(read(f, dma + cndtr(1)) == 0);
+    CHECK(words(f, target, 8) == std::vector<std::uint32_t>{0x100, 0x101, 0x102, 0, 0, 0, 0, 0});
+    CHECK(
+        words(f, target + 0x100, 8)
+        == std::vector<std::uint32_t>{0, 0, 0, 0x203, 0x204, 0x205, 0x206, 0x207});
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: a CNDTR write while EN is 0, the same "
+    "value included, restarts the pass from the base addresses")
+{
+  for(auto const count : {5u, 3u})
+  {
+    CAPTURE(count);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    clear_words(f, target, 8);
+    set_up(f, dma1, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma1, 1, word_copy);
+    idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+    REQUIRE(read(f, dma1 + cndtr(1)) == 5);
+    write(f, dma1 + ccr(1), word_copy);
+    write(f, dma1 + cndtr(1), count);
+    auto const t1 = now_ps(f);
+    go(f, dma1, 1, word_copy);
+    idle_to(f, t1 + 8 * memory_ps);
+    CHECK(read(f, dma1 + cndtr(1)) == 0);
+    auto expected = run_of(0x100, 0, count);
+    expected.resize(8, 0);
+    CHECK(words(f, target, 8) == expected);
+  }
+}
+
+TEST_CASE("a poke of CMAR takes effect at the next item, nothing is cached")
+{
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    clear_words(f, target, 8);
+    clear_words(f, target + 0x100, 8);
+    set_up(f, dma, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma, 1, word_copy);
+    idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+    f.target->peripheral(name_of(dma)).poke(cmar(1), static_cast<std::uint32_t>(target + 0x100));
+    idle_to(f, t0 + 9 * memory_ps);
+    CHECK(words(f, target, 8) == std::vector<std::uint32_t>{0x100, 0x101, 0x102, 0, 0, 0, 0, 0});
+    CHECK(
+        words(f, target + 0x100, 8)
+        == std::vector<std::uint32_t>{0, 0, 0, 0x103, 0x104, 0x105, 0x106, 0x107});
+  }
+}
+
+TEST_CASE(
+    "a DMA snapshot mid-pass with a transfer in flight resumes at the item it was on, in place "
+    "and serialized")
+{
+  auto const f = parked();
+  fill_words(f, source, 0x100, 8);
+  clear_words(f, target, 8);
+  set_up(f, dma1, 1, source, target, 8);
+  auto const t0 = now_ps(f);
+  go(f, dma1, 1, word_copy);
+  idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 5);
+  auto const saved = f.target->snapshot();
+  idle_to(f, t0 + 9 * memory_ps);
+  auto const result = words(f, target, 8);
+  REQUIRE(result == run_of(0x100, 0, 8));
+  clear_words(f, target, 8);
+  f.target->restore(saved);
+  idle_to(f, t0 + 9 * memory_ps);
+  CHECK(words(f, target, 8) == result);
+  auto other = parked();
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  idle_to(other, t0 + 9 * memory_ps);
+  CHECK(words(other, target, 8) == result);
+  CHECK(read(other, dma1 + cndtr(1)) == 0);
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: of requests waiting together the "
+    "highest PL is granted, the first request is granted at once, a request 5 cycles "
+    "later still waits")
+{
+  for(auto const& [first, second, third] : {
+          std::tuple{1u, 5u, 7u},
+          std::tuple{7u, 5u, 1u},
+  })
+  {
+    CAPTURE(first);
+    CAPTURE(third);
+    for(auto const d : {1u, 2u, 3u, 4u})
+    {
+      CAPTURE(d);
+      CHECK(
+          service_order({
+              {first,  1, 0    },
+              {second, 0, 1    },
+              {third,  3, 1 + d}
+      })
+          == order_t{first, third, second});
+    }
+    for(auto const d : {5u, 8u})
+    {
+      CAPTURE(d);
+      CHECK(
+          service_order({
+              {first,  1, 0    },
+              {second, 0, 1    },
+              {third,  3, 1 + d}
+      })
+          == order_t{first, second, third});
+    }
+    for(auto const d : {1u, 4u, 8u})
+    {
+      CAPTURE(d);
+      CHECK(
+          service_order({
+              {first,  1, 0    },
+              {second, 3, 1    },
+              {third,  0, 1 + d}
+      })
+          == order_t{first, second, third});
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: equal PL by channel number, not by "
+    "arrival, four requests by PL")
+{
+  CHECK(
+      service_order({
+          {1, 1, 0},
+          {5, 1, 1},
+          {7, 1, 3}
+  })
+      == order_t{1, 5, 7});
+  CHECK(
+      service_order({
+          {1, 1, 0},
+          {7, 1, 1},
+          {5, 1, 3}
+  })
+      == order_t{1, 5, 7});
+  for(auto const d : {1u, 2u, 4u})
+  {
+    CAPTURE(d);
+    CHECK(
+        service_order({
+            {1, 1, 0    },
+            {5, 0, 1    },
+            {7, 3, 1 + d},
+            {2, 2, 2 + d}
+    })
+        == order_t{1, 7, 2, 5});
+  }
+  CHECK(
+      service_order({
+          {1, 1, 0 },
+          {5, 0, 1 },
+          {7, 3, 9 },
+          {2, 2, 10}
+  })
+      == order_t{1, 5, 7, 2});
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: an idle controller grants the first "
+    "request at once whatever the PL of the second, 2 cycles later")
+{
+  CHECK(
+      service_order({
+          {1, 0, 0},
+          {5, 3, 2}
+  })
+      == order_t{1, 5});
+  CHECK(
+      service_order({
+          {5, 0, 0},
+          {1, 3, 2}
+  })
+      == order_t{5, 1});
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, inferred: two requests raised at one instant by two events queued before the "
+    "grant, the higher PL is granted whichever was posted first")
+{
+  for(auto const cpi : {1.0, 1.5})
+  {
+    CAPTURE(cpi);
+    auto const f = parked(pacing(cpi));
+    auto&      p = peer(f, "TIM2");
+    popcorn::testing::enable_clocks(
+        *f.target, {
+                       {"AHB1ENR",  "DMA1EN"},
+                       {"APB1ENR1", "TIM2EN"}
+    });
+    for(auto const ch : {1u, 5u})
+    {
+      select(f, dma1, ch, 4);
+      set_up(f, dma1, ch, tim2_cnt, target + 0x40 * ch, 1);
+      go(f, dma1, ch, word_sizes | priority(ch == 1 ? 0 : 3));
+    }
+    auto const period = static_cast<std::uint64_t>(cycle_ps * cpi);
+    auto const t0     = now_ps(f) + 16 * period;
+    p.at(t0, "tim2_cc3_dma", true);
+    p.at(t0, "tim2_cc1_dma", true);
+    auto const queued = f.target->snapshot().data().events.pending;
+    REQUIRE(std::ranges::count(queued, t0, &core::event::due_ps) == 2);
+    idle_to(f, t0 + 2 * period);
+    REQUIRE(p.fired.size() == 2);
+    CHECK(p.fired[0] == p.fired[1]);
+    CHECK(
+        dues_of(f, "DMA1")
+        == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+            {transfer_due, p.fired[0] + apb_ps}
+    });
+    idle_to(f, p.fired[0] + apb_ps + period);
+    CHECK(read(f, dma1 + cndtr(5)) == 0);
+    CHECK(read(f, dma1 + cndtr(1)) == 1);
+    idle_to(f, t0 + 3 * apb_ps);
+    CHECK(read(f, dma1 + cndtr(5)) == 0);
+    CHECK(read(f, dma1 + cndtr(1)) == 0);
+    CHECK((read(f, dma1 + isr) & (1u << 17)) != 0);
+    CHECK((read(f, dma1 + isr) & (1u << 1)) != 0);
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: a paced transfer takes 5 cycles from an "
+    "APB register at 4 MHz with PCLK equal to HCLK and, inferred, 6 from SRAM, due counted from "
+    "the request off the instruction grid")
+{
+  for(auto const cpi : {1.0, 1.5})
+  {
+    for(auto const apb : {true, false})
+    {
+      CAPTURE(cpi);
+      CAPTURE(apb);
+      auto const f = parked(pacing(cpi));
+      auto&      p = peer(f, "TIM2");
+      popcorn::testing::enable_clocks(
+          *f.target, {
+                         {"AHB1ENR",  "DMA1EN"},
+                         {"APB1ENR1", "TIM2EN"}
+      });
+      p.drop_on_ack = false;
+      select(f, dma1, 5, 4);
+      set_up(f, dma1, 5, apb ? tim2_cnt : source, target, 2);
+      go(f, dma1, 5, word_sizes);
+      auto const period = static_cast<std::uint64_t>(cycle_ps * cpi);
+      auto const t0     = now_ps(f) + 16 * period;
+      p.at(t0, "tim2_cc1_dma", true);
+      idle_to(f, t0 + 2 * period);
+      REQUIRE(p.fired.size() == 1);
+      auto const due = p.fired[0] + (apb ? apb_ps : memory_ps);
+      CHECK(
+          dues_of(f, "DMA1")
+          == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+              {transfer_due, due}
+      });
+      if(cpi == 1.5 and apb)
+      {
+        CHECK((due - p.fired[0]) % period != 0);
+      }
+      idle_to(f, due + 2 * period);
+      CHECK(read(f, dma1 + cndtr(5)) == 1);
+      CHECK(
+          dues_of(f, "DMA1")
+          == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+              {transfer_due, due + (apb ? apb_ps : memory_ps)}
+      });
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, inferred: a transfer into an APB register and a memory-to-memory copy from "
+    "one take 5 cycles")
+{
+  for(auto const copy : {false, true})
+  {
+    CAPTURE(copy);
+    auto const f = parked(pacing());
+    auto&      p = peer(f, "TIM2");
+    popcorn::testing::enable_clocks(
+        *f.target, {
+                       {"AHB1ENR",  "DMA1EN"},
+                       {"APB1ENR1", "TIM2EN"}
+    });
+    auto const    t0 = now_ps(f) + 16 * cycle_ps;
+    std::uint64_t stored{};
+    if(copy)
+    {
+      set_up(f, dma1, 1, tim2_cnt, target, 1);
+      idle_to(f, t0);
+      stored = now_ps(f);
+      write(f, dma1 + ccr(1), mem2mem | word_sizes | en);
+    }
+    else
+    {
+      select(f, dma1, 5, 4);
+      set_up(f, dma1, 5, tim2_cnt + 0x34, target, 1);
+      write(f, dma1 + ccr(5), word_sizes | (1u << 4) | en);
+      p.at(t0, "tim2_cc1_dma", true);
+    }
+    idle_to(f, t0 + 2 * cycle_ps);
+    auto const started = copy ? stored : p.fired.at(0);
+    if(copy)
+    {
+      CHECK(stored == t0);
+    }
+    CHECK(
+        dues_of(f, "DMA1")
+        == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+            {transfer_due, started + apb_ps}
+    });
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, inferred: an idle controller forgets the copy it served last, the next copy "
+    "and a requester of lower PL starting together are granted by PL")
+{
+  auto const f = parked(pacing());
+  auto&      p = peer(f, "TIM2");
+  popcorn::testing::enable_clocks(
+      *f.target, {
+                     {"AHB1ENR",  "DMA1EN"},
+                     {"APB1ENR1", "TIM2EN"}
+  });
+  fill_words(f, source, 0x100, 8);
+  select(f, dma1, 5, 4);
+  set_up(f, dma1, 1, source, target, 2);
+  set_up(f, dma1, 5, source, target + 0x400, 1);
+  auto const t0 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | priority(3) | en);
+  idle_to(f, t0 + 3 * memory_ps);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 0);
+  write(f, dma1 + ccr(1), 0);
+  write(f, dma1 + cndtr(1), 2);
+  write(f, dma1 + ccr(5), word_sizes | priority(1) | en);
+  auto const t1 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | priority(3) | en);
+  p.set("tim2_cc1_dma", true);
+  idle_to(f, t1 + memory_ps + cycle_ps);
+  CHECK(read(f, dma1 + cndtr(1)) == 1);
+  CHECK(read(f, dma1 + cndtr(5)) == 1);
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, inferred: the item time counts HCLK cycles at the rate of the grant, 5 and 6 "
+    "cycles at 2 MHz and again at 1 MHz")
+{
+  for(auto const apb : {true, false})
+  {
+    CAPTURE(apb);
+    auto const f = parked(pacing());
+    auto&      p = peer(f, "TIM2");
+    popcorn::testing::enable_clocks(
+        *f.target, {
+                       {"AHB1ENR",  "DMA1EN"},
+                       {"APB1ENR1", "TIM2EN"}
+    });
+    select(f, dma1, 5, 4);
+    set_up(f, dma1, 5, apb ? tim2_cnt : source, target, 2);
+    go(f, dma1, 5, word_sizes);
+    std::uint64_t scale = 1;
+    for(auto const hpre : {0x80u, 0x90u})
+    {
+      scale *= 2;
+      write(f, rcc_cfgr, (read(f, rcc_cfgr) & ~0xF0u) | hpre);
+      idle_to(f, now_ps(f) + 4 * scale * cycle_ps);
+      auto const t0 = now_ps(f) + 16 * scale * cycle_ps;
+      p.at(t0, "tim2_cc1_dma", true);
+      idle_to(f, t0 + 3 * scale * cycle_ps);
+      REQUIRE(p.fired.size() == scale / 2);
+      CHECK(
+          dues_of(f, "DMA1")
+          == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+              {transfer_due, p.fired.back() + (apb ? 5 : 6) * scale * cycle_ps}
+      });
+      idle_to(f, p.fired.back() + 8 * scale * cycle_ps);
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: a memory-to-memory copy of any PL takes "
+    "one item in turn, two copies alternate")
+{
+  for(auto const dma : {dma1, dma2})
+  {
+    CAPTURE(dma);
+    for(auto const long_pl : {3u, 0u})
+    {
+      CAPTURE(long_pl);
+      auto const f = parked();
+      fill_words(f, source, 0x100, 40);
+      set_up(f, dma, 1, source, target, 40);
+      set_up(f, dma, 2, source, target + 0x400, 10);
+      auto const t0 = now_ps(f);
+      write(f, dma + ccr(1), word_copy | priority(long_pl) | en);
+      write(f, dma + ccr(2), word_copy | priority(3 - long_pl) | en);
+      idle_to(f, t0 + 20 * memory_ps + cycle_ps);
+      CHECK(read(f, dma + cndtr(2)) == 0);
+      CHECK(read(f, dma + cndtr(1)) == 30);
+    }
+  }
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, measured on an STM32L476 2026-12-08: a copy of PL 3 does not block requesters "
+    "of PL 1 and 2, each moves an item while the copy runs")
+{
+  auto const f = parked(pacing());
+  auto&      p = peer(f, "TIM2");
+  popcorn::testing::enable_clocks(
+      *f.target, {
+                     {"AHB1ENR",  "DMA1EN"},
+                     {"APB1ENR1", "TIM2EN"}
+  });
+  fill_words(f, source, 0x100, 40);
+  select(f, dma1, 5, 4);
+  select(f, dma1, 7, 4);
+  set_up(f, dma1, 1, source, target, 40);
+  set_up(f, dma1, 5, source, target + 0x400, 1);
+  set_up(f, dma1, 7, source, target + 0x440, 1);
+  auto const t0 = now_ps(f) + 16 * cycle_ps;
+  write(f, dma1 + ccr(1), word_copy | priority(3) | en);
+  write(f, dma1 + ccr(5), word_sizes | priority(1) | en);
+  write(f, dma1 + ccr(7), word_sizes | priority(2) | en);
+  p.at(t0, "tim2_cc1_dma", true);
+  p.at(t0, "tim2_cc2_dma", true);
+  idle_to(f, t0 + 5 * memory_ps);
+  CHECK(read(f, dma1 + cndtr(7)) == 0);
+  CHECK(read(f, dma1 + cndtr(5)) == 0);
+  CHECK(read(f, dma1 + cndtr(1)) > 0);
+}
+
+TEST_CASE(
+    "a DMA snapshot taken between a request and its grant runs the transfer after a restore, in "
+    "place and serialized")
+{
+  auto const f = parked(pacing());
+  auto&      p = peer(f, "TIM2");
+  popcorn::testing::enable_clocks(
+      *f.target, {
+                     {"AHB1ENR",  "DMA1EN"},
+                     {"APB1ENR1", "TIM2EN"}
+  });
+  write(f, source, 0x5A5A'0001u);
+  clear_words(f, target, 1);
+  select(f, dma1, 5, 4);
+  set_up(f, dma1, 5, source, target, 1);
+  go(f, dma1, 5, word_sizes);
+  auto const t0 = now_ps(f);
+  p.set("tim2_cc1_dma", true);
+  REQUIRE(
+      dues_of(f, "DMA1")
+      == std::vector<std::pair<std::uint32_t, std::uint64_t>>{
+          {grant_due, t0}
+  });
+  auto const saved = f.target->snapshot();
+  idle_to(f, t0 + 2 * memory_ps);
+  REQUIRE(read(f, dma1 + cndtr(5)) == 0);
+  REQUIRE(read(f, target) == 0x5A5A'0001u);
+  clear_words(f, target, 1);
+  f.target->restore(saved);
+  idle_to(f, t0 + 2 * memory_ps);
+  CHECK(read(f, dma1 + cndtr(5)) == 0);
+  CHECK(read(f, target) == 0x5A5A'0001u);
+  auto other = parked(pacing());
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  idle_to(other, t0 + 2 * memory_ps);
+  CHECK(read(other, dma1 + cndtr(5)) == 0);
+  CHECK(read(other, target) == 0x5A5A'0001u);
+}
+
+TEST_CASE(
+    "a DMA snapshot taken between two grants of alternating copies keeps the alternation, in "
+    "place and serialized")
+{
+  auto const f = parked();
+  fill_words(f, source, 0x100, 10);
+  set_up(f, dma1, 1, source, target, 10);
+  set_up(f, dma1, 2, source, target + 0x400, 10);
+  auto const t0 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | priority(3) | en);
+  write(f, dma1 + ccr(2), word_copy | en);
+  idle_to(f, t0 + 3 * memory_ps + cycle_ps);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 8);
+  REQUIRE(read(f, dma1 + cndtr(2)) == 9);
+  auto const saved = f.target->snapshot();
+  auto const rest  = [&](stm32_fixture const& g) {
+    idle_to(g, t0 + 4 * memory_ps + cycle_ps);
+    CHECK(read(g, dma1 + cndtr(1)) == 8);
+    CHECK(read(g, dma1 + cndtr(2)) == 8);
+    idle_to(g, t0 + 20 * memory_ps + cycle_ps);
+    CHECK(read(g, dma1 + cndtr(1)) == 0);
+    CHECK(read(g, dma1 + cndtr(2)) == 0);
+  };
+  rest(f);
+  f.target->restore(saved);
+  rest(f);
+  auto other = parked();
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  rest(other);
+}
+
+TEST_CASE(
+    "RM0351 11.4.4, inferred: a poke of CNDTR while EN is clear starts the next pass from the "
+    "base addresses as a write does")
+{
+  for(auto const poke : {false, true})
+  {
+    CAPTURE(poke);
+    auto const f = parked();
+    fill_words(f, source, 0x100, 8);
+    clear_words(f, target, 8);
+    set_up(f, dma1, 1, source, target, 8);
+    auto const t0 = now_ps(f);
+    go(f, dma1, 1, word_copy);
+    idle_to(f, t0 + 9 * memory_ps);
+    REQUIRE(read(f, dma1 + cndtr(1)) == 0);
+    write(f, dma1 + ccr(1), word_copy);
+    clear_words(f, target, 8);
+    if(poke)
+    {
+      f.target->peripheral("DMA1").poke(cndtr(1), 8);
+      f.target->model("DMA1")->on_poked(cndtr(1));
+    }
+    else
+    {
+      write(f, dma1 + cndtr(1), 8);
+    }
+    auto const t1 = now_ps(f);
+    go(f, dma1, 1, word_copy);
+    idle_to(f, t1 + 9 * memory_ps);
+    CHECK(read(f, dma1 + cndtr(1)) == 0);
+    CHECK(words(f, target, 8) == run_of(0x100, 0, 8));
+  }
+}
+
+TEST_CASE(
+    "a DMA snapshot taken while a transfer is in flight keeps the copy served before it, which "
+    "the next grant passes over when that transfer was skipped, in place and serialized")
+{
+  auto const f = parked(pacing());
+  auto&      p = peer(f, "TIM2");
+  popcorn::testing::enable_clocks(
+      *f.target, {
+                     {"AHB1ENR",  "DMA1EN"},
+                     {"APB1ENR1", "TIM2EN"}
+  });
+  fill_words(f, source, 0x100, 20);
+  select(f, dma1, 5, 4);
+  set_up(f, dma1, 1, source, target, 20);
+  set_up(f, dma1, 2, source, target + 0x400, 10);
+  set_up(f, dma1, 5, source, target + 0x800, 1);
+  go(f, dma1, 5, word_sizes | priority(1));
+  auto const t0 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | priority(3) | en);
+  p.set("tim2_cc1_dma", true);
+  idle_to(f, t0 + 7 * cycle_ps);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 19);
+  REQUIRE(read(f, dma1 + cndtr(5)) == 1);
+  auto const saved = f.target->snapshot();
+  auto const rest  = [&](stm32_fixture const& g) {
+    write(g, dma1 + ccr(5), word_sizes | priority(1));
+    write(g, dma1 + ccr(2), word_copy | en);
+    idle_to(g, t0 + 19 * cycle_ps);
+    CHECK(read(g, dma1 + cndtr(5)) == 1);
+    CHECK(read(g, dma1 + cndtr(2)) == 9);
+    CHECK(read(g, dma1 + cndtr(1)) == 19);
+  };
+  rest(f);
+  f.target->restore(saved);
+  rest(f);
+  auto other = parked(pacing());
+  other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
+  rest(other);
 }

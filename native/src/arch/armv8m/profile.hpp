@@ -41,6 +41,15 @@ struct profile
   bool caches;
   /** @brief ID_PFR0 to ID_ISAR5, CLIDR and CTR, 0xE000ED40-0xE000ED7C, from Unicorn's model. */
   std::array<std::uint32_t, 16> ids;
+  /**
+   * @brief Bits of ID_PFR1 that read 0 on a machine without TrustZone, bits 7:4, the Security
+   *        Extension field. 0xF0 on the Cortex-M33, 0 on every other core. A machine with
+   *        TrustZone reads ids[1], 0x210, where bits 7:4 are 0b0001, "Security Extension
+   *        implemented", DDI0553B D1.2.141. That value is inferred. ID_PFR1 reads 0x200 on an
+   *        STM32U575 and an STM32H573 with TZEN 0, measured through the debugger with the core
+   *        halted.
+   */
+  std::uint32_t id_pfr1_security = 0;
 };
 
 /** @brief ID registers of the ARMv7-M Cortex-M3 and Cortex-M4 models. */
@@ -64,23 +73,23 @@ inline constexpr std::array<std::uint32_t, 16> m33_ids{
 /** @brief Every Cortex-M core the module knows, enabled or not. */
 inline constexpr std::array profiles{
     profile{
-            "CM33",    architecture::v8m_main, 0xd21, UC_CPU_ARM_CORTEX_M33, true,  true,  true,  true,  false,
-            m33_ids                                                                                                    },
+            "CM33", architecture::v8m_main, 0xd21, UC_CPU_ARM_CORTEX_M33, true, true, true, true, false,
+            m33_ids, 0xf0},
     profile{
-            "CM4",     architecture::v7m,      0xc24, UC_CPU_ARM_CORTEX_M4,  false, false, true,  false, false,
-            v7m_ids                                                                                                    },
+            "CM4", architecture::v7m, 0xc24, UC_CPU_ARM_CORTEX_M4, false, false, true, false, false,
+            v7m_ids},
     profile{
-            "CM7",     architecture::v7m,      0xc27, UC_CPU_ARM_CORTEX_M7,  false, false, true,  true,  true,
-            m7_ids                                                                                                     },
+            "CM7", architecture::v7m, 0xc27, UC_CPU_ARM_CORTEX_M7, false, false, true, true, true,
+            m7_ids},
     profile{
-            "CM3",     architecture::v7m,      0xc23, UC_CPU_ARM_CORTEX_M3,  false, false, true,  false, false,
-            v7m_ids                                                                                                    },
+            "CM3", architecture::v7m, 0xc23, UC_CPU_ARM_CORTEX_M3, false, false, true, false, false,
+            v7m_ids},
     profile{
-            "CM0",     architecture::v6m,      0xc20, UC_CPU_ARM_CORTEX_M0,  false, false, false, false, false,
-            v7m_ids                                                                                                    },
+            "CM0", architecture::v6m, 0xc20, UC_CPU_ARM_CORTEX_M0, false, false, false, false, false,
+            v7m_ids},
     profile{
-            "CM0PLUS", architecture::v6m,      0xc60, UC_CPU_ARM_CORTEX_M0,  false, false, false, false,
-            false,                                                                                              v7m_ids},
+            "CM0PLUS", architecture::v6m, 0xc60, UC_CPU_ARM_CORTEX_M0, false, false, false, false,
+            false, v7m_ids},
 };
 
 /** @brief Enabled profile of a core name, empty when the module does not implement it. */

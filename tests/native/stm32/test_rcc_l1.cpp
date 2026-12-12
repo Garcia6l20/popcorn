@@ -457,7 +457,9 @@ TEST_CASE("RM0038 6.3.14: a CSR write of 0 keeps the reset flags, RMVF clears th
   CHECK((peek(f, "CSR") & 0xFE00'0000u) == 0);
 }
 
-TEST_CASE("RM0038 6.3.14: every machine reset kind sets exactly its own RCC_CSR flags after RMVF")
+TEST_CASE(
+    "RM0038 6.3.14: every machine reset kind sets exactly its own RCC_CSR flags after RMVF, the "
+    "PINRSTF of every internal kind inferred")
 {
   struct row
   {
@@ -465,14 +467,14 @@ TEST_CASE("RM0038 6.3.14: every machine reset kind sets exactly its own RCC_CSR 
     std::array<std::string_view, 2> flags;
   };
   constexpr auto rows  = std::to_array<row>({
-      {reset_kind::power_on,        {"PORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"PORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {"OBLRSTF", {}}       },
+      {reset_kind::power_on,        {"PORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"PORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {"OBLRSTF", "PINRSTF"} },
   });
   constexpr auto names = std::to_array<std::string_view>(
       {"PORRSTF", "PINRSTF", "SFTRSTF", "IWDGRSTF", "WWDGRSTF", "LPWRRSTF", "OBLRSTF"});

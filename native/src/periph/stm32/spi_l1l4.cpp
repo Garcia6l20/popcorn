@@ -208,16 +208,20 @@ auto kernel_name(peripheral_desc const& desc, spi_l1l4_variant const& variant) -
  *        with a 4-byte TXFIFO and RXFIFO in place of the buffers, RM0351 42.4.9. A frame has
  *        CR2.DS + 1 bits, one byte up to 8 bits, two bytes low byte first above, and a CR2
  *        write of DS 0000 to 0010 stores 0111, RM0351 42.6.2. A DR write pushes one byte at 8
- *        bits and two bytes at 16 or 32 bits, a DR read pops as many, the 32-bit access as the
- *        16-bit one, inferred. A DR write whose bytes do not all fit the TXFIFO is dropped whole
- *        and the stored bytes stay, logged once, model_error under strict_peripherals at the
- *        write, inferred: RM0351 42.4.9 clears TXE above half full because a 16-bit write over
- *        three stored 8-bit frames could cause "possible corruption of 3x 8-bit data frames
- *        already stored in the TXFIFO", and silicon may corrupt them where popcorn keeps them. A
- *        frame starts once the TXFIFO holds its bytes, so with DS above 8 a byte write waits for
- *        the next one, inferred. A DR read returns the oldest two bytes, 0 in an empty slot, and
- *        pops no more than the RXFIFO holds, inferred. Byte accesses to DR + 1 to DR + 3 move
- *        no FIFO byte, inferred. TXE is 1 while the TXFIFO holds 2 bytes or less, RXNE while
+ *        bits and two bytes at 16 or 32 bits. On SPI1 as a controller at DS 8 with SPE 0, an empty
+ *        TXFIFO reads FTLVL 2 after a 32-bit write and 3 after a byte write to DR + 1 then,
+ *        measured on an STM32L476 NUCLEO-L476RG, 2026-12-08. A byte write to DR + 1 to DR + 3
+ *        pushes the one byte written, inferred, as FTLVL reads 3 for 3 bytes and for 4, and a
+ *        half-word write to DR + 2 pushes none, inferred. A DR read pops as many bytes as a write
+ *        pushes, the 32-bit read as the 16-bit one, inferred. A DR write whose bytes do not all fit
+ *        the TXFIFO is dropped whole and the stored bytes stay, logged once, model_error under
+ *        strict_peripherals at the write, inferred: RM0351 42.4.9 clears TXE above half full
+ *        because a 16-bit write over three stored 8-bit frames could cause "possible corruption of
+ *        3x 8-bit data frames already stored in the TXFIFO", and silicon may corrupt them where
+ *        popcorn keeps them. A frame starts once the TXFIFO holds its bytes, so with DS above 8 a
+ *        byte write waits for the next one, inferred. A DR read returns the oldest two bytes, 0 in
+ *        an empty slot, and pops no more than the RXFIFO holds, inferred. Byte reads at DR + 1 to
+ *        DR + 3 pop no byte, inferred. TXE is 1 while the TXFIFO holds 2 bytes or less, RXNE while
  *        the RXFIFO holds 1 byte with CR2.FRXTH 1 or 2 bytes with FRXTH 0, RM0351 42.4.10.
  *        FTLVL and FRLVL give the level up to 3, 11 at 3 bytes and at 4, inferred for FRLVL. A
  *        frame lands with OVR set or too little room is lost and sets OVR, RM0351 42.4.10. BSY
@@ -308,8 +312,12 @@ auto kernel_name(peripheral_desc const& desc, spi_l1l4_variant const& variant) -
  * STM32L4 SPI1 to SPI3, RM0351 section 42, follow the STM32L1 rules above with a 4-byte TXFIFO and
  * RXFIFO and frames of CR2.DS + 1 bits:
  *
- * - A DR write pushes one byte at 8 bits and two bytes at 16 or 32 bits, a DR read pops as many,
- *   the 32-bit access as the 16-bit one, inferred. Byte accesses to DR + 1 to DR + 3 move no FIFO
+ * - A DR write pushes one byte at 8 bits and two bytes at 16 or 32 bits. On SPI1 as a controller at
+ *   DS 8 with SPE 0, an empty TXFIFO reads FTLVL 2 after a 32-bit write and 3 after a byte write to
+ *   DR + 1 then, measured on an STM32L476 NUCLEO-L476RG, 2026-12-08. A byte write to DR + 1, DR + 2
+ *   and DR + 3 pushes the one byte written, inferred, as FTLVL reads 3 for 3 bytes and for 4, and a
+ *   half-word write to DR + 2 pushes none, inferred. A DR read pops as many bytes as a write
+ *   pushes, the 32-bit read as the 16-bit one, inferred. Byte reads at DR + 1 to DR + 3 pop no
  *   byte, inferred.
  * - A DR write whose bytes do not all fit the TXFIFO is dropped whole and the stored bytes stay,
  *   with one `model_warning`, and raises `model_error` under `strict_peripherals`, inferred. RM0351
@@ -729,7 +737,7 @@ void spi_l1l4::queue_tx(std::uint32_t offset, std::uint8_t size, std::uint32_t v
 {
   if(fifo_)
   {
-    if(offset != data_.offset)
+    if(offset != data_.offset and size != 1)
     {
       return;
     }

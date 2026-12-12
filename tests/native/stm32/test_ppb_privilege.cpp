@@ -296,7 +296,7 @@ TEST_CASE(
     for(auto const& block : blocks)
     {
       CAPTURE(block.name);
-      auto const at = block.start + 0x308;
+      auto const at = block.start + 0x30c;
       auto const unprivileged =
           services.read(at, 4, bus_attrs{.by = initiator::cpu, .privileged = false});
       REQUIRE_FALSE(unprivileged.has_value());

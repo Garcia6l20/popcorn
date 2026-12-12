@@ -51,6 +51,25 @@ struct dma_l1l4_variant
    * @brief Whether `EN` cannot be set while the channel's `TEIFx` is set, RM0351 11.4.7.
    */
   bool error_blocks_enable = false;
+  /**
+   * @brief Whether a CPU read of a requester's data register made while its request level is
+   *        high, with no channel enabled for it, leaves one pending request that the next
+   *        enable serves. Measured on an STM32L476 with the USART receive request.
+   */
+  bool stale_request = false;
+  /**
+   * @brief HCLK cycles one transfer takes when its source or target is in `apb_windows`.
+   *        Measured on an STM32L476 for a paced transfer from an APB register at 4 MHz with PCLK
+   *        equal to HCLK, RM0351 gives none. The split by endpoint is inferred.
+   */
+  std::uint8_t item_cycles_apb = 4;
+  /** @brief HCLK cycles one transfer takes with neither endpoint in `apb_windows`. */
+  std::uint8_t item_cycles_other = 4;
+  /**
+   * @brief Whether the channel served last is passed over at the next grant while it copies
+   *        memory to memory and another channel is ready, RM0351 11.4.4.
+   */
+  bool memory_copy_yields = false;
 };
 
 /**
@@ -170,7 +189,11 @@ inline constexpr dma_l1l4_variant l4_dma1{
     .selection_register  = "CSELR",
     .word_only           = true,
     .config_locked       = true,
-    .error_blocks_enable = true};
+    .error_blocks_enable = true,
+    .stale_request       = true,
+    .item_cycles_apb     = 5,
+    .item_cycles_other   = 6,
+    .memory_copy_yields  = true};
 /** @brief STM32L47x/L48x DMA2, as DMA1 with its own table. */
 inline constexpr dma_l1l4_variant l4_dma2{
     .channels            = 7,
@@ -179,7 +202,11 @@ inline constexpr dma_l1l4_variant l4_dma2{
     .selection_register  = "CSELR",
     .word_only           = true,
     .config_locked       = true,
-    .error_blocks_enable = true};
+    .error_blocks_enable = true,
+    .stale_request       = true,
+    .item_cycles_apb     = 5,
+    .item_cycles_other   = 6,
+    .memory_copy_yields  = true};
 
 /**
  * @brief Factory of the classic channel DMA model, RM0038 section 11.

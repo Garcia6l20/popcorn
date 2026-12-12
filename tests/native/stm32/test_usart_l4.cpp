@@ -1,5 +1,6 @@
 #include "../support/inert_model.hpp"
 #include "stm32_fixture.hpp"
+#include "usart_rx_dma.hpp"
 
 #include <popcorn/core/errors.hpp>
 #include <popcorn/core/log.hpp>
@@ -795,6 +796,8 @@ void pin_locked(unit const& one, locked_field const& entry)
     t.cpu(cr1, ue);
     CHECK(t.read(cr1) == (mask | ue));
     t.cpu(cr1, 0);
+    CHECK(t.read(cr1) == mask);
+    t.cpu(cr1, 0);
     CHECK(t.read(cr1) == 0);
     return;
   }
@@ -843,10 +846,10 @@ TEST_CASE("RM0351 40.8.1 to 40.8.4: UART4 holds its UE-locked fields with UE 1")
   t.cpu(brr, 0x45);
   t.cpu(cr1, ue);
   t.cpu(brr, 0x90);
-  CHECK(t.read(brr) == 0x45);
+  CHECK(t.read(brr) == 0x90);
 }
 
-TEST_CASE("RM0351 40.8.4 and 41.7.4: BRR holds with UE 1 on USART2 and LPUART1")
+TEST_CASE("BRR is stored with UE 1 on USART2 and LPUART1, measured on an STM32L476")
 {
   for(auto const& one : {units[0], units[2]})
   {
@@ -855,10 +858,11 @@ TEST_CASE("RM0351 40.8.4 and 41.7.4: BRR holds with UE 1 on USART2 and LPUART1")
     t.cpu(brr, 0x345);
     t.cpu(cr1, ue);
     t.cpu(brr, 0x400);
-    CHECK(t.read(brr) == 0x345);
-    t.cpu(cr1, 0);
-    t.cpu(brr, 0x400);
     CHECK(t.read(brr) == 0x400);
+    CHECK(t.lock_records("BRR") == 0);
+    t.cpu(cr1, 0);
+    t.cpu(brr, 0x500);
+    CHECK(t.read(brr) == 0x500);
   }
 }
 
@@ -915,30 +919,27 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "RM0351 40.8.2 and 41.7.2: ADD with UE 1 is taken with RE 0 and kept with RE 1, L4 USART and "
-    "LPUART")
+    "ADD with UE 1 is kept with RE 0 and with RE 1, L4 USART and LPUART, measured on an STM32L476")
 {
   for(auto const& one : {units[0], units[2]})
   {
     CAPTURE(one.name);
-    lock_scene t{one};
-    auto const add  = field_mask(one, "CR2", "ADD");
-    auto const low  = add & (0x5Au << 24);
-    auto const high = add & (0x11u << 24);
-    t.cpu(cr1, ue);
-    t.cpu(cr2, low);
-    CHECK(t.read(cr2) == low);
-    CHECK(t.lock_records("CR2") == 0);
-    t.cpu(cr1, ue | re);
-    t.cpu(cr2, high);
-    CHECK(t.read(cr2) == low);
-    CHECK(t.lock_records("CR2") == 1);
-    t.cpu(cr1, ue);
-    t.cpu(cr2, high);
-    CHECK(t.read(cr2) == high);
-    t.cpu(cr1, ue | re);
-    t.cpu(cr2, 0);
-    CHECK(t.read(cr2) == high);
+    for(auto const receiver : {0u, re})
+    {
+      CAPTURE(receiver);
+      lock_scene t{one};
+      auto const add  = field_mask(one, "CR2", "ADD");
+      auto const low  = add & (0x5Au << 24);
+      auto const high = add & (0x11u << 24);
+      t.cpu(cr2, low);
+      t.cpu(cr1, ue | receiver);
+      t.cpu(cr2, high);
+      CHECK(t.read(cr2) == low);
+      CHECK(t.lock_records("CR2") == 1);
+      t.cpu(cr1, 0);
+      t.cpu(cr2, high);
+      CHECK(t.read(cr2) == high);
+    }
   }
 }
 
@@ -957,6 +958,77 @@ TEST_CASE("RM0351 40.8.2: ABRMOD is locked only while ABREN is 1 on an L4 USART"
   CHECK(t.read(cr2) == (abren | mode));
 }
 
+TEST_CASE(
+    "a CR1 word that clears UE keeps M0, PCE and OVER8 and lands IDLEIE, a word that sets UE takes "
+    "them, measured on an STM32L476, no log, no strict error")
+{
+  for(auto const& one : {units[0], units[2]})
+  {
+    CAPTURE(one.name);
+    lock_scene t{one, true};
+    auto const idleie = field_mask(one, "CR1", "IDLEIE");
+    for(auto const* name : {"M0", "PCE", "OVER8"})
+    {
+      if(not has_field(one, "CR1", name))
+      {
+        continue;
+      }
+      CAPTURE(name);
+      auto const bit = field_mask(one, "CR1", name);
+      t.cpu(cr1, ue | bit);
+      CHECK(t.read(cr1) == (ue | bit));
+      t.cpu(cr1, idleie);
+      CHECK(t.read(cr1) == (bit | idleie));
+      t.cpu(cr1, 0);
+      CHECK(t.read(cr1) == 0);
+    }
+    CHECK(t.r.logged.empty());
+  }
+}
+
+TEST_CASE("LPUART BRR written below 0x300 keeps the old value, measured on an STM32L476")
+{
+  for(auto const enabled : {0u, ue})
+  {
+    CAPTURE(enabled);
+    lock_scene t{units[2]};
+    t.cpu(brr, 0x345);
+    t.cpu(cr1, enabled);
+    t.cpu(brr, 0x2FF);
+    CHECK(t.read(brr) == 0x345);
+    t.cpu(brr, 0);
+    CHECK(t.read(brr) == 0x345);
+    CHECK(t.lock_records("BRR") == 0);
+    CHECK(
+        std::ranges::count_if(
+            t.r.logged, [](core::log_record const& record) { return record.reg == "BRR"; })
+        == 1);
+    t.cpu(brr, 0x300);
+    CHECK(t.read(brr) == 0x300);
+    lock_scene s{units[2], true};
+    s.cpu(brr, 0x345);
+    s.cpu(cr1, enabled);
+    CHECK(s.refuses(brr, 0x2FF));
+    CHECK(s.read(brr) == 0x345);
+  }
+}
+
+TEST_CASE("a write of the BRR value an L4 LPUART already holds logs nothing, UE 0 and UE 1")
+{
+  for(auto const enabled : {0u, ue})
+  {
+    CAPTURE(enabled);
+    lock_scene t{units[2], true};
+    t.cpu(cr1, enabled);
+    t.cpu(brr, 0);
+    CHECK(t.read(brr) == 0);
+    t.cpu(brr, 0x345);
+    t.cpu(brr, 0x345);
+    CHECK(t.read(brr) == 0x345);
+    CHECK(t.r.logged.empty());
+  }
+}
+
 TEST_CASE("the L4 lock warning names RM0351")
 {
   for(auto const& one : units)
@@ -964,7 +1036,7 @@ TEST_CASE("the L4 lock warning names RM0351")
     CAPTURE(one.name);
     lock_scene t{one};
     t.cpu(cr1, ue);
-    t.cpu(brr, 0x345);
+    t.cpu(cr2, 0x5Au << 24);
     auto const found = std::ranges::find_if(t.r.logged, [](core::log_record const& record) {
       return record.message.find("written with UE 1") != std::string::npos;
     });
@@ -986,9 +1058,9 @@ TEST_CASE("an L4 locked write is a model_error under strict peripherals and the 
   for(auto const& entry : std::array<leg, 6>{
           {{0, cr2, 1u << 11, ue},
            {0, cr2, 0x5Au << 24, ue | re},
-           {0, brr, 0x345, ue},
+           {0, cr2, 0x5Au << 24, ue},
            {0, cr1, 1u << 12, ue},
-           {2, brr, 0x345, ue},
+           {2, cr2, 0x5Au << 24, ue},
            {2, cr2, 0x5Au << 24, ue | re}}
   })
   {
@@ -1011,8 +1083,7 @@ TEST_CASE("an L4 locked write is a model_error under strict peripherals and the 
 }
 
 TEST_CASE(
-    "RM0351 40.8.3: SCARCNT takes 0 with UE 1 and keeps a non-zero write on USART2, a debugger "
-    "write passes")
+    "SCARCNT takes a write with UE 1 on USART2, measured on an STM32L476, a debugger write passes")
 {
   lock_scene t{units[0]};
   auto const count = field_mask(units[0], "CR3", "SCARCNT");
@@ -1021,11 +1092,11 @@ TEST_CASE(
   t.cpu(cr3, five);
   t.cpu(cr1, ue);
   t.cpu(cr3, three);
-  CHECK(t.read(cr3) == five);
+  CHECK(t.read(cr3) == three);
   t.cpu(cr3, 0);
   CHECK(t.read(cr3) == 0);
-  t.cpu(cr3, three);
-  CHECK(t.read(cr3) == 0);
+  t.cpu(cr3, five);
+  CHECK(t.read(cr3) == five);
   t.r.write(usart2 + cr3, three);
   CHECK(t.read(cr3) == three);
 }
@@ -1117,3 +1188,27 @@ TEST_CASE("RM0351 41.7: the L4 LPUART claims no GTPR and no AUTOCR, the USART cl
   CHECK_FALSE(std::ranges::contains(claimed("LPUART1"), std::string{"GTPR"}));
   CHECK_FALSE(std::ranges::contains(claimed("LPUART1"), std::string{"AUTOCR"}));
 }
+
+namespace
+{
+auto l476_scene() -> usart_rx_dma::scene
+{
+  return {
+      popcorn::testing::stm32_fixture{
+                                      l476rc(), "l476_l4_usart_ll", usart_rx_dma::scene::options("TSC")},
+      usart_rx_dma::part{
+                                      .usart           = "USART2",
+                                      .dma             = "DMA1",
+                                      .probed          = "TSC",
+                                      .kind            = usart_rx_dma::dma_kind::classic,
+                                      .channel         = 6,
+                                      .selection_field = "C6S",
+                                      .selection_code  = 2,
+                                      .has_fifo        = false}
+  };
+}
+}
+
+USART_RX_DMA_CASES(
+    "DMA1 on an STM32L476 with USART2, measured with USART3 on 2026-12-09",
+    l476_scene())

@@ -311,9 +311,9 @@ public:
   virtual void reset(address reset_vector) = 0;
 
   /**
-   * @brief Tells the module the kind of the reset that follows. The machine calls it just before
-   *        every reset(), so a module can keep state its architecture retains over a warm reset.
-   *        The default ignores it.
+   * @brief Tells the module the kind of the reset that follows. The machine calls it once before
+   *        every reset(), ahead of the clock restart, so a module can keep state its architecture
+   *        retains over a warm reset and read the time of the old run. The default ignores it.
    * @param kind Kind of the next reset.
    */
   virtual void reset_cause([[maybe_unused]] reset_kind kind)

@@ -55,6 +55,8 @@ struct gpdma_state
 {
   std::array<channel_state, max_channels> channel{};
   std::array<std::uint8_t, requests>      request{};
+  std::array<std::uint8_t, requests>      stale{};
+  std::array<std::uint8_t, requests>      stalled{};
 
   friend auto operator==(gpdma_state const&, gpdma_state const&) -> bool = default;
 };
@@ -153,6 +155,8 @@ struct dma_layout
   std::size_t                    first_2d;
   bool                           bursts;
   bool                           srd_only;
+  bool                           request_stall;
+  bool                           stale_request;
   std::span<gpdma_request const> requests;
   auto (*freeze_unit)(std::string_view instance, std::string_view ip, std::size_t channel)
       -> std::string;
@@ -189,29 +193,35 @@ constexpr std::array<address_range, 2> srd_peripheral_windows{
 constexpr std::uint64_t secure_alias_offset = 0x1000'0000;
 
 constexpr dma_layout gpdma_layout{
-    .ip          = "GPDMA",
-    .channels    = 16,
-    .first_2d    = 12,
-    .bursts      = true,
-    .srd_only    = false,
-    .requests    = gpdma_requests,
-    .freeze_unit = freeze_by_ip};
+    .ip            = "GPDMA",
+    .channels      = 16,
+    .first_2d      = 12,
+    .bursts        = true,
+    .srd_only      = false,
+    .request_stall = true,
+    .stale_request = true,
+    .requests      = gpdma_requests,
+    .freeze_unit   = freeze_by_ip};
 constexpr dma_layout h5_gpdma_layout{
-    .ip          = "GPDMA",
-    .channels    = 8,
-    .first_2d    = 6,
-    .bursts      = true,
-    .srd_only    = false,
-    .requests    = h5_gpdma_requests,
-    .freeze_unit = freeze_by_instance};
+    .ip            = "GPDMA",
+    .channels      = 8,
+    .first_2d      = 6,
+    .bursts        = true,
+    .srd_only      = false,
+    .request_stall = true,
+    .stale_request = true,
+    .requests      = h5_gpdma_requests,
+    .freeze_unit   = freeze_by_instance};
 constexpr dma_layout lpdma_layout{
-    .ip          = "LPDMA",
-    .channels    = 4,
-    .first_2d    = 4,
-    .bursts      = false,
-    .srd_only    = true,
-    .requests    = lpdma_requests,
-    .freeze_unit = freeze_by_ip};
+    .ip            = "LPDMA",
+    .channels      = 4,
+    .first_2d      = 4,
+    .bursts        = false,
+    .srd_only      = true,
+    .request_stall = true,
+    .stale_request = true,
+    .requests      = lpdma_requests,
+    .freeze_unit   = freeze_by_ip};
 
 enum class unsupported : std::uint8_t
 {
@@ -376,6 +386,17 @@ struct transfer_cache
  *   item when `SUSP` clears. A bad setting raises `USEF` at the enable, `EN` clears and `SUSP`
  *   stays set. A user setting error ends a kept RESET too. These three are measured on GPDMA1
  *   and inferred for LPDMA1.
+ * - The USART receive request keeps a memory in the controller, measured on GPDMA1 of an
+ *   STM32U575ZIT6Q (USART2) and an STM32H573IIK3Q (USART6), 2026-12-09. DMAR cleared and set again
+ *   while no channel serves the request and a byte waits stalls the request until the CPU reads
+ *   that byte and a byte follows, queued or new. A byte into an empty RDR is served at once. A CPU
+ *   read of RDR made with DMAR 1 and no channel serving leaves one pending request, served after
+ *   the level requests at the next enable, for one item more than there are bytes. DMAR 0 at the
+ *   read leaves none. RM0456 17.4 and RM0481 16.4 describe the request as served at its rising
+ *   edge and state neither rule. The requests of other peripherals are not covered. A clear of
+ *   DMAR cancels the pending request, a reset of the controller clears both, and LPDMA1, the
+ *   other parts of each family and a suspended channel, which does not serve, take the rules,
+ *   inferred. `Machine.poke` of the requester bypasses the events.
  * - `CxLBAR`, `CxTR1`, `CxTR2`, `CxBR1`, `CxSAR`, `CxDAR`, `CxTR3`, `CxBR2`, `CxLLR` and `PRIO`,
  *   `LAP`, `LSM` of `CxCR` ignore writes while EN is 1, live or suspended, RM0456 17.8.6 to
  *   17.8.19, 18.8.6 to 18.8.15, RM0481 16.8.6 to 16.8.19, measured on an STM32U575ZIT6Q and an
@@ -400,6 +421,7 @@ public:
   void on_poked(std::uint32_t offset) override;
   void on_event(std::uint32_t kind, std::uint64_t payload) override;
   void on_request(std::uint32_t request, bool level) override;
+  void on_request_event(std::uint32_t request, request_event event) override;
   auto on_write(
       register_file& regs,
       std::uint32_t  offset,
@@ -426,6 +448,7 @@ private:
   void               restore_reset_values();
   [[nodiscard]] auto active(std::size_t ch) const -> bool;
   [[nodiscard]] auto wants_burst(std::size_t ch) const -> bool;
+  [[nodiscard]] auto serving(std::uint32_t request) -> bool;
   [[nodiscard]] auto valid(std::size_t ch) const -> bool;
   void               start(std::size_t ch);
   void               schedule(std::size_t ch, std::uint64_t base_ps);
@@ -726,6 +749,8 @@ void gpdma::restore_reset_values()
     regs_.poke(reg(name).offset, describe(name).reset);
   }
   state_.request = {};
+  state_.stale   = {};
+  state_.stalled = {};
   for(auto& c : state_.channel)
   {
     ++c.generation;
@@ -989,7 +1014,27 @@ auto gpdma::wants_burst(std::size_t ch) const -> bool
   {
     return false;
   }
-  return get(regs_, c.software) != 0 or state_.request[get(regs_, c.request)] != 0;
+  auto const request = get(regs_, c.request);
+  return get(regs_, c.software) != 0
+      or (state_.request[request] != 0 and state_.stalled[request] == 0)
+      or state_.stale[request] != 0;
+}
+
+auto gpdma::serving(std::uint32_t request) -> bool
+{
+  if(routes_dirty_)
+  {
+    rebuild_routes();
+  }
+  for(auto routed = routes_[request]; routed != 0; routed &= routed - 1)
+  {
+    auto const ch = static_cast<std::size_t>(std::countr_zero(routed));
+    if(active(ch) and get(regs_, ch_[ch].bytes) != 0)
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 auto gpdma::valid(std::size_t ch) const -> bool
@@ -1200,13 +1245,14 @@ auto gpdma::convert(std::size_t ch, std::uint32_t value) -> bool
 
 void gpdma::burst(std::size_t ch)
 {
-  auto&         c       = ch_[ch];
-  auto&         s       = state_.channel[ch];
-  auto const    base    = s.due_ps;
-  auto const    sw      = static_cast<std::uint8_t>(1u << get(regs_, c.source_width));
-  auto const    beats   = or_zero(c.source_burst) + 1;
-  auto const    request = get(regs_, c.request);
-  std::uint32_t beat    = 0;
+  auto&         c        = ch_[ch];
+  auto&         s        = state_.channel[ch];
+  auto const    base     = s.due_ps;
+  auto const    sw       = static_cast<std::uint8_t>(1u << get(regs_, c.source_width));
+  auto const    beats    = or_zero(c.source_burst) + 1;
+  auto const    request  = get(regs_, c.request);
+  auto const    by_level = state_.request[request] != 0 and state_.stalled[request] == 0;
+  std::uint32_t beat     = 0;
   for(; beat < beats and get(regs_, c.bytes) != 0; ++beat)
   {
     auto const source = regs_.peek(c.sar.offset);
@@ -1226,6 +1272,10 @@ void gpdma::burst(std::size_t ch)
   }
   if(get(regs_, c.software) == 0)
   {
+    if(not by_level)
+    {
+      state_.stale[request] = 0;
+    }
     for(auto* const requester : requesters_.acknowledging(ctx_.peers, *this, request))
     {
       requester->acknowledged(*this, request);
@@ -1634,6 +1684,38 @@ void gpdma::on_request(std::uint32_t request, bool level)
   for(auto routed = routes_[request]; routed != 0; routed &= routed - 1)
   {
     schedule(static_cast<std::size_t>(std::countr_zero(routed)), ctx_.clock.time().ps);
+  }
+}
+
+void gpdma::on_request_event(std::uint32_t request, request_event event)
+{
+  if(request >= requests)
+  {
+    return;
+  }
+  auto const level = state_.request[request] != 0;
+  switch(event)
+  {
+    case request_event::loaded:
+      state_.stalled[request] = 0;
+      break;
+    case request_event::read_by_cpu:
+      if(layout_.stale_request and level and state_.stalled[request] == 0 and not serving(request))
+      {
+        state_.stale[request] = 1;
+      }
+      break;
+    case request_event::dropped:
+      state_.stale[request] = 0;
+      if(layout_.request_stall and level and not serving(request))
+      {
+        state_.stalled[request] = 1;
+      }
+      break;
+    case request_event::cleared:
+      state_.stale[request]   = 0;
+      state_.stalled[request] = 0;
+      break;
   }
 }
 

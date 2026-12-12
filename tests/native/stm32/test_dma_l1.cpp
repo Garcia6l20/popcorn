@@ -334,7 +334,8 @@ TEST_CASE("RM0038 11.4.5 and 11.4.6: an odd CMAR of a halfword copy is aligned d
 }
 
 TEST_CASE(
-    "RM0038 11.4.4: CNDTR ignores writes while EN is set, CPAR and CMAR reach the next enable")
+    "RM0038 11.4.4: CNDTR ignores writes while EN is set, inferred: CPAR and CMAR "
+    "move the next item")
 {
   auto const f = parked();
   fill(f, 8);
@@ -344,8 +345,8 @@ TEST_CASE(
   CHECK(read(f, dma1 + cndtr(1)) == 8);
   CHECK(read(f, dma1 + cpar(1)) == from + 16);
   idle_to(f, now_ps(f) + 9 * latency_ps);
-  CHECK(read(f, to) == source_word(0));
-  CHECK(read(f, to + 28) == source_word(7));
+  CHECK(read(f, to) == source_word(4));
+  CHECK(read(f, to + 12) == source_word(7));
   CHECK((read(f, dma1 + ccr(1)) & en) == en);
   write(f, dma1 + ccr(1), word_copy);
   write(f, dma1 + cndtr(1), 2);
@@ -354,6 +355,100 @@ TEST_CASE(
   idle_to(f, now_ps(f) + 3 * latency_ps);
   CHECK(read(f, to + 64) == source_word(4));
   CHECK(read(f, to + 68) == source_word(5));
+}
+
+TEST_CASE(
+    "inferred, as the STM32L4 measured: CPAR and CMAR written with EN 1 move the next item at "
+    "the same offset, a disable and an enable with no CNDTR write resume, a CNDTR write with "
+    "EN 0 restarts")
+{
+  constexpr address from2 = from + 0x200;
+  constexpr address to2   = to + 0x200;
+  auto const        f     = parked();
+  fill(f, 8);
+  for(std::uint32_t index = 0; index < 8; ++index)
+  {
+    write(f, from2 + 4 * index, 0x500 + index);
+    write(f, to2 + 4 * index, 0);
+  }
+  auto const t0 = now_ps(f);
+  program(f, dma1, 1, word_copy | en, from, to, 8);
+  idle_to(f, t0 + 3 * latency_ps + latency_ps / 2);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 5);
+  write(f, dma1 + cpar(1), static_cast<std::uint32_t>(from2));
+  write(f, dma1 + cmar(1), static_cast<std::uint32_t>(to2));
+  idle_to(f, t0 + 4 * latency_ps + latency_ps / 2);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 4);
+  write(f, dma1 + ccr(1), word_copy);
+  idle_to(f, t0 + 7 * latency_ps);
+  REQUIRE(read(f, dma1 + cndtr(1)) == 4);
+  auto const t1 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | en);
+  idle_to(f, t1 + 5 * latency_ps);
+  CHECK(read(f, dma1 + cndtr(1)) == 0);
+  CHECK(read(f, to + 12) == 0);
+  CHECK(read(f, to) == source_word(0));
+  CHECK(read(f, to + 8) == source_word(2));
+  CHECK(read(f, to2 + 12) == 0x503);
+  CHECK(read(f, to2 + 28) == 0x507);
+  write(f, dma1 + ccr(1), word_copy);
+  write(f, dma1 + cndtr(1), 2);
+  auto const t2 = now_ps(f);
+  write(f, dma1 + ccr(1), word_copy | en);
+  idle_to(f, t2 + 3 * latency_ps);
+  CHECK(read(f, to2) == 0x500);
+  CHECK(read(f, to2 + 4) == 0x501);
+  CHECK(read(f, to2 + 8) == 0);
+}
+
+TEST_CASE(
+    "inferred, as the STM32L4 measured: the first request is granted at once, a later channel of "
+    "higher PL takes the next grant, copies of any PL do not alternate")
+{
+  auto const f = parked();
+  fill(f, 16);
+  program(f, dma1, 2, word_copy, from, to, 8);
+  program(f, dma1, 3, word_copy | (3u << 12), from + 32, to + 32, 8);
+  auto const t0 = now_ps(f);
+  write(f, dma1 + ccr(2), word_copy | en);
+  idle_to(f, t0 + latency_ps / 2);
+  write(f, dma1 + ccr(3), word_copy | (3u << 12) | en);
+  idle_to(f, t0 + latency_ps + latency_ps / 2);
+  CHECK(read(f, dma1 + cndtr(2)) == 7);
+  CHECK(read(f, dma1 + cndtr(3)) == 8);
+  idle_to(f, t0 + 2 * latency_ps + latency_ps / 2);
+  CHECK(read(f, dma1 + cndtr(3)) == 7);
+  idle_to(f, t0 + 8 * latency_ps + latency_ps / 2);
+  CHECK(read(f, dma1 + cndtr(3)) == 1);
+  CHECK(read(f, dma1 + cndtr(2)) == 7);
+}
+
+TEST_CASE("RM0038 11.3.2, inferred: a transfer takes 4 cycles with an APB source or SRAM to SRAM")
+{
+  for(auto const apb : {true, false})
+  {
+    CAPTURE(apb);
+    auto const f = parked();
+    fill(f, 4);
+    auto const t0 = now_ps(f);
+    program(
+        f, dma1, 1, (apb ? mem2mem | psize_word | msize_word | minc : word_copy) | en,
+        apb ? address{0x4000'0024} : from, to, 2);
+    idle_to(f, t0 + latency_ps / 4);
+    auto const& units = f.target->description().peripherals;
+    auto const  owner = static_cast<std::uint32_t>(
+        std::ranges::find(units, std::string_view{"DMA1"}, &popcorn::peripheral_desc::name)
+        - units.begin());
+    std::vector<std::uint64_t> due;
+    for(auto const& event : f.target->snapshot().data().events.pending)
+    {
+      if(event.id.owner == owner)
+      {
+        due.push_back(event.due_ps);
+      }
+    }
+    CHECK(due == std::vector<std::uint64_t>{t0 + latency_ps});
+  }
 }
 
 TEST_CASE("RM0038 11.3.3: HTIF sets once half the items are left, TCIF once none is")

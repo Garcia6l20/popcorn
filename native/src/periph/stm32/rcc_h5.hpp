@@ -531,18 +531,21 @@ struct h5_rcc
 
   /**
    * @brief Flags of `RCC_RSR` each kind of reset sets, one row per `reset_kind`, RM0481 11.8.46:
-   * BORRSTF, PINRSTF, SFTRSTF, IWDGRSTF, WWDGRSTF and LPWRRSTF.
+   * BORRSTF, PINRSTF, SFTRSTF, IWDGRSTF, WWDGRSTF and LPWRRSTF. A software reset sets PINRSTF with
+   * SFTRSTF, and the watchdog, window watchdog and low-power resets set it with their own flag,
+   * RM0481 11.3.4 Table 118 rows 4 to 7. RM0481 11.3.2 lists no option byte loader reset and 7.4.2
+   * reloads the option bytes with no reset, so the `option_load` row sets no flag.
    */
   static constexpr auto reset_flag_rows = std::to_array<reset_flag_row>({
-      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {}                    },
-      {reset_kind::peripheral,      {}                    },
+      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {}                     },
+      {reset_kind::peripheral,      {}                     },
   });
 
   static_assert(covers_every_reset_kind(reset_flag_rows));

@@ -12,6 +12,22 @@
 namespace popcorn::periph::stm32
 {
 /**
+ * @brief What happened to a request line besides a change of its level, told by a requester that
+ *        wants its controller to remember it. Only the USART receive request sends them.
+ */
+enum class request_event : std::uint8_t
+{
+  /** @brief A received word reached the head of the receive buffer. */
+  loaded,
+  /** @brief The CPU read the data register while the request level was high. */
+  read_by_cpu,
+  /** @brief The requester withdrew its request by clearing the DMA enable. */
+  dropped,
+  /** @brief The requester reset the state behind its request. */
+  cleared,
+};
+
+/**
  * @brief A model that serves DMA requests, such as GPDMA1 or LPDMA1, found through the machine's
  *        peers. Each controller numbers its requests on its own.
  */
@@ -36,6 +52,19 @@ public:
    * @param level New level.
    */
   virtual void on_request(std::uint32_t request, bool level) = 0;
+
+  /**
+   * @brief A request line event, sent before the level change of the same evaluation. Never
+   *        transfers inside the call. The default ignores it, so a requester that never sends
+   *        events leaves the controller as it is.
+   * @param request Request number.
+   * @param event What happened.
+   */
+  virtual void on_request_event(std::uint32_t request, request_event event)
+  {
+    static_cast<void>(request);
+    static_cast<void>(event);
+  }
 
   /**
    * @brief Request number of a signal on this controller.

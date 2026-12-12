@@ -810,7 +810,7 @@
         </register>
         <register>
           <name>LAR</name>
-          <description>CoreSight Software Lock Access, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB0 and type WO, KEY from DDI0553B D1.2.149, M4 TRM 100166 r0p1 Table 11-1 lists none, reads zero to a debugger</description>
+          <description>CoreSight Software Lock Access, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB0 and type WO, KEY from DDI0553B D1.2.149, M4 TRM 100166 r0p1 Table 11-1 lists none, reads zero and a write changes nothing</description>
           <addressOffset>0xfb0</addressOffset>
           <size>32</size>
           <access>write-only</access>
@@ -822,7 +822,7 @@
         </register>
         <register>
           <name>LSR</name>
-          <description>CoreSight Software Lock Status, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB4 and type RO, layout from DDI0553B D1.2.150, M4 TRM 100166 r0p1 Table 11-1 lists none, reads zero to a debugger</description>
+          <description>CoreSight Software Lock Status, inferred: DDI0403E D1.1 Table D1-2 gives offset 0xFB4 and type RO, layout from DDI0553B D1.2.150, M4 TRM 100166 r0p1 Table 11-1 lists none, reads zero to every served access, measured as a Cortex-M4 CPU read after a LAR write of 0 and of the key on an STM32L476, other cores and values inferred</description>
           <addressOffset>0xfb4</addressOffset>
           <size>32</size>
           <access>read-only</access>

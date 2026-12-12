@@ -390,8 +390,7 @@ TEST_CASE(
       {"FP_CTRL read",     0xE000'2000, false, 0          },
       {"DWT offset 0xF00", 0xE000'1F00, false, 0          },
       {"FPB offset 0xF00", 0xE000'2F00, false, 0          },
-      {"ITM offset 0xFC0", 0xE000'0FC0, false, 0          },
-      {"ITM offset 0x400", 0xE000'0400, true,  1          },
+      {"DCB_DEMCR read",   0xE000'EDFC, false, 0          },
   };
   for(auto const enabled : {true, false})
   {

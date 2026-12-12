@@ -609,7 +609,7 @@ struct h5_field
   std::string_view section;
 };
 
-constexpr std::array<h5_field, 40> usart_fields{
+constexpr std::array<h5_field, 41> usart_fields{
     {{"CR1_enabled", "FIFOEN", "56.8.1"},
      {"CR1_enabled", "M1", "56.8.1"},
      {"CR1_enabled", "M0", "56.8.1"},
@@ -634,6 +634,7 @@ constexpr std::array<h5_field, 40> usart_fields{
      {"CR2", "ADDM7", "56.8.3"},
      {"CR2", "DIS_NSS", "56.8.3"},
      {"CR2", "SLVEN", "56.8.3"},
+     {"CR2", "CLKEN", "56.8.3"},
      {"CR3", "TXFTCFG", "56.8.4"},
      {"CR3", "RXFTCFG", "56.8.4"},
      {"CR3", "SCEN", "56.8.4"},
@@ -651,19 +652,32 @@ constexpr std::array<h5_field, 40> usart_fields{
      {"CR3", "WUS0", "56.8.4"},
      {"CR3", "WUS1", "56.8.4"}}
 };
-constexpr std::array<h5_field, 25> lpuart_fields{
-    {{"CR1_enabled", "M1", "57.7.1"},   {"CR1_enabled", "M0", "57.7.1"},
-     {"CR1_enabled", "DEAT", "57.7.1"}, {"CR1_enabled", "DEDT", "57.7.1"},
-     {"CR1_enabled", "WAKE", "57.7.1"}, {"CR1_enabled", "PCE", "57.7.1"},
-     {"CR1_enabled", "PS", "57.7.1"},   {"CR2", "MSBFIRST", "57.7.3"},
-     {"CR2", "DATAINV", "57.7.3"},      {"CR2", "TXINV", "57.7.3"},
-     {"CR2", "RXINV", "57.7.3"},        {"CR2", "SWAP", "57.7.3"},
-     {"CR2", "STOP", "57.7.3"},         {"CR2", "ADDM7", "57.7.3"},
-     {"CR3", "DEP", "57.7.4"},          {"CR3", "DEM", "57.7.4"},
-     {"CR3", "DDRE", "57.7.4"},         {"CR3", "OVRDIS", "57.7.4"},
-     {"CR3", "TXFTCFG", "57.7.4"},      {"CR3", "RXFTCFG", "57.7.4"},
-     {"CR3", "CTSE", "57.7.4"},         {"CR3", "RTSE", "57.7.4"},
-     {"CR3", "HDSEL", "57.7.4"},        {"CR3", "WUS0", "57.7.4"},
+constexpr std::array<h5_field, 26> lpuart_fields{
+    {{"CR1_enabled", "FIFOEN", "57.7.1"},
+     {"CR1_enabled", "M1", "57.7.1"},
+     {"CR1_enabled", "M0", "57.7.1"},
+     {"CR1_enabled", "DEAT", "57.7.1"},
+     {"CR1_enabled", "DEDT", "57.7.1"},
+     {"CR1_enabled", "WAKE", "57.7.1"},
+     {"CR1_enabled", "PCE", "57.7.1"},
+     {"CR1_enabled", "PS", "57.7.1"},
+     {"CR2", "MSBFIRST", "57.7.3"},
+     {"CR2", "DATAINV", "57.7.3"},
+     {"CR2", "TXINV", "57.7.3"},
+     {"CR2", "RXINV", "57.7.3"},
+     {"CR2", "SWAP", "57.7.3"},
+     {"CR2", "STOP", "57.7.3"},
+     {"CR2", "ADDM7", "57.7.3"},
+     {"CR3", "DEP", "57.7.4"},
+     {"CR3", "DEM", "57.7.4"},
+     {"CR3", "DDRE", "57.7.4"},
+     {"CR3", "OVRDIS", "57.7.4"},
+     {"CR3", "TXFTCFG", "57.7.4"},
+     {"CR3", "RXFTCFG", "57.7.4"},
+     {"CR3", "CTSE", "57.7.4"},
+     {"CR3", "RTSE", "57.7.4"},
+     {"CR3", "HDSEL", "57.7.4"},
+     {"CR3", "WUS0", "57.7.4"},
      {"CR3", "WUS1", "57.7.4"}}
 };
 
@@ -680,6 +694,8 @@ void pin_locked(h5_unit const& which, h5_field const& entry)
     REQUIRE(t.get("CR1_enabled") == (mask | enable));
     t.cpu("CR1_enabled", enable);
     CHECK(t.get("CR1_enabled") == (mask | enable));
+    t.cpu("CR1_enabled", 0);
+    CHECK(t.get("CR1_enabled") == mask);
     t.cpu("CR1_enabled", 0);
     CHECK(t.get("CR1_enabled") == 0);
     return;
@@ -716,24 +732,25 @@ TEST_CASE("RM0481 56.8 and 57.7: every UE-locked H5 field holds with UE 1")
   pin_each(lpuart, lpuart_fields);
 }
 
-TEST_CASE("RM0481 56.8.6 and 57.7.6: BRR and PRESC hold with UE 1 on USART2 and the LPUART")
+TEST_CASE("BRR is stored with UE 1 and PRESC holds on USART2 and the LPUART, measured on an H573")
 {
   for(auto const& which : {usart2, lpuart})
   {
-    for(auto const* reg : {"BRR", "PRESC"})
-    {
-      CAPTURE(which.name);
-      CAPTURE(reg);
-      lock_scene t{which};
-      t.cpu(reg, 0x5);
-      t.cpu("CR1_enabled", t.mask("CR1_enabled", "UE"));
-      t.cpu(reg, 0x2);
-      CHECK(t.get(reg) == 0x5);
-    }
+    CAPTURE(which.name);
+    lock_scene t{which};
+    t.cpu("BRR", 0x500);
+    t.cpu("PRESC", 0x5);
+    t.cpu("CR1_enabled", t.mask("CR1_enabled", "UE"));
+    t.cpu("BRR", 0x400);
+    CHECK(t.get("BRR") == 0x400);
+    t.cpu("PRESC", 0x2);
+    CHECK(t.get("PRESC") == 0x5);
+    CHECK(t.lock_records("BRR") == 0);
+    CHECK(t.lock_records("PRESC") == 1);
   }
 }
 
-TEST_CASE("RM0481 56.8.1 and 57.7.1: FIFOEN is held on the USART and free on the LPUART")
+TEST_CASE("FIFOEN is held with UE 1 on the USART and the LPUART, measured on an STM32H573")
 {
   lock_scene a{usart2};
   auto const fifo   = a.mask("CR1_enabled", "FIFOEN");
@@ -746,7 +763,7 @@ TEST_CASE("RM0481 56.8.1 and 57.7.1: FIFOEN is held on the USART and free on the
   auto const lp_enable = b.mask("CR1_enabled", "UE");
   b.cpu("CR1_enabled", lp_enable);
   b.cpu("CR1_enabled", lp_enable | lp_fifo);
-  CHECK(b.get("CR1_enabled") == (lp_enable | lp_fifo));
+  CHECK(b.get("CR1_enabled") == lp_enable);
 }
 
 TEST_CASE("RM0481 56.8.3: ABRMOD is locked only while ABREN is 1 on an H5 USART")
@@ -804,25 +821,26 @@ TEST_CASE(
   }
 }
 
-TEST_CASE("RM0481 57.7.3: ADD with UE 1 is kept with RE 1 and taken with RE 0 on the H5 LPUART")
+TEST_CASE("ADD with UE 1 is kept with RE 0 and with RE 1 on the H5 LPUART, measured on an H573")
 {
-  lock_scene t{lpuart};
-  auto const add    = t.mask("CR2", "ADD");
-  auto const enable = t.mask("CR1_enabled", "UE");
-  auto const rx     = t.mask("CR1_enabled", "RE");
-  auto const low    = add & (0x5Au << 24);
-  auto const high   = add & (0x11u << 24);
-  t.cpu("CR1_enabled", enable);
-  t.cpu("CR2", low);
-  CHECK(t.get("CR2") == low);
-  CHECK(t.lock_records("CR2") == 0);
-  t.cpu("CR1_enabled", enable | rx);
-  t.cpu("CR2", high);
-  CHECK(t.get("CR2") == low);
-  CHECK(t.lock_records("CR2") == 1);
-  t.cpu("CR1_enabled", enable);
-  t.cpu("CR2", high);
-  CHECK(t.get("CR2") == high);
+  for(auto const receiver : {false, true})
+  {
+    CAPTURE(receiver);
+    lock_scene t{lpuart};
+    auto const add    = t.mask("CR2", "ADD");
+    auto const enable = t.mask("CR1_enabled", "UE");
+    auto const rx     = receiver ? t.mask("CR1_enabled", "RE") : 0u;
+    auto const low    = add & (0x5Au << 24);
+    auto const high   = add & (0x11u << 24);
+    t.cpu("CR2", low);
+    t.cpu("CR1_enabled", enable | rx);
+    t.cpu("CR2", high);
+    CHECK(t.get("CR2") == low);
+    CHECK(t.lock_records("CR2") == 1);
+    t.cpu("CR1_enabled", 0);
+    t.cpu("CR2", high);
+    CHECK(t.get("CR2") == high);
+  }
 }
 
 TEST_CASE("RM0481 56.8.3: ADD with UE 1 is kept on an H5 USART even with RE 0")
@@ -846,11 +864,99 @@ TEST_CASE("an H5 ADD write refused by the lock is a model_error under strict, th
   a.debugger("CR1_enabled", enable | a.mask("CR1_enabled", "RE"));
   CHECK(a.refuses("CR2", 0));
   CHECK(a.get("CR2") == add);
+  lock_scene c{lpuart, true};
+  c.debugger("CR2", add);
+  c.debugger("CR1_enabled", enable);
+  CHECK(c.refuses("CR2", 0));
+  CHECK(c.get("CR2") == add);
   lock_scene b{usart2, true};
   b.debugger("CR2", add);
   b.debugger("CR1_enabled", enable);
   CHECK(b.refuses("CR2", 0));
   CHECK(b.get("CR2") == add);
+}
+
+TEST_CASE(
+    "a CR1 word that clears UE keeps M0, PCE, OVER8 and FIFOEN and lands IDLEIE, a word that sets "
+    "UE takes them, measured on an STM32H573, no log, no strict error")
+{
+  for(auto const& which : {usart2, lpuart})
+  {
+    CAPTURE(which.name);
+    lock_scene t{which, true};
+    auto const enable = t.mask("CR1_enabled", "UE");
+    auto const idleie = t.mask("CR1_enabled", "IDLEIE");
+    for(auto const* name : {"M0", "PCE", "OVER8", "FIFOEN"})
+    {
+      if(which.name == lpuart.name and std::string_view{name} == "OVER8")
+      {
+        continue;
+      }
+      CAPTURE(name);
+      auto const bit = t.mask("CR1_enabled", name);
+      t.cpu("CR1_enabled", enable | bit);
+      CHECK(t.get("CR1_enabled") == (enable | bit));
+      t.cpu("CR1_enabled", idleie);
+      CHECK(t.get("CR1_enabled") == (bit | idleie));
+      t.cpu("CR1_enabled", 0);
+      CHECK(t.get("CR1_enabled") == 0);
+    }
+    CHECK(t.logged.empty());
+  }
+}
+
+TEST_CASE("SCARCNT written with UE 1 is taken on an H5 USART, measured on an STM32H573")
+{
+  lock_scene t{usart2};
+  auto const count = t.mask("CR3", "SCARCNT");
+  t.cpu("CR3", count & (5u << 17));
+  t.cpu("CR1_enabled", t.mask("CR1_enabled", "UE"));
+  t.cpu("CR3", count & (3u << 17));
+  CHECK(t.get("CR3") == (count & (3u << 17)));
+  CHECK(t.lock_records("CR3") == 0);
+}
+
+TEST_CASE("LPUART BRR written below 0x300 keeps the old value, 0x300 is stored, inferred on the H5")
+{
+  for(auto const enabled : {false, true})
+  {
+    CAPTURE(enabled);
+    lock_scene t{lpuart};
+    auto const enable = enabled ? t.mask("CR1_enabled", "UE") : 0u;
+    t.cpu("BRR", 0x345);
+    t.cpu("CR1_enabled", enable);
+    t.cpu("BRR", 0x2FF);
+    CHECK(t.get("BRR") == 0x345);
+    t.cpu("BRR", 0);
+    CHECK(t.get("BRR") == 0x345);
+    CHECK(
+        std::ranges::count_if(
+            t.logged, [](core::log_record const& record) { return record.reg == "BRR"; })
+        == 1);
+    t.cpu("BRR", 0x300);
+    CHECK(t.get("BRR") == 0x300);
+    lock_scene s{lpuart, true};
+    s.cpu("BRR", 0x345);
+    s.cpu("CR1_enabled", enable);
+    CHECK(s.refuses("BRR", 0x2FF));
+    CHECK(s.get("BRR") == 0x345);
+  }
+}
+
+TEST_CASE("a write of the BRR value an H5 LPUART already holds logs nothing, UE 0 and UE 1")
+{
+  for(auto const enabled : {false, true})
+  {
+    CAPTURE(enabled);
+    lock_scene t{lpuart, true};
+    t.cpu("CR1_enabled", enabled ? t.mask("CR1_enabled", "UE") : 0u);
+    t.cpu("BRR", 0);
+    CHECK(t.get("BRR") == 0);
+    t.cpu("BRR", 0x345);
+    t.cpu("BRR", 0x345);
+    CHECK(t.get("BRR") == 0x345);
+    CHECK(t.logged.empty());
+  }
 }
 
 TEST_CASE("the H5 lock warning names RM0481")
@@ -860,7 +966,7 @@ TEST_CASE("the H5 lock warning names RM0481")
     CAPTURE(which.name);
     lock_scene t{which};
     t.cpu("CR1_enabled", t.mask("CR1_enabled", "UE"));
-    t.cpu("BRR", 0x345);
+    t.cpu("CR2", 0x5Au << 24);
     auto const found = std::ranges::find_if(t.logged, [](core::log_record const& record) {
       return record.message.find("written with UE 1") != std::string::npos;
     });

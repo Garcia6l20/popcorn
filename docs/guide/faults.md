@@ -109,36 +109,56 @@ and a register's `read()`, `write()` and `value` setter. Unmodelled data is:
   CTI 0xE0042000 on the STM32U5 and STM32H5, the MCU ROM table 0xE00FE000 and the processor ROM
   table 0xE00FF000
 
-The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`,
-`FFCR`, `LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a
-Cortex-M33 `SSPSR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID` and
-`DEVTYPE` too. The Cortex-M4 `DEVID` value 0xCA1 is inferred from the ETM of RM0351 48.1. A host
+The core serves ITM, DWT, FPB, SCS and the TPIU registers `CSPSR`, `ACPR`, `SPPR`, `FFSR`, `FFCR`,
+`LAR`, `LSR`, `PIDR0`, `PIDR1`, `PIDR4` to `PIDR7` and `CIDR0` to `CIDR3`, and on a Cortex-M33
+`SSPSR`, `PSCR`, `DEVID`, `DEVTYPE`, `PIDR2` and `PIDR3` too, on a Cortex-M4 `DEVID` and `DEVTYPE`
+too. `DEVID` 0xCA1 and `DEVTYPE` 0x11 are measured on an STM32U575 and an STM32L476. `PSCR` keeps 5
+bits, measured on the STM32U575, where RM0456 75.10.1 and RM0481 66.10.1 give 13 bits, and resets to
+0xA where the manuals say 0, inferred: the board record reads 0xA at the start of a session. A host
 access to one of them succeeds, for a 32-bit aligned access. They are not unmodelled data and a
-privileged aligned word access never raises under `strict`. `LAR` and `LSR` read 0 to a host
-access. The registers store the written values and no SWO output exists.
+privileged aligned word access never raises under `strict`. `LAR` and `LSR` read 0 to every served
+access and a write to `LAR` changes nothing. Measured: a privileged Cortex-M4 read of `LSR` gives 0
+after a write of 0 and of the key to `LAR`, on an STM32L476. Inferred: the `LAR` read, any other
+`LAR` value, the Cortex-M33 and M3 and every host read. The registers store the written values and
+no SWO output exists.
 
-On the STM32L1 and STM32L4 the TPIU registers read 0 and drop writes while `DEMCR.TRCENA` is
-clear, RM0038 30.17.9 and RM0351 48.17.9. The reference manuals of the STM32U5 and STM32H5 name
-no such rule, so their TPIU is not gated, inferred.
+With `DEMCR.TRCENA` clear every TPIU register of a Cortex-M33 reads 1 and drops writes, measured on
+an STM32U575 NUCLEO-U575ZI-Q at `SPPR`, `ACPR`, `PSCR`, `FFCR`, `CSPSR` and `DEVID`, where RM0456
+75.10 names no gate. The other registers and the STM32H5 are inferred. On the STM32L1 and STM32L4
+the registers read 0 and drop writes, RM0038 30.17.9 and RM0351 48.17.9. `ITM`, `DWT`, `FPB` and
+`SCS` are not gated.
 
 The debug domain keeps its state over every reset but a power-on or brown-out reset, so a system,
-software, pin, watchdog, window watchdog, low-power exit and option-load reset keep it. It holds
-the TPIU registers and the lock, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the `DEMCR` bits a Cold reset
-alone clears, DDI0553B B1.1, D1.2.37 and D1.2.160 to D1.2.162, DDI0403E C1.6.5 and C1.7. Those
-`DEMCR` bits are `TRCENA`, `VC_HARDERR`, `VC_INTERR`, `VC_BUSERR`, `VC_STATERR`, `VC_CHKERR`,
-`VC_NOCPERR`, `VC_MMERR` and `VC_CORERESET`, and `VC_SFERR` on a Cortex-M33. The DebugMonitor
-bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and `SDME` reset on every kind. On a
-Cortex-M33 `DWT_CTRL.CYCCNTENA` and `DWT_FUNCTIONn.MATCH` stay too, DDI0553B D1.2.58 and D1.2.64,
-so a cycle counter the firmware enabled counts again from 0 after the reset. The `DWT_COMPn`
-values, the other `DWT_FUNCTIONn` fields and `CYCCNT` and the other counters reset to an UNKNOWN
-value on a Cold reset. DDI0553B B1.1 RLQYD retains a defined Cold reset value over a Warm reset
-and says nothing of an UNKNOWN one, so they take 0 on every kind, inferred. A Cortex-M4 and M3
-clears every `DWT` register on every kind, inferred: DDI0403E C1.8.6 and DDI0439B Table 9-1 give
-them a reset value and no power-on-only rule. The
-FPB holds no state. A snapshot restore keeps the retained words. Which STM32 reset sources reach
-the debug domain is inferred, no local manual names them, and so is the low-power exit, where the
-core power domain is off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B
-Table 8-4, marks only `DFSR` as reset by a power-on reset alone.
+software, pin, watchdog, window watchdog, low-power exit and option-load reset keep it. It holds the
+TPIU registers, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the `DEMCR` bits a Cold reset alone clears,
+DDI0553B B1.1, D1.2.37 and D1.2.160 to D1.2.162, DDI0403E C1.6.5 and C1.7. The retention is measured
+for `ACPR`, `SPPR`, `FFCR`, `PSCR`, `ITM_TER`, `ITM_TPR`, `ITM_TCR` and the STM32U575 `DEMCR` bits,
+and inferred for the rest. Those `DEMCR` bits are `TRCENA`, `VC_HARDERR`, `VC_INTERR`, `VC_BUSERR`,
+`VC_STATERR`, `VC_CHKERR`, `VC_NOCPERR`, `VC_MMERR` and `VC_CORERESET`, and `VC_SFERR` on a
+Cortex-M33. The DebugMonitor bits `UMON_EN`, `MON_REQ`, `MON_STEP`, `MON_PEND` and `MON_EN` and
+`SDME` reset on every kind. On a Cortex-M33 `DWT_CTRL`, `DWT_COMPn` and `DWT_FUNCTIONn` stay too and
+a stopped `CYCCNT` keeps its value, measured on the STM32U575 after SYSRESETREQ and NRST for n = 0
+and 1, inferred for the other comparators, where DDI0553B D1.2.58 and D1.2.64 name only `CYCCNTENA`
+and `MATCH`. A `CYCCNT` that counts continues from its value, inferred. On a Cortex-M4
+`DWT_CTRL.CYCCNTENA` stays and `CYCCNT` counts again from 0, measured on the STM32L476, and the
+other `DWT` words reset, where DDI0403E C1.8.6 and DDI0439B Table 9-1 give the DWT no power-on-only
+rule. A Cortex-M3 clears every `DWT` register on every kind, inferred. The FPB holds no state. A
+snapshot restore keeps the retained words. Which STM32 reset sources reach the debug domain is
+inferred, no local manual names them, and so is the low-power exit, where the core power domain is
+off. The L4 and L1 retention rests on DDI0403E, the Cortex-M4 TRM, DDI0439B Table 8-4, marks only
+`DFSR` as reset by a power-on reset alone.
+
+On a Cortex-M4 and M3 `ITM_LSR` reads 1, and 3 while the software lock is set. A privileged write
+of 0xC5ACCE55 to `ITM_LAR` clears the lock and any other value sets it, a narrow write too,
+inferred, and an unprivileged write is ignored. A set lock drops a write to `ITM_TCR`, measured
+on an STM32L476, and to `ITM_TER` and `ITM_TPR`, inferred. The lock survives a reset the debug
+domain keeps. A host access stands for a debugger and does not see the lock: it reads `ITM_LSR`
+as 0 and its `ITM_LAR` write changes nothing, DDI0553B D1.2.149 and D1.2.150, inferred for the
+Cortex-M4 and M3 since DDI0403E does not repeat them, and its writes to `ITM_TCR`, `ITM_TER` and
+`ITM_TPR` land while the lock is set, inferred. A DMA master has no route to the private
+peripheral bus on silicon and the model serves its ITM access as a CPU access, which obeys and
+reads the lock, both inferred. A Cortex-M33 reads `ITM_LSR` as 0, measured on an STM32U575, and
+ignores `ITM_LAR`, inferred.
 
 The `value` getter, the field getters and `poke()` go to the register storage, without the
 model. Firmware and DMA accesses follow other rules:
@@ -162,11 +182,14 @@ model. Firmware and DMA accesses follow other rules:
   unprivileged read of any ITM register completes, the TRM says "In user mode, all registers can
   be read", `INT_ATVALID` inferred, and an unprivileged write to `INT_ATREADY`, `INT_ATVALID` or
   `ITM_ITCTRL` is ignored, the TRM says "Invalid user mode writes to the ITM registers are
-  discarded". Every other ITM offset is not implemented and takes the BusFault. The DBGMCU is at
-  0xE0044000 on the STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, and the privilege rule for it is inferred
-  from the bus rule, the reference manuals name none. The STM32H5 DBGMCU is at 0x44024000 for the
-  CPU, outside the bus, and takes unprivileged access. A DMA, debugger or host access is not
-  subject to the rule.
+  discarded". An unprivileged read of any other ITM offset reads 0 and a write to one is ignored,
+  with no BusFault, measured at three offsets on the STM32U575 and at seven on the STM32L476,
+  inferred for the other cores. The DBGMCU is at 0xE0044000 on the STM32U5 and 0xE0042000 on the
+  STM32L1 and STM32L4. An unprivileged read of it faults, measured at three offsets on the
+  STM32U575 and two on the STM32L476, 50 of 50 each, the reference manuals name no rule, and the
+  STM32L1 takes the rule, inferred. The STM32H5 DBGMCU is at 0x44024000 for the CPU, outside the
+  bus, and takes unprivileged access, inferred. A DMA, debugger or host access is not subject to
+  the rule.
 - A privileged firmware access to a TPIU register the core serves reads and writes it, with no
   warning. A DMA access to it, a byte or halfword access and every other TPIU offset, `PSCR`,
   `CLAIMSET` and `CLAIMCLR` included, follow the next rule.

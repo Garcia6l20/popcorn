@@ -224,6 +224,9 @@ template <typename Signal> struct pll_node
   std::string_view vcosel{};
   /** @brief Per output, whether a decoded divider is allowed, null when every code is. */
   std::array<divider_check, max_pll_outputs> output_allowed{};
+  /** @brief Field of `config` dividing the PLL input for the PWR booster, empty when there is none.
+   */
+  std::string_view booster{};
 };
 
 /** @brief Limits of a PLL at one VCORE performance level, in Hz. */

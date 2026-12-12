@@ -285,7 +285,8 @@ constexpr std::array<pll_node<signal>, 3> pll_nodes{
          .m_decode       = &plus_one,
          .n_decode       = &plus_one,
          .output_decode  = {&plus_one, &plus_one, &plus_one},
-         .output_allowed = {nullptr, nullptr, &one_or_even}},
+         .output_allowed = {nullptr, nullptr, &one_or_even},
+         .booster        = "PLL1MBOOST"},
      {.config        = "RCC_PLL2CFGR",
          .dividers      = "RCC_PLL2DIVR",
          .fraction      = "RCC_PLL2FRACR",
@@ -444,9 +445,8 @@ struct u5_rcc
 
   static constexpr lsi_range lsi_limits = u5::lsi_limits;
 
-  static constexpr bool             msi_standby_ranges = true;
-  static constexpr bool             hsi_divider        = false;
-  static constexpr std::string_view booster_divider    = "PLL1MBOOST";
+  static constexpr bool msi_standby_ranges = true;
+  static constexpr bool hsi_divider        = false;
   /**
    * @brief RM0456 11.8.1: the ON bit of the PLL1 input is held only while PLL1 drives SYSCLK.
    */
@@ -518,18 +518,22 @@ struct u5_rcc
     return ppre_divider(in.read(prescaler)) == 1 ? 1 : 2;
   }
 
-  /** @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0456 11.8.50.
+  /**
+   * @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0456 11.8.50.
+   *        A software reset sets PINRSTF with SFTRSTF, the NRST pulse of RM0456 11.3.2, measured
+   *        on an STM32U575. The watchdog, window watchdog, low-power and option-load resets set
+   *        PINRSTF too, inferred from the same pulse.
    */
   static constexpr auto reset_flag_rows = std::to_array<reset_flag_row>({
-      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {"OBLRSTF", {}}       },
-      {reset_kind::peripheral,      {}                    },
+      {reset_kind::power_on,        {"BORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"BORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {"OBLRSTF", "PINRSTF"} },
+      {reset_kind::peripheral,      {}                     },
   });
 
   static_assert(covers_every_reset_kind(reset_flag_rows));

@@ -304,11 +304,11 @@ struct rig
     return static_cast<std::uint32_t>(*word);
   }
 
-  void cpu_write(address at, std::uint32_t value) const
+  void cpu_write(address at, std::uint32_t value, std::uint8_t size = 4) const
   {
     auto* const probe = f->model_of<bus_probe>("DAC");
     REQUIRE(probe != nullptr);
-    REQUIRE(probe->context.services.write(at, 4, value, popcorn::initiator::cpu).has_value());
+    REQUIRE(probe->context.services.write(at, size, value, popcorn::initiator::cpu).has_value());
   }
 
   void idle_to(std::uint64_t ps) const
@@ -412,6 +412,17 @@ TEST_CASE("RM0038 28.3.5: LL full duplex at 8 bits exchanges four frames with a 
     CHECK(std::ranges::all_of(r.device->frames, [](auto const& one) { return one.bits == 8; }));
     CHECK(r.device->selects == std::vector<bool>{true, false});
   }
+}
+
+TEST_CASE("inferred: a byte write to DR + 1 merges into bits 15:8 of the 16-bit frame")
+{
+  rig r{"parked"};
+  r.write(spi1 + cr1, master | (1u << 11));
+  r.cpu_write(spi1 + dr + 1, 0xBE, 1);
+  r.write(spi1 + cr1, master | (1u << 11) | spe);
+  r.idle_to(r.now_ps() + 2 * frame16);
+  REQUIRE(r.device->frames.size() == 1);
+  CHECK(r.device->frames[0].out == 0xBE00);
 }
 
 TEST_CASE("RM0038 28.5.1 DFF: LL full duplex at 16 bits sends and receives half-words")

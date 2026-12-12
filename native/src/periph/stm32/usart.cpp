@@ -324,8 +324,8 @@ constexpr std::array<std::string_view, 15> usart_cr2{
 constexpr std::array<std::string_view, 17> usart_cr3{
     "TXFTCFG", "RXFTCFG", "DEP",   "DEM",  "DDRE", "OVRDIS", "ONEBIT", "CTSE", "RTSE",
     "SCEN",    "NACK",    "HDSEL", "IRLP", "IREN", "WUS",    "WUS0",   "WUS1"};
-constexpr std::array<std::string_view, 7>  lpuart_cr1{"M1",   "M0",  "DEAT", "DEDT",
-                                                      "WAKE", "PCE", "PS"};
+constexpr std::array<std::string_view, 8>  lpuart_cr1{"FIFOEN", "M1",   "M0",  "DEAT",
+                                                      "DEDT",   "WAKE", "PCE", "PS"};
 constexpr std::array<std::string_view, 8>  lpuart_cr2{"ADD",   "ADDM7", "MSBFIRST", "DATAINV",
                                                       "TXINV", "RXINV", "SWAP",     "STOP"};
 constexpr std::array<std::string_view, 12> lpuart_cr3{"TXFTCFG", "RXFTCFG", "DEP",  "DEM",
@@ -334,15 +334,14 @@ constexpr std::array<std::string_view, 12> lpuart_cr3{"TXFTCFG", "RXFTCFG", "DEP
 constexpr std::array<std::string_view, 2>  gtpr_locked{"GT", "PSC"};
 constexpr std::array<std::string_view, 5>  autocr_locked{
     "TRIGSEL", "IDLEDIS", "TRIGEN", "TRIGPOL", "TDN"};
-constexpr std::array<std::string_view, 1> whole_brr{"BRR"};
 constexpr std::array<std::string_view, 1> whole_presc{"PRESCALER"};
+constexpr std::uint32_t                   lpuart_min_brr = 0x300;
 
 struct lock
 {
   std::string   reg;
   std::uint32_t offset{};
   std::uint32_t mask{};
-  std::uint32_t open_when_receiver_off{};
   bool          logged{};
   bool          unmodelled_logged{};
 };
@@ -362,18 +361,25 @@ struct lock
  *        follows RXNE unless that drop or mask holds it, through the GPDMA peer, levels announced
  *        again in reset. With UE 1, a CPU or DMA write leaves the fields the manual locks at their
  *        value: RM0456 66.8 and 67.7 on the STM32U5, RM0481 56.8 and 57.7 on the STM32H5, RM0351
- *        40.8 and 41.7 on the STM32L4, the CR1, CR2 and CR3 fields per instance kind, BRR and
- *        PRESC whole, ABRMOD while ABREN is 1 and SCARCNT unless the write is 0. The STM32L4
- *        locks CLKEN too, RM0351 40.8.2. The STM32L4 and the STM32H5 lock WUS, RM0351 40.8.3 and
- *        41.7.3, RM0481 56.8.4 and 57.7.4. ADD changes with UE 1 while RE is 0 on the STM32L4,
- *        RM0351 40.8.2 and 41.7.2, and on the STM32H5 LPUART, RM0481 57.7.3. The write logs once
- *        per register and is a model_error under strict peripherals. The held value of a refused
- *        write, a CR1 write that clears UE taking effect whole, no lock on CLKEN on the STM32U5
- *        and the STM32H5, the same lock for DMA writes, TECLREN taking writes and an STM32L1
- *        USART taking every write with UE 1 are inferred: the manuals say "can only be written"
- *        or nothing at all. SCARCNT written 0 is taken, RM0456 66.8.4, RM0481 56.8.4, RM0351
- *        40.8.3 allow only 0 with UE 1. Debugger writes are never locked. GTPR and AUTOCR are
- *        stored registers where the description has them: GT, PSC, TRIGSEL, IDLEDIS, TRIGEN,
+ *        40.8 and 41.7 on the STM32L4, the CR1, CR2 and CR3 fields per instance kind, PRESC whole,
+ *        ABRMOD while ABREN is 1, CLKEN on the USART and FIFOEN on the LPUART. The STM32L4 and the
+ *        STM32H5 lock WUS, RM0351 40.8.3 and 41.7.3, RM0481 56.8.4 and 57.7.4. ADD is locked with
+ *        RE 0 or 1. BRR and SCARCNT take writes with UE 1. A CR1 word that clears UE keeps the
+ *        locked fields and lands the rest, a word that sets UE takes them. The write logs once per
+ *        register and is a model_error under strict peripherals, the word that clears UE does
+ *        neither. These rules are measured on an STM32U575, an STM32H573 and an STM32L476, where
+ *        the manuals say "can only be written" or leave the case open. The other instances and
+ *        parts take them, inferred, as do TECLREN taking writes and an STM32L1 USART taking every
+ *        write with UE 1. Debugger writes are never locked. A write to an LPUART BRR below 0x300
+ *        keeps the old value with UE 0 or 1, one log and a model_error under strict peripherals,
+ *        measured with 0 on an STM32L476, the 0x300 bound from RM0351 41.4.4, inferred on the
+ *        STM32U5 and the STM32H5. A BRR written with UE 1 sets the rate of the next frame: a frame
+ *        being sent finishes at the old rate, a host frame being received finishes at the old
+ *        rate, a frame being received from another machine is sampled at the new rate at its end
+ *        and reads as noise. The STM32L476 takes the new rate at once, the rest of a received
+ *        frame is sampled at the new rate and a transmitter sends the bits left of a frame at the
+ *        new rate, measured on that part, inferred on the STM32U5 and the STM32H5. GTPR and AUTOCR
+ *        are stored registers where the description has them: GT, PSC, TRIGSEL, IDLEDIS, TRIGEN,
  *        TRIGPOL and TDN are locked as the other fields, RM0456 66.8.7, 66.8.16 and 67.7.14,
  *        RM0481 56.8.7, RM0351 40.8.5, TECLREN is not. A write that sets GT, PSC or TRIGEN logs
  *        one warning per register and raises model_error under strict peripherals, the guard
@@ -520,29 +526,42 @@ struct lock
  * @group all rule
  * - With UE 1 a CPU or DMA write leaves the fields the manual locks at their value: RM0456 66.8
  *   and 67.7 on the STM32U5, RM0481 56.8 and 57.7 on the STM32H5, RM0351 40.8 and 41.7 on the
- *   STM32L4. These are the CR1, CR2 and CR3 fields the manual writes only with UE 0, BRR and
- *   PRESC whole, ABRMOD while ABREN is 1 and SCARCNT unless the write is 0. The write logs once
- *   per register and raises `ModelError` under `strict_peripherals`. Debugger writes pass.
- * - ADD changes with UE 1 while RE is 0 on the STM32L4 USART and LPUART and on the STM32H5
- *   LPUART, RM0351 40.8.2 and 41.7.2, RM0481 57.7.3. On the STM32U5 and the STM32H5 USART it
- *   changes only with UE 0, RM0456 66.8.3 and 67.7.3, RM0481 56.8.3. CLKEN is locked on the
- *   STM32L4 USART, RM0351 40.8.2. WUS is locked on the STM32L4, as WUS0 and WUS1 on the STM32H5,
- *   RM0351 40.8.3 and 41.7.3, RM0481 56.8.4 and 57.7.4.
+ *   STM32L4. These are the CR1, CR2 and CR3 fields the manual writes only with UE 0, PRESC whole
+ *   and ABRMOD while ABREN is 1. The write logs once per register and raises `ModelError` under
+ *   `strict_peripherals`. Debugger writes pass. Measured on an STM32U575 USART2 and LPUART1, an
+ *   STM32H573 USART6 and LPUART1 and an STM32L476 USART3 and LPUART1, 2026-12-08, the DMA write
+ *   follows the CPU write. UART4 and UART5 and the other parts take the rules, inferred.
+ * - BRR and SCARCNT take writes with UE 1 on the measured instances, the others inferred as
+ *   above. A write of the value BRR already holds logs nothing. RM0456
+ *   66.8.6 and 67.7.6, RM0481 56.8.6 and 57.7.6 and RM0351 40.8.4 and 41.7.4 say BRR "can only be
+ *   written" with UE 0, RM0456 66.8.4, RM0481 56.8.4 and RM0351 40.8.3 allow SCARCNT 0 only.
+ * - A BRR written with UE 1 sets the rate of the next frame. A frame being sent finishes at the
+ *   old rate. A host frame being received finishes at the old rate. A frame received from another
+ *   machine is sampled at the new rate at its end and reads as noise. The chip takes the new rate
+ *   at once, the rest of a received frame is sampled at the new rate and the transmitter sends
+ *   the bits left of a frame at the new rate, measured on an STM32L476 and inferred on the
+ *   STM32U5 and the STM32H5. The break stop time, the IDLE timer and the line hold use the rate
+ *   current when they are due, inferred. The transmitter of an LPUART runs up to 220 clock cycles
+ *   late after a slower rate and 3500 cycles late after a doubled one, measured on an STM32L476
+ *   LPUART1, the model sends the next frame on time.
+ * - A BRR written to an LPUART below 0x300 keeps the old value with UE 0 and UE 1, the CPU and the
+ *   DMA, logs once and raises `ModelError` under `strict_peripherals`. Measured with 0 on an
+ *   STM32L476, the 0x300 bound is RM0351 41.4.4, RM0456 67.4.8 and RM0481 57.7.6, inferred on the
+ *   STM32U5 and the STM32H5.
+ * - ADD is locked with UE 1 whether RE is 0 or 1, measured on the three parts, where RM0351
+ *   40.8.2 and 41.7.2 and RM0481 57.7.3 allow it with RE 0. CLKEN is locked on the STM32U5, the
+ *   STM32H5 and the STM32L4 USART, FIFOEN on the USART and the LPUART, WUS on the STM32L4, as WUS0
+ *   and WUS1 on the STM32H5, RM0351 40.8.3 and 41.7.3, RM0481 56.8.4 and 57.7.4.
+ * - A CR1 word that clears UE keeps the locked fields and lands the others, the lock is judged
+ *   with the UE the write found. A word that sets UE takes the locked fields. The word that clears
+ *   UE logs nothing and raises nothing under `strict_peripherals`. Measured on the three parts,
+ *   RM0456 66.8.1 leaves the case open.
  * - GT and PSC, RM0456 66.8.7, RM0481 56.8.7, RM0351 40.8.5, and TRIGSEL, IDLEDIS, TRIGEN,
  *   TRIGPOL and TDN, RM0456 66.8.16 and 67.7.14, change only with UE 0 and are held as the
- *   fields above. RM0456 66.8.7 and 66.8.16 state the lock, the readback is inferred.
+ *   fields above, measured on an STM32U575.
  * - TECLREN, bit 31 of AUTOCR, takes writes with UE 1: RM0456 66.8.16 and 67.7.14 name bits 31:23
  *   reserved and no lock for it, inferred.
- * - A refused write leaves the field at its old value and reads it back. The manuals say the
- *   field "can only be written when the USART is disabled (UE = 0)" and state neither what a
- *   refused write does nor what the field reads, inferred.
- * - A CR1 write that clears UE takes effect whole, locked fields included. RM0456 66.8.1 leaves
- *   the case of one word clearing UE and changing a locked field open, inferred.
- * - SCARCNT written 0 with UE 1 is taken: RM0456 66.8.4, RM0481 56.8.4 and RM0351 40.8.3 allow
- *   only 0 then. A non-zero write is held, as a refused write.
- * - CLKEN is not locked on the STM32U5 and the STM32H5: RM0456 66.8.3 and RM0481 56.8.3 give
- *   the field no UE sentence, inferred.
- * - The lock applies to DMA writes as to CPU writes, the manuals name no initiator, inferred.
+ * - A refused write leaves the field at its old value and reads it back, measured.
  * - IDLE is never gated on RXFNE, which RM0456 66.8.10 does.
  * - In FIFO mode the RX FIFO and RDR hold nine characters, RXFF sets at the ninth and ORE after
  *   the tenth, RM0456 66.8.10. RXFF reads 0 without FIFO mode. RTS reads not ready when the
@@ -576,10 +595,23 @@ struct lock
  *   nothing, and that NE and PE count as FE does for the byte behind, are inferred.
  * - RXFRQ and UE 0 then 1 discard a queued dropped byte without raising its flag, and RXFT counts
  *   it as a character, measured on an STM32H573IIK3Q (USART6, FIFO on), 2026-12-08.
- * - With DMAR cleared and set again while the DMA channel is disabled, the chip raises no request
- *   for a byte waiting in RDR, clean or errored, measured on an STM32H573IIK3Q (USART6, FIFO on).
- *   The model raises the request at once and the DMA moves the byte when the channel is enabled.
- *   With the channel enabled the request returns, as modelled.
+ * - The receive request is a level the DMA controller keeps a memory of, on GPDMA1 of an
+ *   STM32H573IIK3Q (USART6) and an STM32U575ZIT6Q (USART2), 2026-12-09, and on DMA1 of an
+ *   STM32L476RG (USART3), see GPDMA and DMA. With DMAR cleared and set again while the channel is
+ *   disabled and a byte waits in RDR, GPDMA1 raises no request for it until the CPU reads that
+ *   byte and another follows, queued or new, a byte into an empty RDR is served at once. DMA1
+ *   moves the byte at the enable. DMAR set for the first time stalls nothing, and with the
+ *   channel enabled the request returns.
+ * - A CPU read of RDR made with DMAR 1 while no channel is enabled leaves one pending request,
+ *   served at the next enable with RDR as it stands: GPDMA1 moves one more item than there are
+ *   bytes, DMA1 merges it with the request of the byte. DMAR 0 at the read leaves none. Clearing
+ *   DMAR cancels it, inferred. A UE 0, an RXFRQ and a reset of the USART or the controller clear
+ *   it and a stall, inferred. LPDMA1, LPUART1 and DMA2 take the rules, inferred. The other USART
+ *   and UART instances, the other parts of each family, a suspended channel, which does not serve,
+ *   and the byte RDR keeps after RXFRQ are inferred too.
+ * - RDR keeps the last byte read when the receive buffer is empty, measured for a DMA read on
+ *   GPDMA1, inferred for a CPU read and for DMA1. It reads 0 after a reset and UE 0 and keeps its
+ *   byte after RXFRQ. The STM32L1 reads 0.
  * - CMF sets with RXNE when a received character equal to ADD[7:0] reaches RDR, the compare on the
  *   RDR character zero extended: the parity bit counts where it sits at bit 7 or below, bit 8 of a
  *   9-bit word and ADDM7 do not. CMF stays until ICR.CMCF, a byte that does not match neither sets
@@ -749,6 +781,7 @@ private:
   auto               raise_flags(rx_entry const& entry) -> bool;
   auto               settle_head() -> bool;
   void               update_rx_request();
+  [[nodiscard]] auto rx_request_level() const -> bool;
   [[nodiscard]] auto next_host_frame() -> std::optional<host_frame>;
   [[nodiscard]] auto entry_of(host_frame const& frame) -> rx_entry;
   [[nodiscard]] auto sampled_entry(host_frame const& frame, std::optional<std::uint64_t> next_start)
@@ -858,6 +891,7 @@ private:
   std::vector<field_ref>                       stop_mode_;
   bool                                         stop_mode_logged_{};
   bool                                         mute_logged_{};
+  bool                                         low_brr_logged_{};
   core::clock_domain                           kernel_;
   irq_line&                                    line_;
   bool                                         unsupported_logged_{};
@@ -877,7 +911,6 @@ private:
   std::uint32_t                                sequence_{};
   std::optional<field_ref>                     auto_baud_;
   std::optional<field_ref>                     auto_baud_mode_;
-  std::optional<field_ref>                     retransmissions_;
 };
 
 static_assert(names_every_role(sci3_fifo_names));
@@ -1099,17 +1132,15 @@ usart::usart(
   if(not sci2_)
   {
     auto const presc = prescaler_.has_value();
-    auto const tables = low_power_ ? std::array<locked_fields, 7>{{{cr1_, lpuart_cr1},
+    auto const tables = low_power_ ? std::array<locked_fields, 6>{{{cr1_, lpuart_cr1},
                                                                    {"CR2", lpuart_cr2},
                                                                    {"CR3", lpuart_cr3},
-                                                                   {"BRR", whole_brr},
                                                                    {"PRESC", whole_presc},
                                                                    {"GTPR", gtpr_locked},
                                                                    {"AUTOCR", autocr_locked}}}
-                                   : std::array<locked_fields, 7>{{{cr1_, usart_cr1},
+                                   : std::array<locked_fields, 6>{{{cr1_, usart_cr1},
                                                                    {"CR2", usart_cr2},
                                                                    {"CR3", usart_cr3},
-                                                                   {"BRR", whole_brr},
                                                                    {"PRESC", whole_presc},
                                                                    {"GTPR", gtpr_locked},
                                                                    {"AUTOCR", autocr_locked}}};
@@ -1135,15 +1166,7 @@ usart::usart(
       {
         if(std::ranges::contains(names, std::string_view{bits.name}))
         {
-          auto const bit_mask = field(reg_name, bits.name).mask();
-          if(variant.add_open_with_receiver_off and reg_name == "CR2" and bits.name == "ADD")
-          {
-            entry.open_when_receiver_off |= bit_mask;
-          }
-          else
-          {
-            entry.mask |= bit_mask;
-          }
+          entry.mask |= field(reg_name, bits.name).mask();
         }
         else if(variant.clken_locked and reg_name == "CR2" and bits.name == "CLKEN")
         {
@@ -1183,9 +1206,8 @@ usart::usart(
       }
     }
   }
-  auto_baud_       = optional("CR2", "ABREN");
-  auto_baud_mode_  = optional("CR2", "ABRMOD");
-  retransmissions_ = optional("CR3", "SCARCNT");
+  auto_baud_      = optional("CR2", "ABREN");
+  auto_baud_mode_ = optional("CR2", "ABRMOD");
   for(auto const& [reg, name] : std::array<std::pair<std::string_view, std::string_view>, 8>{
           {
            {"CR2", "CLKEN"},
@@ -1267,6 +1289,29 @@ auto usart::on_write(
       }
     }
   }
+  if(low_power_ and access.by != initiator::debugger and word == baud_.offset)
+  {
+    auto const stored = regs.peek(word);
+    auto const merged = merge_write(stored, offset, size, value);
+    if(auto const written = baud_.of(merged);
+       written < lpuart_min_brr and written != baud_.of(stored))
+    {
+      if(not std::exchange(low_brr_logged_, true))
+      {
+        warn(
+            "BRR", std::format(
+                       "BRR written with {:#x}: LPUART_BRR below {:#x} is ignored, the old value "
+                       "stays, RM0351 41.4.4",
+                       written, lpuart_min_brr));
+      }
+      if(ctx_.strict_peripherals)
+      {
+        throw model_error(desc_.name, "BRR", word);
+      }
+      return dispatch_model::on_write(
+          regs, word, 4, old, baud_.with(merged, baud_.of(stored)), access);
+    }
+  }
   auto const found = std::ranges::find(locks_, word, &lock::offset);
   if(found == locks_.end() or access.by == initiator::debugger)
   {
@@ -1274,7 +1319,7 @@ auto usart::on_write(
   }
   auto const stored = regs.peek(word);
   auto const merged = merge_write(stored, offset, size, value);
-  if(not enabled() or (word == enable_.offset and enable_.of(merged) == 0))
+  if(not enabled())
   {
     note_unmodelled(*found, stored, merged);
     return dispatch_model::on_write(regs, offset, size, old, value, access);
@@ -1284,20 +1329,9 @@ auto usart::on_write(
   {
     mask |= auto_baud_mode_->mask();
   }
-  if(retransmissions_ and word == retransmissions_->offset and retransmissions_->of(merged) != 0)
-  {
-    mask |= retransmissions_->mask();
-  }
-  if(found->open_when_receiver_off != 0 and get(regs_, receive_) == 0)
-  {
-    mask &= ~found->open_when_receiver_off;
-  }
-  else
-  {
-    mask |= found->open_when_receiver_off;
-  }
-  auto const kept = (merged & ~mask) | (stored & mask);
-  if(kept != merged)
+  auto const kept          = (merged & ~mask) | (stored & mask);
+  auto const clears_enable = word == enable_.offset and enable_.of(merged) == 0;
+  if(kept != merged and not clears_enable)
   {
     if(not std::exchange(found->logged, true))
     {
@@ -1450,6 +1484,7 @@ void usart::restore_reset_values(bool keep_host)
   sequence_               = 0;
   tx_dma_.resolve();
   rx_dma_.resolve();
+  rx_dma_.notify(request_event::cleared);
   flags();
 }
 
@@ -1524,7 +1559,7 @@ auto usart::frame_ps() -> std::uint64_t
   {
     if(low_power_)
     {
-      clocks_per_bit = brr < 0x300 ? 0 : brr;
+      clocks_per_bit = brr < lpuart_min_brr ? 0 : brr;
       bit_divider    = 256;
     }
     else if(get(regs_, *oversampling_) != 0)
@@ -1704,21 +1739,39 @@ void usart::flags()
   put(tx_ack_, enabled() and get(regs_, transmit_) != 0 ? 1 : 0);
   put(rx_ack_, enabled() and get(regs_, receive_) != 0 ? 1 : 0);
   put(cts_, cts_on() and state_.cts_ready ? 1 : 0);
-  regs_.poke(rdr_.offset, state_.rx_fifo.empty() ? 0 : state_.rx_fifo.front().data);
+  if(not state_.rx_fifo.empty())
+  {
+    regs_.poke(rdr_.offset, state_.rx_fifo.front().data);
+  }
+  else if(sci2_)
+  {
+    regs_.poke(rdr_.offset, 0);
+  }
   interrupts();
   auto const tx_wanted = get(regs_, dma_transmit_) != 0 and get(regs_, transmit_) != 0;
   tx_dma_.set(enabled() and tx_wanted and get(regs_, tx_not_full_) != 0);
   update_rx_request();
 }
 
-void usart::update_rx_request()
+auto usart::rx_request_level() const -> bool
 {
   auto const wanted = get(regs_, dma_receive_) != 0 and get(regs_, receive_) != 0;
   auto const masked =
       bit(dma_disable_) != 0
       and (get(regs_, framing_) != 0 or get(regs_, noise_) != 0 or get(regs_, parity_) != 0);
-  rx_dma_.set(
-      enabled() and wanted and get(regs_, rx_not_empty_) != 0 and (not masked or state_.dma_grant));
+  return enabled()
+     and wanted
+     and get(regs_, rx_not_empty_) != 0
+     and (not masked or state_.dma_grant);
+}
+
+void usart::update_rx_request()
+{
+  if(enabled() and get(regs_, dma_receive_) == 0)
+  {
+    rx_dma_.notify(request_event::dropped);
+  }
+  rx_dma_.set(rx_request_level());
 }
 
 void usart::interrupts()
@@ -1772,7 +1825,9 @@ void usart::control_written(std::uint32_t, std::uint32_t)
     }
     state_.tx_fifo.clear();
     state_.rx_fifo.clear();
-    state_.dma_grant     = false;
+    state_.dma_grant = false;
+    rx_dma_.notify(request_event::cleared);
+    regs_.poke(rdr_.offset, 0);
     state_.receiving     = false;
     state_.idle_pending  = false;
     state_.break_pending = false;
@@ -1937,6 +1992,7 @@ void usart::request_written(std::uint32_t, std::uint32_t now)
   {
     state_.rx_fifo.clear();
     state_.dma_grant = false;
+    rx_dma_.notify(request_event::cleared);
     resume_host();
   }
   if(flush_tx_ and flush_tx_->of(now) != 0)
@@ -1965,6 +2021,10 @@ auto usart::on_read(register_file& regs, std::uint32_t offset, std::uint8_t size
   if(ctx.by == initiator::debugger or state_.rx_fifo.empty())
   {
     return dispatch_model::on_read(regs, offset, size, ctx);
+  }
+  if(ctx.by == initiator::cpu and rx_request_level())
+  {
+    rx_dma_.notify(request_event::read_by_cpu);
   }
   auto const value = state_.rx_fifo.front().data;
   state_.rx_fifo.erase(state_.rx_fifo.begin());
@@ -2434,6 +2494,7 @@ auto usart::settle_head() -> bool
   if(not state_.rx_fifo.empty())
   {
     raised = raise_flags(state_.rx_fifo.front()) or raised;
+    rx_dma_.notify(request_event::loaded);
   }
   return raised;
 }

@@ -582,6 +582,41 @@ TEST_CASE("RM0038 27.3.13: DMA1 channel 5 takes each received word from RXNE")
   CHECK(r.finish() == std::vector<std::uint32_t>{'k', 'n', 0, 0});
 }
 
+TEST_CASE(
+    "an STM32L1 CPU read of DR with DMAR 1 and DMA1 channel 5 off leaves no request, inferred")
+{
+  constexpr address dma1        = 0x4002'6000;
+  constexpr address ccr5        = dma1 + 0x58;
+  constexpr address cndtr5      = dma1 + 0x5C;
+  constexpr address cpar5       = dma1 + 0x60;
+  constexpr address cmar5       = dma1 + 0x64;
+  constexpr address destination = 0x2000'1000;
+  for(auto const read_first : {false, true})
+  {
+    CAPTURE(read_first);
+    rig r{"main"};
+    popcorn::testing::enable_clocks(
+        *r.f->target, {
+                          {"APB2ENR", "USART1EN"},
+                          {"AHBENR",  "DMA1EN"  }
+    });
+    r.parked_receiver(dmar);
+    std::array<periph::host_frame, 1> frames{{{.data = 'q'}}};
+    r.queue(frames);
+    r.idle_to(r.now_ps() + 4 * frame);
+    if(read_first)
+    {
+      CHECK(r.cpu_read(usart1 + dr) == 'q');
+    }
+    r.write(cpar5, usart1 + dr);
+    r.write(cmar5, destination);
+    r.write(cndtr5, 8);
+    r.write(ccr5, 1u | (1u << 7));
+    r.idle_to(r.now_ps() + 4 * frame);
+    CHECK(r.read(cndtr5) == (read_first ? 8u : 7u));
+  }
+}
+
 TEST_CASE("RM0038 27.6.1: IDLE rises one frame after the last frame, SR then DR clears it")
 {
   rig r{"main"};

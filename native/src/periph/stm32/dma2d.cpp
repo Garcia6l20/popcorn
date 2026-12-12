@@ -13,7 +13,6 @@
 #include <expected>
 #include <format>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -50,14 +49,22 @@ struct dma2d_state
 {
   std::array<std::uint32_t, clut_banks * clut_bank_words> clut{};
   std::uint64_t                                           anchor_ps{};
-  std::uint64_t                                           anchor_cycles{};
-  std::uint64_t                                           line_end{};
-  std::uint64_t                                           line_len{};
+  std::uint64_t                                           anchor_quarters{};
+  std::uint64_t                                           due{};
+  std::uint64_t                                           load_len{};
   std::uint64_t                                           queued{};
+  std::uint64_t                                           plan_latency{};
+  std::uint64_t                                           plan_period{};
+  std::uint64_t                                           plan_interval{};
+  std::uint64_t                                           plan_first{};
+  std::uint64_t                                           plan_twif{};
+  std::uint32_t                                           plan_line_bursts{};
+  std::uint32_t                                           plan_bursts{};
   std::uint32_t                                           written{};
   std::uint32_t                                           generation{};
   std::uint32_t                                           rate_hz{};
   std::uint32_t                                           line{};
+  std::uint32_t                                           twif_line{};
   bool                                                    running{};
 
   friend auto operator==(dma2d_state const&, dma2d_state const&) -> bool = default;
@@ -91,6 +98,19 @@ struct transfer_config
   bool          output_rbs{};
   bool          output_ai{};
   bool          swap_bytes{};
+};
+
+enum class item_kind
+{
+  data,
+  watermark,
+  finish
+};
+
+struct item
+{
+  item_kind     kind{};
+  std::uint64_t due{};
 };
 
 struct clut_config
@@ -275,20 +295,68 @@ constexpr auto
   return static_cast<std::uint32_t>(first);
 }
 
-constexpr auto
-    line_cycles(transfer_config const& transfer, dma2d_variant const& variant, std::uint32_t dead)
-        -> std::uint64_t
+constexpr auto round_div(std::uint64_t numerator, std::uint64_t denominator) -> std::uint64_t
 {
-  auto words = words_of(transfer.pixels, output_bits(transfer));
-  if(fetches_foreground(transfer.mode))
+  return (2 * numerator + denominator) / (2 * denominator);
+}
+
+struct burst_plan
+{
+  std::uint64_t latency{};
+  std::uint64_t period{};
+  std::uint64_t interval{};
+  std::uint64_t first{};
+  std::uint64_t twif{};
+  std::uint32_t line_bursts{};
+};
+
+constexpr auto burst_plan_of(
+    transfer_config const&    transfer,
+    dma2d_burst_timing const& timing,
+    std::uint32_t             dead) -> burst_plan
+{
+  auto const bits = std::uint64_t{output_bits(transfer)};
+  auto const line = bytes_of(transfer.pixels, static_cast<unsigned>(bits));
+  burst_plan plan{
+      .line_bursts =
+          static_cast<std::uint32_t>((line + timing.burst_bytes - 1) / timing.burst_bytes)};
+  auto const burst_words = timing.burst_bytes / 4;
+  if(transfer.mode == register_fill)
   {
-    words += words_of(transfer.pixels, layer_bits(transfer.fg));
+    plan.latency  = timing.fill_latency;
+    plan.period   = timing.fill_period_base + round_div(timing.fill_period_bits, bits);
+    plan.first    = (32 - bits) * timing.fill_first_slope / 16;
+    plan.twif     = (bits - 16) * timing.fill_twif_slope / 16;
+    plan.interval = plan.period - timing.fill_rebate;
+    plan.period += std::uint64_t{4} * dead * burst_words;
+    plan.interval += std::uint64_t{4} * dead * burst_words;
+    return plan;
   }
-  if(fetches_background(transfer.mode))
+  std::uint64_t read_words{};
+  std::uint64_t read{};
+  for(auto const& [fetched, layer] : {
+          std::pair{fetches_foreground(transfer.mode), &transfer.fg},
+          std::pair{fetches_background(transfer.mode), &transfer.bg}
+  })
   {
-    words += words_of(transfer.pixels, layer_bits(transfer.bg));
+    if(fetched)
+    {
+      read_words += (burst_words * layer_bits(*layer) + bits - 1) / bits;
+      read += round_div(std::uint64_t{timing.bus_word} * burst_words * layer_bits(*layer), bits);
+    }
   }
-  return words * (std::uint64_t{variant.cycles_per_word} + dead) + variant.line_overhead;
+  auto const narrowing = transfer.mode == with_pfc and bits < layer_bits(transfer.fg);
+  auto const extra     = std::uint64_t{4} * dead;
+  plan.latency         = narrowing ? timing.narrowing_latency : timing.bus_latency;
+  plan.interval =
+      read + timing.bus_word * burst_words - timing.bus_rebate + extra * (read_words + burst_words);
+  plan.period = plan.interval - (narrowing ? timing.narrowing_rebate : 0);
+  plan.first  = transfer.mode == memory_to_memory ? timing.copy_first + extra * read_words
+                                                  : read + extra * read_words;
+  plan.twif   = transfer.mode == memory_to_memory ? 0
+              : narrowing                         ? timing.narrowing_twif
+                                                  : timing.blend_twif;
+  return plan;
 }
 
 constexpr auto
@@ -299,20 +367,17 @@ constexpr auto
   return words * (std::uint64_t{variant.cycles_per_word} + dead) + variant.line_overhead;
 }
 
-constexpr auto cycles_in(std::uint64_t ps, std::uint32_t hz) -> std::uint64_t
-{
-  return static_cast<std::uint64_t>(static_cast<unsigned __int128>(ps) * hz / ps_per_second);
-}
-
-constexpr auto ps_of(std::uint64_t cycles, std::uint32_t hz) -> std::uint64_t
+constexpr auto quarters_in(std::uint64_t ps, std::uint32_t hz) -> std::uint64_t
 {
   return static_cast<std::uint64_t>(
-      (static_cast<unsigned __int128>(cycles) * ps_per_second + hz - 1) / hz);
+      (static_cast<unsigned __int128>(ps) * hz * 8 + ps_per_second) / (2 * ps_per_second));
 }
 
-constexpr auto copy_granule(unsigned bits, bool swap_bytes) -> std::uint32_t
+constexpr auto ps_of(std::uint64_t quarters, std::uint32_t hz) -> std::uint64_t
 {
-  return swap_bytes ? std::lcm(16u, bits) / bits : 1u;
+  return static_cast<std::uint64_t>(
+      (static_cast<unsigned __int128>(quarters) * ps_per_second + 4 * std::uint64_t{hz} - 1)
+      / (4 * std::uint64_t{hz}));
 }
 
 struct layer_regs
@@ -358,59 +423,81 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *        the flags and `DMA2D_IRQn`, the two CLUT memories with their automatic loading, the
  *        configuration check of a START and the six transfer modes of `CR.MODE`.
  *
- *        A transfer moves one line per event. Line `i` of `NL` completes `start_latency + (i + 1) *
- *        line_cycles` HCLK cycles after START, where `line_cycles` is the 32-bit words of the line
- *        times `cycles_per_word + dead time` plus `line_overhead`, the words being those of the
- *        output line and of the line of every fetched layer. The dead time is `AMTCR.DT` while
- *        `AMTCR.EN` is 1 and 0 otherwise, one access being one 32-bit word, and a `DT` written
- *        while the transfer runs applies from the next line. RM0456 gives no cycle count, so the
- *        three constants, the one-word-per-cycle default and the dead time rule are inferred. An
- *        HCLK change after START keeps the whole cycles elapsed and runs the rest at the new rate,
- *        the cycles of the old rate rounded down at the change, an HCLK of 0 Hz holds the transfer
- *        until the clock returns, inferred. A START with the HCLK stopped logs one warning, raises
- *        model_error under strict_peripherals and otherwise starts the transfer held. The source
- *        line is read and the destination line written at that completion, so a read of the
- *        destination between two events sees the earlier lines only. Line addresses advance by the
- *        line bytes plus `LO`, in pixels of the layer format (`LO[13:0]`) or in bytes with `LOM`.
- *        Register-to-memory writes `OCOLR` in the `OPFCCR` format with `RBS` and `AI`.
- *        Memory-to-memory copies the source bytes unchanged, `SB` swaps them two by two in the
- *        written line, inferred. When the last line has been written START, ABORT and SUSP clear
- *        and `TCIF` sets. `TWIF` sets with the write of line `LW`, counted from 0 and never for
- *        `LW` of `NL` or more, inferred, so the reset `LW` of 0 sets it with the first line of
- *        every transfer. A written ABORT clears START, ABORT and SUSP with no `TCIF`. A written
- *        SUSP freezes the elapsed cycles until it is cleared and START ends at the last line as if
- *        the transfer had started later by the time suspended. At an ABORT and at a SUSP the pixels
- *        of the current line the elapsed cycles cover, `elapsed * PL / line_cycles` rounded down,
- *        are written, rounded down to a count whose bytes pair whole under `SB` (2 pixels for
- *        RGB888 and for 8-bit pixels, 4 for 4-bit) and in memory-to-memory to whole bytes,
- *        inferred. Resuming writes the rest of the line at its end, inferred. ABORT or SUSP written
- *        while no START is set stay set, a START that then passes the check aborts at once with
- *        ABORT and starts suspended with SUSP, inferred. A refused access of either block call, an
- *        address that leaves the 32-bit space, or an unmapped, closed or write-refused target ends
- *        the transfer at that line with `TEIF` and START cleared, and the bytes of the line before
- *        the failing access stay written, none of an unreadable source line, inferred. The same
- *        ends an ABORT or a SUSP whose pixels reach a refused address, inferred. A firewall verdict
- *        that reads zero and drops writes is no error. The block calls carry the DMA master
- *        attributes: Secure and privileged as the TZSC `DMA2DSEC` and `DMA2DPRIV` bits say under
- *        TrustZone, Non-secure and privileged without TrustZone since no TZSC exists to set the
- *        privilege, inferred and not measurable, since no unprivileged Non-secure master exists
- *        without TrustZone. A 4-bit memory-to-memory transfer with an odd `OOR` in pixels is
+ *        A transfer writes bursts of 32 bytes of output. A transfer of `N` bursts, `N` the sum over
+ *        its lines of the line bytes divided by 32 and rounded up, ends `L + P * N` HCLK cycles
+ *        after START, measured on an STM32U575 at 4 MHz for the eight shapes of the timing
+ *        measurement of 2026-12-08, the polled `TCIF` of its 32 cells within 3 cycles of the model,
+ *        exact for 24 of them. The burst `j` is in memory from `a + (j - 1) * P_w` cycles, and a
+ *        line costs nothing of its own. `L` and `P` are 23 and 14 for register-to-memory ARGB8888,
+ *        23 and 21 for RGB565, 13 and 27 for memory-to-memory and for the PFC ARGB8888 to ARGB8888,
+ *        and 13 and 55 for the blend of ARGB8888 over RGB565 to RGB565, measured. The PFC ARGB8888
+ *        to RGB565 takes 19 and 40.5 and the blend of ARGB8888 over ARGB8888 13 and 41, fits of the
+ *        measured 18.5 and 40.55 and 12.3 and 41.1, inferred. `a` and `P_w` are the model's fit of
+ *        the byte staircase, see the abort rule for its residual. Every other format and mode
+ *        follows the same laws, inferred: a bus-bound burst takes 1.75 cycles per 32-bit word read
+ *        or written and one cycle less, `L` is 13 and 19 for a PFC to an output narrower than its
+ *        input, the first burst waits for the words it reads and a copy for 1.5 cycles, a fill of
+ *        `b` bits per pixel takes `7 + 224 / b` cycles per burst, and the time is kept in quarters
+ *        of an HCLK cycle.
+ *        The dead time is `AMTCR.DT` while `AMTCR.EN` is 1 and 0 otherwise, it adds that many
+ *        cycles to every 32-bit word of a burst, read or written, and its value at START holds for
+ *        the transfer, inferred. RM0456 gives no cycle count. An HCLK change after START keeps the
+ *        quarter cycles elapsed, rounded to the nearest, and runs the rest at the new rate, an HCLK
+ *        of 0 Hz holds the transfer until the clock returns, inferred. A START with the HCLK
+ *        stopped logs one warning, raises model_error under strict_peripherals and otherwise starts
+ *        the transfer held. The destination line is written with its last burst and its source read
+ *        then, so a read of the destination between two writes sees the earlier lines only. Line
+ *        addresses advance by the line bytes plus `LO`, in pixels of the layer format (`LO[13:0]`)
+ *        or in bytes with `LOM`. Register-to-memory writes `OCOLR` in the `OPFCCR` format as
+ *        written, `RBS` and `AI` do not apply there while they apply in the PFC mode 1, measured on
+ *        an STM32U575, RM0456 19.3.8 says otherwise, and `SB` swaps the bytes written, inferred.
+ *        `RBS` and `AI` of the output stage of the blend modes 2, 4 and 5 are inferred.
+ *        Memory-to-memory copies the source bytes unchanged and `SB` has no effect there, measured
+ *        on an STM32U575 for 16 RGB565 pixels and inferred for the other formats, so a `SB`
+ *        configuration the PFC modes refuse does not set `CEIF`, inferred. When the last burst is
+ *        complete START, ABORT and SUSP clear and `TCIF` sets. `TWIF` sets with the line `LW`
+ *        counted from 1, never for an `LW` of 0 or above `NL`, and with the last line for `LW` =
+ *        `NL`, measured on an STM32U575. It rises 0 to 27 cycles after the end of a line below `NL`
+ *        and with `TCIF` for `LW` = `NL`, see the timing rule. A written ABORT clears START and
+ *        ABORT with no `TCIF`, measured on an STM32U575, and SUSP too, inferred. A written SUSP
+ *        freezes the elapsed cycles until it is cleared and the transfer ends as if it had started
+ *        later by the time suspended. At an ABORT and at a SUSP the bursts that began, the burst in
+ *        flight included, are written, `bursts(d)` = 0 for `d` below `a` and 1 + floor((`d` - `a`)
+ *        / `P_w`) after, each burst 32 bytes and a partial last burst of a line its remaining
+ *        bytes, byte-wise with no pixel rounding. The 32 byte bursts and the byte-wise count are
+ *        measured on an STM32U575, the values of `a` and `P_w` are the model's fit of the measured
+ *        staircase and inferred outside its residual, see the abort rule. SUSP then ABORT leaves
+ *        the bytes of an ABORT at the same cycle, measured on a PFC ARGB8888 line, inferred for the
+ *        other modes. Resuming writes the rest of the transfer with its bursts, inferred. ABORT or
+ *        SUSP written while no START is set stay set, a START that then passes the check aborts at
+ *        once with ABORT and starts suspended with SUSP, inferred. A refused access of either block
+ *        call, an address that leaves the 32-bit space, or an unmapped, closed or write-refused
+ *        target ends the transfer at that line with `TEIF` and START cleared, and the bytes of the
+ *        line before the failing access stay written, none of an unreadable source line, inferred.
+ *        The same ends an ABORT or a SUSP whose pixels reach a refused address, inferred. A
+ *        firewall verdict that reads zero and drops writes is no error. The block calls carry the
+ *        DMA master attributes: Secure and privileged as the TZSC `DMA2DSEC` and `DMA2DPRIV` bits
+ *        say under TrustZone, Non-secure and privileged without TrustZone since no TZSC exists to
+ *        set the privilege, inferred and not measurable, since no unprivileged Non-secure master
+ *        exists without TrustZone. A 4-bit memory-to-memory transfer with an odd `OOR` in pixels is
  *        unsupported.
  *
  *        Modes 1, 2, 4 and 5 convert each line. A fetched layer expands to ARGB8888 with `RBS`,
  *        then `AI` on its alpha and on `ALPHA`, then `AM`, in that order, inferred. `AM` replaces
- *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, inferred. Mode 1 writes
- *        that layer. Modes 2, 4 and 5 blend the foreground over the background with both divisions
- *        of the blend equation rounded down and the pixel 0 when the output alpha is 0, inferred,
- *        and the layer that fetches nothing in modes 4 and 5 is the pixel of its `xxCOLR` with
- *        alpha 0xFF, `RBS`, `AI`, `AM` and `ALPHA` of that layer applied and its `CM` ignored,
- *        inferred. The output pixel narrows to the `OPFCCR` format by dropping the low bits,
- *        inferred, with `RBS` and `AI` applied first and `SB` after. The foreground, the background
- *        and the output each follow their own `xxOR` and format, `PL` and `NL` are shared, and a
- *        line is read from every fetched layer before it is written, so an output that overlaps a
- *        source sees the lines written before it, inferred. A line stopped by SUSP reads the rest
- *        of its sources when it resumes, so an overlapping output sees the stopped prefix,
- *        inferred.
+ *        the alpha or takes the product `alpha * ALPHA / 255` rounded down, measured on an
+ *        STM32U575. Mode 1 writes that layer. Modes 2, 4 and 5 blend the foreground over the
+ *        background with both divisions of the blend equation rounded down and the pixel 0x00FFFFFF
+ *        when the output alpha is 0, measured on an STM32U575 for a foreground of alpha 0 over a
+ *        background of alpha 0 and for mode 4 with `AI`, the colors of the layers varied. The layer
+ *        that fetches nothing in modes 4 and 5 is the pixel of its `xxCOLR` with alpha 0xFF, `RBS`,
+ *        `AI`, `AM` and `ALPHA` of that layer applied, measured on an STM32U575, and its `CM`
+ *        ignored, inferred. The output pixel narrows to the `OPFCCR` format by dropping the low
+ *        bits, with `RBS` and `AI` applied first and `SB` after, in the PFC mode 1, measured on an
+ *        STM32U575, in the blend modes inferred. The foreground, the background and the output each
+ *        follow their own `xxOR` and format, `PL` and `NL` are shared, and a line is read from
+ *        every fetched layer before it is written, so an output that overlaps a source sees the
+ *        lines written before it, inferred. A line stopped by SUSP reads the rest of its sources
+ *        when it resumes, so an overlapping output sees the stopped prefix, inferred.
  *
  *        `DMA2D_ISR` flags are set by hardware only and `DMA2D_IFCR` clears them through the
  *        description's cross rules, reading 0. `DMA2D_IRQn` is high while a flag and its `CR`
@@ -438,31 +525,34 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *
  *        A fetched layer with an L8, AL44, AL88 or L4 format looks its pixels up in the CLUT of
  *        its own bank, the foreground in `FGCLUT` and the background in `BGCLUT`, an index above
- *        `CS` reading the entry stored, inferred.
+ *        `CS` reading the entry stored, measured on an STM32U575.
  *
  *        `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800, their first word is the
  *        register of that name. A 32-bit access reaches their words. A byte or half-word write of
  *        the CPU or a DMA is dropped and a read returns the stored lanes, each logs one warning and
- *        raises model_error under strict_peripherals, inferred. They read 0 after every reset, an
- *        RCC reset of `DMA2DRST` included, inferred. An RCC reset of `DMA2DRST` returns the
- *        registers, the flags and the CLUT words to their reset values.
+ *        raises model_error under strict_peripherals, inferred. They keep their words over an RCC
+ *        reset of `DMA2DRST`, measured on an STM32U575 in 20 of 20 repeats for both banks. A system
+ *        reset of every kind keeps them, inferred, the board record names no kind. A power-on and a
+ *        brown-out reset clear them to 0, a stand-in for the undefined SRAM content of the chip,
+ *        inferred. An RCC reset of `DMA2DRST` returns the registers and the flags to their reset
+ *        values.
  *
  *        A START in `FGPFCCR` or `BGPFCCR` that passes the check loads `CS + 1` entries from
  *        `xxCMAR` into the CLUT of that bank, 4 bytes each for `CCM` 0 and 3 bytes each, blue
  *        first, for `CCM` 1. The table is read with one block call at the end of the loading, the
  *        DMA master attributes of a transfer, and a 24-bit entry is stored with alpha 0xFF,
- *        inferred. The loading ends `start_latency` plus the words of the table times the cycles
- *        per word and the dead time, plus `line_overhead`, HCLK cycles after START, as one line of
- *        a transfer, inferred. It then sets `CTCIF`, clears START and raises `DMA2D_IRQn` with
- *        `CTCIE`. A refused access of the block call sets `TEIF` instead and no `CTCIF`, the
- *        entries wholly before the refused access stay stored, inferred. A table that leaves the
- *        32-bit space sets `TEIF` and stores no entry, inferred. ABORT and SUSP of `CR` act on a
- *        loading as on a transfer. At either the entries the elapsed cycles cover,
- *        `elapsed * entries / line_cycles` rounded down, are stored. An abort sets no `CTCIF` and
- *        clears START of the bank, ABORT and SUSP, a suspend freezes the elapsed cycles,
- *        inferred. An ABORT stored while idle aborts a CLUT START that passes the check at once
- *        and stores no entry, a SUSP stored while idle starts it suspended, inferred. A data
- *        START refused as busy clears SUSP and releases a suspended loading, inferred.
+ *        measured on an STM32U575 through an L8 pixel into ARGB8888. The loading ends
+ *        `start_latency` plus the words of the table times the cycles per word and the dead time,
+ *        plus `line_overhead`, HCLK cycles after START, inferred. It then sets `CTCIF`, clears
+ *        START and raises `DMA2D_IRQn` with `CTCIE`. A refused access of the block call sets `TEIF`
+ *        instead and no `CTCIF`, the entries wholly before the refused access stay stored,
+ *        inferred. A table that leaves the 32-bit space sets `TEIF` and stores no entry, inferred.
+ *        ABORT and SUSP of `CR` act on a loading as on a transfer. At either the entries the
+ *        elapsed cycles cover, `elapsed * entries / loading cycles` rounded down, are stored. An
+ *        abort sets no `CTCIF` and clears START of the bank, ABORT and SUSP, a suspend freezes the
+ *        elapsed cycles, inferred. An ABORT stored while idle aborts a CLUT START that passes the
+ *        check at once and stores no entry, a SUSP stored while idle starts it suspended, inferred.
+ *        A data START refused as busy clears SUSP and releases a suspended loading, inferred.
  *
  *        RM0456 19.3.13 makes the CLUT inaccessible to the CPU while a transfer that uses it runs
  *        and 19.3.16 lists a CLUT access during a loading or a transfer as the `CAEIF` case. An
@@ -480,74 +570,113 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  *   register encoding of RM0456 19.5.1.
  * - A fetched layer in ARGB8888, RGB888, RGB565, ARGB1555, ARGB4444, L8, AL44, AL88, L4, A8 or A4
  *   expands to ARGB8888. The output is ARGB8888, RGB888, RGB565, ARGB1555 or ARGB4444 and narrows
- *   by dropping the low bits of each channel, inferred. `RBS` and `AI` of `OPFCCR` apply before the
- *   narrowing and `SB` after it, inferred.
- * - Register-to-memory writes `OCOLR` in the `OPFCCR` format, `RBS` swapping its R and B fields and
- *   `AI` inverting its alpha, RM0456 19.3.8.
- * - Memory-to-memory copies the source bytes unchanged and `SB` swaps them two by two in the
- *   written line, inferred.
- * - The fixed layer of mode 4 and 5 is the pixel of its color register with alpha 0xFF, its `CM`
- *   is ignored and `RBS`, `AI`, `AM` and `ALPHA` of that layer apply, inferred.
+ *   by dropping the low bits of each channel, measured on an STM32U575. `RBS` and `AI` of `OPFCCR`
+ *   apply before the narrowing and `SB` after it in the PFC mode 1, measured on an STM32U575, and
+ *   in the blend modes 2, 4 and 5, inferred.
+ * - Register-to-memory writes `OCOLR` in the `OPFCCR` format as written, `RBS` and `AI` do not
+ *   apply, measured on an STM32U575, RM0456 19.3.8 says they swap its R and B fields and invert
+ *   its alpha. `SB` swaps the bytes written, inferred.
+ * - Memory-to-memory copies the source bytes unchanged, `SB` has no effect, measured on an
+ *   STM32U575 for 16 RGB565 pixels and inferred for the other formats. A `SB` configuration that
+ *   the alignment check of the PFC modes refuses starts and sets no `CEIF`, inferred.
+ * - The fixed layer of mode 4 and 5 is the pixel of its color register with alpha 0xFF, and `RBS`,
+ *   `AI`, `AM` and `ALPHA` of that layer apply, measured on an STM32U575. Its `CM` is ignored,
+ *   inferred.
  * - A memory-to-memory START of a 4-bit format with an odd `OOR` in pixels logs one warning and
  *   leaves START set with no line scheduled until ABORT or a reset clears it. Under
  *   strict_peripherals it raises model_error and leaves START clear. While START is set the CLUT
  *   windows raise `CAEIF` and read 0, as during any transfer, until ABORT or a reset.
  *
  * @group u5 rule "Timing"
- * - Line `i` of `NL` ends `start_latency + (i + 1) * line_cycles` HCLK cycles after START.
- *   `line_cycles` is the 32-bit words of the output line and of the line of every fetched layer,
- *   times `cycles_per_word + dead time`, plus `line_overhead`. `cycles_per_word` is 1,
- *   `line_overhead` 0 and `start_latency` 0, and the words serialise on the one AHB master port.
- *   RM0456 chapter 19 gives no cycle count, so the formula and the constants are inferred.
- * - While `AMTCR.EN` is 1 each 32-bit access takes `DT` more cycles. A `DT` written while a
- *   transfer runs applies from the line after the running one, inferred.
+ * - A transfer of `N` bursts of 32 bytes ends `L + P * N` HCLK cycles after START, the burst `j` is
+ *   in memory from `a + (j - 1) * P_w`, the line `k` is written with its last burst and a line
+ *   costs nothing of its own. `L` and `P` are measured on an STM32U575 NUCLEO-U575ZI-Q at 4 MHz
+ *   HCLK, 2026-12-08, for register-to-memory ARGB8888 (23, 14) and RGB565 (23, 21),
+ *   memory-to-memory (13, 27), PFC ARGB8888 to ARGB8888 (13, 27) and blend ARGB8888 over RGB565 to
+ *   RGB565 (13, 55), each at 16 x 1, 16 x 8, 64 x 4 and 128 x 1 pixels, the 32 polled `TCIF` times
+ *   within 3 cycles of the model. The PFC ARGB8888 to RGB565 (19, 40.5) and the blend of ARGB8888
+ *   over ARGB8888 (13, 41) are fits of the measured 18.5 and 40.55 and 12.3 and 41.1, inferred. `a`
+ *   and `P_w` are the model's fit of the byte staircase, see the abort rule for its residual.
+ * - Formats and modes the timing measurement did not run follow the laws of the shapes, inferred: a
+ *   bus-bound burst takes 1.75 cycles per 32-bit word read or written, one cycle less per burst,
+ *   the words read per burst following the bytes per pixel of each fetched layer against the
+ *   output, `a` is the words read before the first burst, a copy first writes at 1.5 cycles, `L` is
+ *   13 and 19 for a PFC to an output narrower than its input. A fill takes `7 + 224 / b` cycles per
+ *   burst for `b` bits per pixel with `L` 23, the first burst at `(32 - b) * 9.5 / 16` cycles. The
+ *   modes 4 and 5 read one layer. RM0456 chapter 19 gives no cycle count.
+ * - While `AMTCR.EN` is 1 each 32-bit word of a burst, read or written, takes `DT` more cycles, and
+ *   the first burst waits for the words it reads at that rate. The value at START holds for the
+ *   transfer, a `DT` written while it runs changes nothing, inferred.
  * - A CLUT loading ends `start_latency` plus the words of its table times `cycles_per_word + dead
  *   time`, plus `line_overhead`, HCLK cycles after START, a 24-bit entry counting 3 bytes,
  *   inferred.
- * - An HCLK change after START keeps the whole cycles elapsed and runs the rest at the new rate,
- *   inferred. An HCLK of 0 Hz holds the transfer until the clock returns, inferred. A START with
- *   the HCLK stopped logs one warning, starts held and raises model_error under strict_peripherals.
- * - A line is read and written at the end of its cycles, so a read of the destination between two
- *   line ends sees the earlier lines only. A source that overlaps the output sees the lines
- *   written before it, inferred.
+ * - An HCLK change after START keeps the quarter cycles elapsed, rounded to the nearest, and runs
+ *   the rest at the new rate, inferred. An HCLK of 0 Hz holds the transfer until the clock returns,
+ *   inferred. A START with the HCLK stopped logs one warning, starts held and raises model_error
+ *   under strict_peripherals.
+ * - A line is read and written with its last burst, so a read of the destination between two line
+ *   writes sees the earlier lines only. A source that overlaps the output sees the lines written
+ *   before it, inferred.
  *
  * @group u5 rule "Conversion and rounding"
  * - A fetched layer applies `RBS`, then `AI` on its alpha and on `ALPHA`, then `AM`, in that
- *   order, inferred. `AI` also inverts the opaque alpha of a format with no alpha channel and of a
- *   24-bit CLUT entry, inferred.
- * - `AM` 2 takes the product `alpha * ALPHA / 255` rounded down, inferred. `AM` 3 of a fetched
- *   layer, or of the fixed layer of mode 4 and 5, sets `CEIF` at START, inferred.
+ *   order, inferred. `AI` also inverts the opaque alpha of a format with no alpha channel,
+ *   measured on an STM32U575, and of a 24-bit CLUT entry, inferred.
+ * - `AM` 2 takes the product `alpha * ALPHA / 255` rounded down, measured on an STM32U575. `AM` 3
+ *   of a fetched layer, or of the fixed layer of mode 4 and 5, sets `CEIF` at START, inferred.
  * - The blend of RM0456 19.3.13 rounds the division of the alpha product and the division of each
- *   channel down, as the manual says. An output alpha of 0 gives the pixel 0, inferred.
- * - The alpha of A4 and AL44 widens by replication, inferred. An AL44 or AL88 pixel takes its alpha
- *   from the pixel and its color from the CLUT, and an AL44 index is the `L` nibble, inferred.
- * - A pixel index above `CS` reads the entry stored, inferred. A 24-bit CLUT entry is stored with
- *   alpha 0xFF, inferred.
+ *   channel down, measured on an STM32U575. An output alpha of 0 gives the pixel 0x00FFFFFF,
+ *   measured on an STM32U575 for a foreground of alpha 0 over a background of alpha 0, 16 of 16
+ *   pixels with varied colors, and for mode 4 with `AI`, 2 of 16 pixels. RM0456 does not describe
+ *   the division by an output alpha of 0.
+ * - The alpha of A4 and AL44 widens by replication, measured on an STM32U575 into ARGB8888. An AL44
+ *   pixel takes its color from the CLUT, its index is the `L` nibble and its alpha comes from the
+ *   pixel, measured on an STM32U575. An AL88 pixel takes its color from the CLUT and its alpha from
+ *   the pixel, measured on an STM32U575.
+ * - A pixel index above `CS` reads the entry stored, measured on an STM32U575. A 24-bit CLUT entry
+ *   is stored with alpha 0xFF, measured on an STM32U575 through an L8 pixel into ARGB8888.
  * - An RGB888 pixel and a 24-bit CLUT entry need byte alignment, inferred.
  *
  * @group u5 rule "Abort, suspend and watermark"
- * - ABORT and SUSP write the pixels of the current line that the elapsed cycles cover,
- *   `elapsed * PL / line_cycles` rounded down. The count rounds down to a whole byte pair under
- *   `SB`, 2 pixels for RGB888 and 8-bit pixels and 4 for 4-bit pixels, and in memory-to-memory to
- *   whole bytes, inferred.
- * - A written ABORT clears START, ABORT and SUSP with no `TCIF`, and wins over SUSP in one write,
- *   inferred. A written SUSP freezes the elapsed cycles, the transfer ends later by the time
- *   suspended and the rest of the stopped line is written at its end, inferred. A line stopped by
- *   SUSP reads the rest of its sources when it resumes, so an overlapping output sees the stopped
- *   prefix, inferred.
+ * - ABORT and SUSP write the bursts that began: 32 bytes each, the burst in flight included, whole
+ *   bursts across the lines and a partial last burst of a line with its remaining bytes, written
+ *   byte-wise with no pixel rounding, `bursts(d)` = 0 for `d` below `a` and 1 + floor((`d` - `a`) /
+ *   `P_w`) after, capped at `N`. The 32 byte bursts and the byte-wise count are measured on an
+ *   STM32U575 at 4 MHz. The values of `a` and `P_w` are the model's, a fit of the measured
+ *   staircase, inferred. Against the 1818 points of the timing measurement the model's burst count
+ *   differs from the median of the board in 213, by at most this many cycles of delay:
+ *   register-to-memory ARGB8888 19 (58 of 225 points) and RGB565 0 (0 of 216), memory-to-memory
+ *   ARGB8888 24 (37 of 229) and RGB565 10 (17 of 214), PFC ARGB8888 to ARGB8888 22 (41 of 229) and
+ *   to RGB565 16 (17 of 232), blend over ARGB8888 20 (33 of 241) and over RGB565 15 (10 of 232).
+ *   SUSP then ABORT leaves the bytes of an ABORT at the same cycle, a SUSP then a resume completes
+ *   the transfer with `TCIF`, measured on a PFC ARGB8888 line, inferred for the other modes.
+ * - A written ABORT clears START and ABORT with no `TCIF`, measured on an STM32U575. It clears SUSP
+ *   too and wins over SUSP in one write, inferred. A written SUSP reads back START and SUSP set,
+ *   measured on an STM32U575, and freezes the elapsed cycles, the transfer ends later by the time
+ *   suspended and the rest of the stopped line is written with its last burst, inferred. A line
+ *   stopped by SUSP reads the rest of its sources when it resumes, so an overlapping output sees
+ *   the stopped prefix, inferred.
  * - ABORT or SUSP written while no START is set stay set. A START that passes the check aborts at
  *   once with ABORT set and starts suspended with SUSP set, inferred.
  * - A stopped prefix that reaches a refused address ends the transfer with `TEIF`, START and SUSP
  *   cleared, inferred.
- * - `TWIF` sets with the write of line `LW` counted from 0, never for an `LW` of `NL` or more,
- *   inferred. The reset `LW` of 0 sets `TWIF` with the first line of every transfer, whatever
- *   `TWIE` says, inferred.
+ * - `TWIF` sets with the line `LW` counted from 1, never for an `LW` of 0 or above `NL`, and with
+ *   the last line for `LW` = `NL`, measured on an STM32U575 with `NL` 4 and `LW` 0 to 5. It rises
+ *   `L + P * N_k + o` cycles after START for the line `k` below `NL` with `N_k` the bursts up to
+ *   that line and `o` 8 (register-to-memory ARGB8888), 0 (RGB565 fill and copy), 27 (PFC ARGB8888
+ *   to ARGB8888, blends) or 24 (PFC ARGB8888 to RGB565), and with `TCIF` for `LW` = `NL`, measured
+ *   on an STM32U575 at 4 MHz, polled in steps of 8 cycles. The PFC to RGB565 offset is 9 for `LW`
+ *   1, the model keeps 24, inferred. A refused burst of a later line can end the transfer before
+ *   the `TWIF` of an earlier line, inferred.
  *
  * @group u5 rule "CLUT"
  * - `FGCLUT` and `BGCLUT` are 256-word memories at 0x400 and 0x800. A 32-bit access reaches a word.
  *   A byte or half-word write is dropped and a read returns the stored lanes, each logs one
  *   warning and raises model_error under strict_peripherals, inferred.
- * - The CLUT words read 0 after every reset, an RCC reset of `DMA2DRST` included, inferred.
+ * - The CLUT words keep their values over an RCC reset of `DMA2DRST`, measured on an STM32U575 in
+ *   20 of 20 repeats for both banks. A system reset of every kind keeps them, inferred, the board
+ *   record names no kind. A power-on and a brown-out reset clear them to 0, a stand-in for the
+ *   undefined SRAM content of the chip, inferred.
  * - A START in `xxPFCCR` that passes the check loads `CS + 1` entries from `xxCMAR`, 4 bytes each
  *   for `CCM` 0 and 3 bytes each, blue first, for `CCM` 1. It sets `CTCIF` and clears START at the
  *   end. A refused table access sets `TEIF` and no `CTCIF`, and the entries wholly before the
@@ -586,8 +715,13 @@ constexpr std::array<std::string_view, 6> enable_names{"CEIE", "CTCIE", "CAEIE",
  * - The virtual time advances by the instruction count only, so a running transfer never stalls
  *   the CPU. RM0456 gives no wait-state rule for such an access and silicon is not measured,
  *   inferred.
- * - The cycle count is the throughput of one word per cycle, an upper bound that a real master
- *   loses to arbitration, inferred.
+ * - The abort cells of the first ABORT measurement (a PFC ARGB8888 to ARGB8888 line of 128 pixels
+ *   aborted at 20 to 300 cycles) wrote 32 bytes at 20 cycles and 448 at 300, 14 bursts at about 20
+ *   cycles each, where the burst fit of the timing measurement for that shape gives 11 bursts at
+ *   300 cycles, 27.5 cycles per burst. The model follows the timing measurement, the two disagree,
+ *   inferred.
+ * - The first three bursts of a register-to-memory ARGB8888 fill reach memory 6 cycles apart from
+ *   cycle 6 on the chip, measured on an STM32U575. The model writes them at 0, 13 and 26 cycles.
  * - `PWR_CR2.DMA2DRAMPDS` set to 1 loses the DMA2D SRAM content in Stop modes, RM0456 10.10.2. The
  *   CLUT keeps its content across Stop whatever the bit says, inferred.
  *
@@ -656,7 +790,9 @@ private:
   [[nodiscard]] auto position() const -> std::uint64_t;
   [[nodiscard]] auto effective_rate() const -> std::uint32_t;
   [[nodiscard]] auto dead_time() const -> std::uint32_t;
-  [[nodiscard]] auto stopped_bytes(transfer_config const& transfer) const -> std::uint32_t;
+  [[nodiscard]] auto next_item() const -> item;
+  [[nodiscard]] auto bursts_at(std::uint64_t quarters) const -> std::uint32_t;
+  [[nodiscard]] auto commit_line(transfer_config const& transfer) -> bool;
   [[nodiscard]] auto write_stopped() -> bool;
   [[nodiscard]] auto loading() const -> std::optional<unsigned>;
   [[nodiscard]] auto read_clut(unsigned bank) const -> clut_config;
@@ -688,7 +824,7 @@ private:
       std::string      what);
   void               set_flag(field_ref flag);
   void               update_interrupt();
-  void               restore_reset_values();
+  void               restore_reset_values(bool keep_clut);
   void               store_clut(std::uint32_t index, std::uint32_t value);
   [[nodiscard]] auto clut_read(std::uint32_t offset, std::uint8_t size, access_ctx access)
       -> std::expected<std::uint32_t, bus_error>;
@@ -1029,8 +1165,9 @@ auto dma2d_model::read_layer(layer_regs const& layer) const -> layer_config
 
 auto dma2d_model::read_transfer() const -> transfer_config
 {
+  auto const mode = get(regs_, mode_);
   return {
-      .mode           = get(regs_, mode_),
+      .mode           = mode,
       .byte_offsets   = get(regs_, byte_offsets_) != 0,
       .pixels         = get(regs_, pixels_),
       .lines          = get(regs_, line_count_),
@@ -1040,9 +1177,9 @@ auto dma2d_model::read_transfer() const -> transfer_config
       .output_address = regs_.peek(output_memory_.offset),
       .output_offset  = regs_.peek(output_offset_.offset) & 0xFFFFu,
       .output_color   = regs_.peek(output_color_.offset),
-      .output_rbs     = get(regs_, output_rbs_) != 0,
-      .output_ai      = get(regs_, output_ai_) != 0,
-      .swap_bytes     = get(regs_, swap_bytes_) != 0};
+      .output_rbs     = get(regs_, output_rbs_) != 0 and mode != register_fill,
+      .output_ai      = get(regs_, output_ai_) != 0 and mode != register_fill,
+      .swap_bytes     = get(regs_, swap_bytes_) != 0 and mode != memory_to_memory};
 }
 
 void dma2d_model::set_flag(field_ref flag)
@@ -1135,14 +1272,21 @@ void dma2d_model::begin_transfer(std::uint32_t old, transfer_config const& trans
         stopped_logged_, "CR", control_.offset, old,
         std::format("HCLK is stopped, the transfer waits, {}", variant_.transfer_rule));
   }
-  state_.running       = true;
-  state_.anchor_ps     = ctx_.clock.time().ps;
-  state_.anchor_cycles = 0;
-  state_.line          = 0;
-  state_.written       = 0;
-  state_.line_len      = line_cycles(transfer, variant_, dead_time());
-  state_.line_end      = variant_.start_latency + state_.line_len;
-  state_.rate_hz       = effective_rate();
+  auto const plan         = burst_plan_of(transfer, variant_.burst, dead_time());
+  state_.running          = true;
+  state_.anchor_ps        = ctx_.clock.time().ps;
+  state_.anchor_quarters  = 0;
+  state_.line             = 0;
+  state_.twif_line        = 0;
+  state_.written          = 0;
+  state_.plan_latency     = plan.latency;
+  state_.plan_period      = plan.period;
+  state_.plan_interval    = plan.interval;
+  state_.plan_first       = plan.first;
+  state_.plan_twif        = plan.twif;
+  state_.plan_line_bursts = plan.line_bursts;
+  state_.plan_bursts      = plan.line_bursts * transfer.lines;
+  state_.rate_hz          = effective_rate();
   arm();
 }
 
@@ -1156,14 +1300,15 @@ void dma2d_model::begin_load(unsigned bank, std::uint32_t old)
         stopped_logged_, bank == 0 ? "FGPFCCR" : "BGPFCCR", layer.pfc.offset, old,
         std::format("HCLK is stopped, the CLUT loading waits, {}", variant_.transfer_rule));
   }
-  state_.running       = true;
-  state_.anchor_ps     = ctx_.clock.time().ps;
-  state_.anchor_cycles = 0;
-  state_.line          = 0;
-  state_.written       = 0;
-  state_.line_len      = load_cycles(read_clut(bank), variant_, dead_time());
-  state_.line_end      = variant_.start_latency + state_.line_len;
-  state_.rate_hz       = effective_rate();
+  state_.running         = true;
+  state_.anchor_ps       = ctx_.clock.time().ps;
+  state_.anchor_quarters = 0;
+  state_.line            = 0;
+  state_.twif_line       = 0;
+  state_.written         = 0;
+  state_.load_len        = 4 * load_cycles(read_clut(bank), variant_, dead_time());
+  state_.due             = 4 * variant_.start_latency + state_.load_len;
+  state_.rate_hz         = effective_rate();
   arm();
 }
 
@@ -1186,15 +1331,15 @@ auto dma2d_model::position() const -> std::uint64_t
   auto const now = ctx_.clock.time().ps;
   if(state_.rate_hz == 0 or now <= state_.anchor_ps)
   {
-    return state_.anchor_cycles;
+    return state_.anchor_quarters;
   }
-  return state_.anchor_cycles + cycles_in(now - state_.anchor_ps, state_.rate_hz);
+  return state_.anchor_quarters + quarters_in(now - state_.anchor_ps, state_.rate_hz);
 }
 
 void dma2d_model::advance()
 {
-  state_.anchor_cycles = position();
-  state_.anchor_ps     = ctx_.clock.time().ps;
+  state_.anchor_quarters = position();
+  state_.anchor_ps       = ctx_.clock.time().ps;
 }
 
 void dma2d_model::arm()
@@ -1203,9 +1348,12 @@ void dma2d_model::arm()
   {
     return;
   }
-  auto const left =
-      state_.line_end > state_.anchor_cycles ? state_.line_end - state_.anchor_cycles : 0;
-  auto const due = state_.anchor_ps + ps_of(left, state_.rate_hz);
+  if(not loading())
+  {
+    state_.due = next_item().due;
+  }
+  auto const left = state_.due > state_.anchor_quarters ? state_.due - state_.anchor_quarters : 0;
+  auto const due  = state_.anchor_ps + ps_of(left, state_.rate_hz);
   state_.queued = ctx_.events.schedule_at(vtime{due}, line_done, state_.generation, ctx_.clock) + 1;
 }
 
@@ -1254,25 +1402,69 @@ void dma2d_model::on_event(std::uint32_t kind, std::uint64_t payload)
     return;
   }
   auto const transfer = read_transfer();
+  auto const now      = position();
+  for(auto next = next_item(); next.due <= now; next = next_item())
+  {
+    switch(next.kind)
+    {
+      case item_kind::data:
+        if(not commit_line(transfer))
+        {
+          end_transfer(error_flag_);
+          return;
+        }
+        break;
+      case item_kind::watermark:
+        if(++state_.twif_line == get(regs_, watermark_line_))
+        {
+          set_flag(watermark_flag_);
+        }
+        break;
+      case item_kind::finish:
+        if(transfer.lines == get(regs_, watermark_line_))
+        {
+          set_flag(watermark_flag_);
+        }
+        end_transfer(complete_flag_);
+        return;
+    }
+  }
+  arm();
+}
+
+auto dma2d_model::next_item() const -> item
+{
+  auto const lines  = state_.plan_bursts / state_.plan_line_bursts;
+  auto const finish = state_.plan_latency + state_.plan_period * state_.plan_bursts;
+  item       best{item_kind::finish, finish};
+  if(state_.twif_line + 1 < lines)
+  {
+    auto const bursts = std::uint64_t{state_.twif_line + 1} * state_.plan_line_bursts;
+    auto const due    = state_.plan_latency + state_.plan_period * bursts + state_.plan_twif;
+    best              = {item_kind::watermark, std::min(due, finish)};
+  }
+  if(state_.line < lines)
+  {
+    auto const bursts = std::uint64_t{state_.line + 1} * state_.plan_line_bursts;
+    auto const due    = std::min(state_.plan_first + (bursts - 1) * state_.plan_interval, finish);
+    if(due <= best.due)
+    {
+      best = {item_kind::data, due};
+    }
+  }
+  return best;
+}
+
+auto dma2d_model::commit_line(transfer_config const& transfer) -> bool
+{
   auto const whole = static_cast<std::uint32_t>(bytes_of(transfer.pixels, output_bits(transfer)));
   if(not move_span(transfer, state_.written, whole))
   {
-    end_transfer(error_flag_);
-    return;
+    return false;
   }
-  if(state_.line == get(regs_, watermark_line_))
-  {
-    set_flag(watermark_flag_);
-  }
-  if(++state_.line >= transfer.lines)
-  {
-    end_transfer(complete_flag_);
-    return;
-  }
-  state_.written  = 0;
-  state_.line_len = line_cycles(transfer, variant_, dead_time());
-  state_.line_end += state_.line_len;
-  arm();
+  state_.written = 0;
+  ++state_.line;
+  return true;
 }
 
 auto dma2d_model::master_attrs() const -> popcorn::bus_attrs
@@ -1304,32 +1496,41 @@ auto dma2d_model::move_span(transfer_config const& transfer, std::uint32_t from,
     return false;
   }
   auto const attrs = master_attrs();
-  line_buffer_.resize(to - from);
   if(transfer.mode == memory_to_memory)
   {
     auto const source = line_start(
         transfer.fg.address, bytes, offset_bytes(transfer.fg.offset, transfer.byte_offsets, bits),
         state_.line);
+    line_buffer_.resize(to - from);
     if(not source or not ctx_.services.read_block(*source + from, line_buffer_, attrs))
     {
       return false;
     }
-    if(transfer.swap_bytes)
-    {
-      pix::swap_pairs(line_buffer_);
-    }
+    return ctx_.services.write_block(*destination + from, line_buffer_, attrs).has_value();
   }
-  else if(transfer.mode == register_fill)
+  auto const pixel_bytes = bits / 8;
+  auto       first       = from / pixel_bytes;
+  auto       last        = (to + pixel_bytes - 1) / pixel_bytes;
+  if(transfer.swap_bytes)
+  {
+    first -= first * pixel_bytes % 2;
+    last += (last - first) * pixel_bytes % 2;
+  }
+  line_buffer_.resize((last - first) * pixel_bytes);
+  if(transfer.mode == register_fill)
   {
     pix::fill_line(output_sink(transfer), transfer.output_color, line_buffer_);
   }
-  else if(not convert_span(
-              transfer, attrs, static_cast<std::uint32_t>(std::uint64_t{from} * 8 / bits),
-              static_cast<std::uint32_t>(std::uint64_t{to} * 8 / bits)))
+  else if(not convert_span(transfer, attrs, first, last))
   {
     return false;
   }
-  return ctx_.services.write_block(*destination + from, line_buffer_, attrs).has_value();
+  return ctx_.services
+      .write_block(
+          *destination + from,
+          std::span<std::byte const>{line_buffer_}.subspan(from - first * pixel_bytes, to - from),
+          attrs)
+      .has_value();
 }
 
 auto dma2d_model::source_pixels(
@@ -1404,35 +1605,39 @@ auto dma2d_model::convert_span(
   return true;
 }
 
-auto dma2d_model::stopped_bytes(transfer_config const& transfer) const -> std::uint32_t
+auto dma2d_model::bursts_at(std::uint64_t quarters) const -> std::uint32_t
 {
-  auto const begin = state_.line_end - state_.line_len;
-  auto const at    = position();
-  auto const into  = at > begin ? std::min(at - begin, state_.line_len) : std::uint64_t{0};
-  auto       count = state_.line_len == 0
-                       ? transfer.pixels
-                       : static_cast<std::uint32_t>(into * transfer.pixels / state_.line_len);
-  auto const bits  = output_bits(transfer);
-  if(transfer.mode == memory_to_memory)
+  if(quarters < state_.plan_first)
   {
-    count -= count % copy_granule(bits, transfer.swap_bytes);
+    return 0;
   }
-  else
-  {
-    count -= count % pix::stop_granule(output_sink(transfer));
-  }
-  return count * bits / 8;
+  auto const done = 1 + (quarters - state_.plan_first) / state_.plan_interval;
+  return static_cast<std::uint32_t>(std::min<std::uint64_t>(done, state_.plan_bursts));
 }
 
 auto dma2d_model::write_stopped() -> bool
 {
   auto const transfer = read_transfer();
-  auto const to       = stopped_bytes(transfer);
-  if(not move_span(transfer, state_.written, to))
+  auto const bursts   = bursts_at(position());
+  auto const whole = static_cast<std::uint32_t>(bytes_of(transfer.pixels, output_bits(transfer)));
+  auto const complete = bursts / state_.plan_line_bursts;
+  while(state_.line < complete)
   {
-    return false;
+    if(not commit_line(transfer))
+    {
+      return false;
+    }
   }
-  state_.written = std::max(state_.written, to);
+  auto const prefix = std::min<std::uint64_t>(
+      whole, std::uint64_t{bursts % state_.plan_line_bursts} * variant_.burst.burst_bytes);
+  if(prefix > state_.written)
+  {
+    if(not move_span(transfer, state_.written, static_cast<std::uint32_t>(prefix)))
+    {
+      return false;
+    }
+    state_.written = static_cast<std::uint32_t>(prefix);
+  }
   return true;
 }
 
@@ -1463,14 +1668,14 @@ auto dma2d_model::read_clut(unsigned bank) const -> clut_config
 
 auto dma2d_model::stopped_entries(clut_config const& clut) const -> std::uint32_t
 {
-  if(state_.line_len == 0)
+  if(state_.load_len == 0)
   {
     return clut.entries;
   }
-  auto const begin = state_.line_end - state_.line_len;
+  auto const begin = state_.due - state_.load_len;
   auto const at    = position();
-  auto const into  = at > begin ? std::min(at - begin, state_.line_len) : std::uint64_t{0};
-  return static_cast<std::uint32_t>(into * clut.entries / state_.line_len);
+  auto const into  = at > begin ? std::min(at - begin, state_.load_len) : std::uint64_t{0};
+  return static_cast<std::uint32_t>(into * clut.entries / state_.load_len);
 }
 
 auto dma2d_model::load_entries(unsigned bank, std::uint32_t from, std::uint32_t to) -> bool
@@ -1552,15 +1757,23 @@ void dma2d_model::clear_load(unsigned bank)
 void dma2d_model::drop_transfer()
 {
   ++state_.generation;
-  state_.running       = false;
-  state_.anchor_ps     = 0;
-  state_.anchor_cycles = 0;
-  state_.line_end      = 0;
-  state_.line_len      = 0;
-  state_.queued        = 0;
-  state_.written       = 0;
-  state_.rate_hz       = 0;
-  state_.line          = 0;
+  state_.running          = false;
+  state_.anchor_ps        = 0;
+  state_.anchor_quarters  = 0;
+  state_.due              = 0;
+  state_.load_len         = 0;
+  state_.queued           = 0;
+  state_.plan_latency     = 0;
+  state_.plan_period      = 0;
+  state_.plan_interval    = 0;
+  state_.plan_first       = 0;
+  state_.plan_twif        = 0;
+  state_.plan_line_bursts = 0;
+  state_.plan_bursts      = 0;
+  state_.written          = 0;
+  state_.rate_hz          = 0;
+  state_.line             = 0;
+  state_.twif_line        = 0;
 }
 
 void dma2d_model::stop_transfer()
@@ -1676,17 +1889,17 @@ void dma2d_model::flags_cleared(std::uint32_t, std::uint32_t now)
   update_interrupt();
 }
 
-void dma2d_model::reset(register_file&, reset_kind)
+void dma2d_model::reset(register_file&, reset_kind kind)
 {
-  restore_reset_values();
+  restore_reset_values(kind != reset_kind::power_on and kind != reset_kind::brown_out);
 }
 
 void dma2d_model::on_bus_reset()
 {
-  restore_reset_values();
+  restore_reset_values(true);
 }
 
-void dma2d_model::restore_reset_values()
+void dma2d_model::restore_reset_values(bool keep_clut)
 {
   for(auto const& name : claims())
   {
@@ -1696,11 +1909,14 @@ void dma2d_model::restore_reset_values()
       regs_.poke(reg(name).offset, describe(name).reset);
     }
   }
-  state_.clut.fill(0);
-  drop_transfer();
-  for(auto const& window : clut_window_)
+  if(not keep_clut)
   {
-    regs_.poke(window.offset, 0);
+    state_.clut.fill(0);
+  }
+  drop_transfer();
+  for(auto bank = 0u; bank < clut_banks; ++bank)
+  {
+    regs_.poke(clut_window_[bank].offset, state_.clut[bank * clut_bank_words]);
   }
   update_interrupt();
 }

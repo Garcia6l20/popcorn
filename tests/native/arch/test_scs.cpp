@@ -36,8 +36,10 @@ using popcorn::address;
 using popcorn::stop_reason;
 using popcorn::testing::arch_fixture;
 using popcorn::testing::m33;
+using popcorn::testing::m33_trustzone;
 using popcorn::testing::m33_with;
 using popcorn::testing::sym;
+using popcorn::testing::trustzone_options;
 using popcorn::testing::words_at;
 
 constexpr address estack = 0x200C'0000;
@@ -368,6 +370,61 @@ TEST_CASE("the debugger reads the system space between slices and from a handler
   f.set("pc", fn("scs_run"));
   REQUIRE(f.run_to_stop().reason == stop_reason::user);
   CHECK(seen == 0x410F'D214u);
+}
+
+namespace
+{
+constexpr address id_base  = 0xE000'ED40;
+constexpr address id_pfr1  = 0xE000'ED44;
+constexpr address ns_alias = 0x0002'0000;
+
+auto cpu_word(arch_fixture& f, address at) -> std::uint32_t
+{
+  constexpr address code = 0x2008'0000;
+  REQUIRE(f.target->mem().write(code, 2, 0x6818));
+  REQUIRE(f.target->mem().write(code + 2, 2, 0xbe01));
+  f.set("r3", at);
+  f.set("pc", code | 1);
+  REQUIRE(f.run_to_stop({.max_instructions = popcorn::icount{2}}).reason == stop_reason::user);
+  return static_cast<std::uint32_t>(f.reg("r0"));
+}
+
+auto id_words(arch_fixture const& f, address alias) -> std::vector<std::uint32_t>
+{
+  return words_at(*f.target, id_base + alias, 16);
+}
+}
+
+TEST_CASE(
+    "ID_PFR1 reads 0x200 with TrustZone off, measured on an STM32U575 and an STM32H573 with TZEN "
+    "0, and 0x210 with TrustZone on and no other ID word follows TrustZone, both inferred")
+{
+  arch_fixture off{m33(), "scs", {}};
+  arch_fixture on{m33_trustzone(), "scs", trustzone_options()};
+  REQUIRE(off.run_to_stop().reason == stop_reason::user);
+  REQUIRE(on.run_to_stop().reason == stop_reason::user);
+  auto const without = id_words(off, 0);
+  auto const with    = id_words(on, 0);
+  REQUIRE(without.size() == 16);
+  SUBCASE("TrustZone off, debugger and CPU load")
+  {
+    CHECK(without[1] == 0x0000'0200);
+    CHECK(cpu_word(off, id_pfr1) == 0x0000'0200);
+  }
+  SUBCASE("inferred: TrustZone on, Secure and Non-secure alias, debugger and CPU load")
+  {
+    CHECK(with[1] == 0x0000'0210);
+    CHECK(cpu_word(on, id_pfr1) == 0x0000'0210);
+    CHECK(cpu_word(on, id_pfr1 + ns_alias) == 0x0000'0210);
+  }
+  SUBCASE("inferred: the other 15 words are the same with and without TrustZone")
+  {
+    auto expected = without;
+    expected[1]   = with[1];
+    CHECK(with == expected);
+    CHECK(with[0] == 0x0000'0030);
+    CHECK(with[15] == 0x8000'C000);
+  }
 }
 
 TEST_CASE("snapshots carry the system space, into this machine and another")

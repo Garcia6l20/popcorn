@@ -55,6 +55,7 @@ constexpr std::uint32_t ocolr   = 0x38;
 constexpr std::uint32_t omar    = 0x3C;
 constexpr std::uint32_t oor     = 0x40;
 constexpr std::uint32_t nlr     = 0x44;
+constexpr std::uint32_t lwr     = 0x48;
 constexpr std::uint32_t amtcr   = 0x4C;
 
 constexpr std::uint32_t start       = 1u << 0;
@@ -108,6 +109,11 @@ constexpr auto mode(std::uint32_t value) -> std::uint32_t
 constexpr auto cycles_ps(std::uint64_t count, std::uint64_t hz) -> std::uint64_t
 {
   return (count * ps_per_s + hz - 1) / hz;
+}
+
+constexpr auto quarters_ps(std::uint64_t quarters, std::uint64_t hz) -> std::uint64_t
+{
+  return (quarters * ps_per_s + 4 * hz - 1) / (4 * hz);
 }
 
 auto options_of(bool strict) -> core::machine_options
@@ -232,6 +238,7 @@ struct scene
   bool          bytes       = false;
   std::uint32_t pixels      = 7;
   std::uint32_t lines       = 5;
+  std::uint32_t watermark   = 1;
   input         fg          = {.address = fg_at};
   input         bg          = {.address = bg_at};
   std::uint32_t out_cm      = argb8888;
@@ -266,6 +273,7 @@ void program(rig const& r, scene const& s)
 {
   r.write(cr, control_of(s));
   r.write(nlr, (s.pixels << 16) | s.lines);
+  r.write(lwr, s.watermark);
   r.write(fgpfccr, pfc_word(s.fg));
   r.write(fgcolr, s.fg.color);
   r.write(fgmar, s.fg.address);
@@ -285,6 +293,35 @@ void launch(rig const& r, scene const& s)
 {
   program(r, s);
   r.write(cr, control_of(s) | start);
+}
+
+void expect_items(rig const& r, std::uint64_t first, std::span<std::uint64_t const> items)
+{
+  auto previous = std::uint64_t{0};
+  auto index    = 0uz;
+  for(auto const quarters : items)
+  {
+    CAPTURE(quarters);
+    auto const due   = first + quarters_ps(quarters, reset_hclk_hz);
+    auto const gap   = index == 0 ? 4 : quarters - previous;
+    auto const taken = r.dues() != std::vector<std::uint64_t>{due};
+    if(taken and gap < 4)
+    {
+      previous = quarters;
+      ++index;
+      continue;
+    }
+    REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
+    r.run_to(due);
+    for(auto step = 0; step < 4 and r.dues() == std::vector<std::uint64_t>{due}; ++step)
+    {
+      r.run_to(r.f.now().ps + 1);
+    }
+    REQUIRE(r.dues() != std::vector<std::uint64_t>{due});
+    previous = quarters;
+    ++index;
+  }
+  CHECK(r.dues().empty());
 }
 
 auto pattern(std::size_t count, std::size_t phase) -> std::vector<std::byte>
@@ -734,7 +771,8 @@ TEST_CASE("mode 2 takes AM, ALPHA, RBS and AI of each layer on its own, inferred
 }
 
 TEST_CASE(
-    "mode 2 gives the output the blend equation of the six alpha pairs, by hand, inferred rounding")
+    "mode 2 gives the output the blend equation of the six alpha pairs, by hand, the zero alpha "
+    "pair 0x00FFFFFF measured on an STM32U575, inferred rounding")
 {
   rig const r;
   struct pair
@@ -745,7 +783,7 @@ TEST_CASE(
     std::uint32_t rgb;
   };
   for(auto const& entry : {
-          pair{0,   0,   0x00, 0x000000},
+          pair{0,   0,   0x00, 0xFFFFFF},
           pair{0,   255, 0xFF, 0xABCDEF},
           pair{255, 0,   0xFF, 0x123456},
           pair{255, 255, 0xFF, 0x123456},
@@ -934,7 +972,7 @@ TEST_CASE("a line stopped by SUSP reads the rest of its sources after the prefix
     CAPTURE(overlap);
     scene const s{
         .mode        = mode_convert,
-        .pixels      = 8,
+        .pixels      = 16,
         .lines       = 1,
         .fg          = {.cm = rgb565, .address = fg_at},
         .out_cm      = argb8888,
@@ -945,7 +983,7 @@ TEST_CASE("a line stopped by SUSP reads the rest of its sources after the prefix
     r.put(ram_at, before);
     auto const first = r.f.now().ps;
     launch(r, s);
-    r.run_cycles(first, 6);
+    r.run_cycles(first, 8);
     r.write(cr, control_of(s) | suspend);
     r.write(cr, control_of(s));
     r.finish();
@@ -956,17 +994,17 @@ TEST_CASE("a line stopped by SUSP reads the rest of its sources after the prefix
     if(overlap)
     {
       auto const                 at = fg_at - ram_at;
-      std::vector<std::uint32_t> pixels(8);
-      pix::decode_line(layer_of(s.fg), std::span{before}.subspan(at, 16), 0, pixels);
+      std::vector<std::uint32_t> pixels(16);
+      pix::decode_line(layer_of(s.fg), std::span{before}.subspan(at, 32), 0, pixels);
       want = before;
-      std::vector<std::byte> head(16);
-      pix::encode_line(sink_of(s), std::span<std::uint32_t const>{pixels}.first(4), head);
+      std::vector<std::byte> head(32);
+      pix::encode_line(sink_of(s), std::span<std::uint32_t const>{pixels}.first(8), head);
       std::ranges::copy(head, want.begin() + at);
-      std::vector<std::uint32_t> tail(4);
-      pix::decode_line(layer_of(s.fg), std::span{want}.subspan(at + 8, 8), 0, tail);
-      std::vector<std::byte> rest(16);
+      std::vector<std::uint32_t> tail(8);
+      pix::decode_line(layer_of(s.fg), std::span{want}.subspan(at + 16, 16), 0, tail);
+      std::vector<std::byte> rest(32);
       pix::encode_line(sink_of(s), tail, rest);
-      std::ranges::copy(rest, want.begin() + at + 16);
+      std::ranges::copy(rest, want.begin() + at + 32);
     }
     CHECK(r.bytes_at(ram_at, ram_size) == want);
     CHECK((want != whole) == overlap);
@@ -1037,10 +1075,12 @@ TEST_CASE(
   CHECK(r.bytes_at(ram_at, ram_size) == ram);
 }
 
-TEST_CASE("mode 0 ignores RBS, AI, AM and the output CM and applies SB, inferred")
+TEST_CASE(
+    "mode 0 ignores RBS, AI, AM, the output CM and SB, SB measured on an STM32U575 for RGB565")
 {
   rig const  r;
   auto const data = pattern(64, 3);
+  REQUIRE(swapped(data) != data);
   for(auto const swap : {false, true})
   {
     CAPTURE(swap);
@@ -1066,17 +1106,18 @@ TEST_CASE("mode 0 ignores RBS, AI, AM and the output CM and applies SB, inferred
     launch(r, s);
     r.finish();
     check_done(r);
-    CHECK(r.bytes_at(out_at, 64) == (swap ? swapped(data) : data));
+    CHECK(r.bytes_at(out_at, 64) == data);
   }
 }
 
 TEST_CASE(
-    "a blend line is words of every fetched layer plus the output words, inferred cycle count")
+    "the bursts of a transfer take the words of every fetched layer plus the output "
+    "words, inferred")
 {
   struct row
   {
-    scene         s;
-    std::uint64_t words;
+    scene                      s;
+    std::vector<std::uint64_t> items;
   };
   rig const r;
   for(auto const& entry : {
@@ -1086,67 +1127,56 @@ TEST_CASE(
                .fg     = {.cm = argb8888, .address = fg_at},
                .bg     = {.cm = rgb565, .address = bg_at},
                .out_cm = rgb565},
-              32},
+              {168, 380, 388, 600, 608, 712}          },
           row{{.mode   = mode_fixed_fg,
                .pixels = 16,
                .lines  = 3,
                .fg     = {.cm = a8, .color = opaque_color, .address = fg_at},
                .bg     = {.cm = rgb565, .address = bg_at},
                .out_cm = rgb565},
-              16},
+              {56, 164, 268, 272, 376}                },
           row{{.mode   = mode_fixed_bg,
                .pixels = 8,
                .lines  = 2,
                .fg     = {.cm = rgb888, .address = fg_at},
                .bg     = {.cm = a8, .color = opaque_color, .address = bg_at},
                .out_cm = argb8888},
-              14},
+              {42, 136, 240}                          },
           row{{.mode   = mode_convert,
                .pixels = 16,
                .lines  = 4,
                .fg     = {.cm = rgb565, .address = fg_at},
                .out_cm = argb8888},
-              24},
+              {108, 268, 320, 428, 480, 588, 640, 692}},
           row{{.mode   = mode_convert,
                .pixels = 16,
                .lines  = 2,
                .fg     = {.cm = a4, .address = fg_at},
                .out_cm = rgb565},
-              10},
+              {14, 80, 184}                           },
           row{{.mode   = mode_blend,
                .pixels = 8,
                .lines  = 2,
                .fg     = {.cm = argb8888, .address = fg_at},
                .bg     = {.cm = argb8888, .address = bg_at},
                .out_cm = argb8888},
-              24},
+              {112, 276, 324, 380}                    },
   })
   {
     CAPTURE(entry.s.mode);
-    CAPTURE(entry.words);
     r.pulse_reset();
     r.put(ram_at, initial_ram());
     auto const first = r.f.now().ps;
     launch(r, entry.s);
-    for(auto line = 0u; line < entry.s.lines; ++line)
-    {
-      CAPTURE(line);
-      auto const due = first + cycles_ps(entry.words * (line + 1), reset_hclk_hz);
-      REQUIRE(r.dues() == std::vector<std::uint64_t>{due});
-      r.run_to(due - cycles_ps(1, reset_hclk_hz));
-      CHECK((r.read(cr) & start) != 0);
-      r.run_to(due + cycles_ps(1, reset_hclk_hz));
-    }
+    expect_items(r, first, entry.items);
     check_done(r);
   }
 }
 
-TEST_CASE("the blend line time follows the dead time of AMTCR and the variant cycle constants")
+TEST_CASE("the blend burst times follow the dead time of AMTCR and the variant burst constants")
 {
   auto options = options_of(false);
-  options.models.insert_or_assign(
-      "DMA2D",
-      stm32::dma2d_factory({.cycles_per_word = 2, .line_overhead = 3, .start_latency = 5}));
+  options.models.insert_or_assign("DMA2D", stm32::dma2d_factory({.burst = {.bus_latency = 60}}));
   rig const   r{std::move(options)};
   scene const s{
       .mode   = mode_blend,
@@ -1160,16 +1190,12 @@ TEST_CASE("the blend line time follows the dead time of AMTCR and the variant cy
   r.write(amtcr, 1u | (3u << 8));
   auto const first = r.f.now().ps;
   launch(r, s);
-  REQUIRE(
-      r.dues()
-      == std::vector<std::uint64_t>{first + cycles_ps(5 + 32 * (2 + 3) + 3, reset_hclk_hz)});
-  r.run_to(first + cycles_ps(5 + 32 * 5 + 3 + 1, reset_hclk_hz));
-  REQUIRE(
-      r.dues()
-      == std::vector<std::uint64_t>{first + cycles_ps(5 + 2 * (32 * 5 + 3), reset_hclk_hz)});
+  constexpr std::array<std::uint64_t, 4> items{456, 772, 1060, 1268};
+  expect_items(r, first, items);
+  check_done(r);
 }
 
-TEST_CASE("ABORT in a blend writes the covered prefix of the line and nothing more, inferred")
+TEST_CASE("ABORT in a blend writes the bursts begun and nothing more, inferred")
 {
   rig const   r;
   scene const s{
@@ -1180,8 +1206,22 @@ TEST_CASE("ABORT in a blend writes the covered prefix of the line and nothing mo
       .bg     = {.cm = rgb565,   .address = bg_at},
       .out_cm = rgb565
   };
-  for(auto const cycles : {0u, 1u, 16u, 31u, 32u, 33u, 47u})
+  struct row
   {
+    std::uint32_t cycles;
+    std::uint32_t lines_written;
+  };
+  for(auto const& entry : {
+          row{0,   0},
+          row{1,   0},
+          row{41,  0},
+          row{42,  1},
+          row{96,  1},
+          row{97,  2},
+          row{100, 2}
+  })
+  {
+    auto const cycles = entry.cycles;
     CAPTURE(cycles);
     r.pulse_reset();
     auto const before = initial_ram();
@@ -1193,20 +1233,17 @@ TEST_CASE("ABORT in a blend writes the covered prefix of the line and nothing mo
       r.run_cycles(first, cycles);
     }
     r.write(cr, control_of(s) | abort_bit);
-    auto const line  = cycles / 32;
-    auto const pixel = (cycles % 32) * 16 / 32;
-    auto const want  = prefix_image(before, s, line, pixel * 2);
+    auto const want = prefix_image(before, s, entry.lines_written, 0);
     CHECK(r.bytes_at(ram_at, ram_size) == want);
     CHECK(r.read(cr) == control_of(s));
-    CHECK(r.read(isr) == (cycles >= 32 ? twif : 0u));
+    CHECK(r.read(isr) == (cycles >= 95 ? twif : 0u));
     CHECK(r.dues().empty());
     r.finish();
     CHECK(r.bytes_at(ram_at, ram_size) == want);
   }
 }
 
-TEST_CASE(
-    "a stop under SB rounds RGB888 output to whole byte pairs and a resumed line is the whole line")
+TEST_CASE("a stop under SB writes the burst begun byte-wise and a resumed line is the whole line")
 {
   rig const   r;
   scene const s{
@@ -1218,7 +1255,7 @@ TEST_CASE(
       .swap   = true
   };
   auto const before = initial_ram();
-  for(auto const cycles : {5u, 6u, 7u, 8u})
+  for(auto const cycles : {17u, 18u, 19u, 20u})
   {
     CAPTURE(cycles);
     r.pulse_reset();
@@ -1227,14 +1264,13 @@ TEST_CASE(
     launch(r, s);
     r.run_cycles(first, cycles);
     r.write(cr, control_of(s) | abort_bit);
-    auto const pixels = cycles * 8 / 14;
-    CHECK(r.bytes_at(ram_at, ram_size) == prefix_image(before, s, 0, (pixels - pixels % 2) * 3));
+    CHECK(r.bytes_at(ram_at, ram_size) == prefix_image(before, s, 0, cycles >= 19 ? 24 : 0));
   }
   r.pulse_reset();
   r.put(ram_at, before);
   auto const first = r.f.now().ps;
   launch(r, s);
-  r.run_cycles(first, 6);
+  r.run_cycles(first, 19);
   r.write(cr, control_of(s) | suspend);
   r.write(cr, control_of(s));
   r.finish();
@@ -1249,13 +1285,13 @@ TEST_CASE("a resumed line over a 4-bit source continues at the odd nibble, infer
   rig const   r;
   scene const s{
       .mode   = mode_convert,
-      .pixels = 16,
+      .pixels = 32,
       .lines  = 1,
       .fg     = {.cm = a4, .color = opaque_color, .address = fg_at},
-      .out_cm = argb4444
+      .out_cm = rgb888
   };
   auto before = initial_ram();
-  for(auto at = 0u; at < 8; ++at)
+  for(auto at = 0u; at < 16; ++at)
   {
     before[fg_at - ram_at + at] =
         static_cast<std::byte>(((2 * at + 1) | ((2 * at + 2) << 4)) & 0xFF);
@@ -1264,9 +1300,9 @@ TEST_CASE("a resumed line over a 4-bit source continues at the odd nibble, infer
   r.put(ram_at, before);
   auto const first = r.f.now().ps;
   launch(r, s);
-  r.run_cycles(first, 1);
+  r.run_cycles(first, 18);
   r.write(cr, control_of(s) | suspend);
-  CHECK(r.bytes_at(ram_at, ram_size) == prefix_image(before, s, 0, 2));
+  CHECK(r.bytes_at(ram_at, ram_size) == prefix_image(before, s, 0, 64));
   r.write(cr, control_of(s));
   r.finish();
   auto whole = before;
@@ -1354,13 +1390,13 @@ TEST_CASE("a snapshot taken between two lines of a blend resumes into a fresh ma
   r.put(ram_at, ram);
   auto const first = r.f.now().ps;
   launch(r, s);
-  r.run_cycles(first, 40);
+  r.run_cycles(first, 100);
   auto const saved = r.f.target->snapshot();
 
   stm32_fixture other{popcorn::testing::no_reset, u575(), "rcc_ll", options_of(false)};
   other.set("pc", popcorn::testing::sym("rcc_ll", "idle"));
   other.target->restore(core::snapshot{core::decode_snapshot(core::encode_snapshot(saved.data()))});
-  CHECK(dues_of(other) == std::vector<std::uint64_t>{first + cycles_ps(64, reset_hclk_hz)});
+  CHECK(dues_of(other) == std::vector<std::uint64_t>{first + quarters_ps(600, reset_hclk_hz)});
   other.run_for(2'000'000'000);
   simulate(s, ram);
   std::vector<std::byte> out(ram_size);
@@ -1373,11 +1409,15 @@ TEST_CASE("a snapshot taken between two lines of a blend resumes into a fresh ma
 
 namespace
 {
-void run_frame(rig const& r, scene const& s, std::string_view label)
+void run_frame(
+    rig const&       r,
+    scene const&     s,
+    std::string_view label,
+    std::uint64_t    first_item,
+    std::uint64_t    end)
 {
   auto const row_pixels = s.pixels;
   auto const rows       = s.lines;
-  auto const words      = std::uint64_t{rows} * (row_pixels + row_pixels / 2 + row_pixels / 2);
   r.put(s.bg.address, pattern(row_pixels * rows * 2, 9));
   r.put(s.fg.address, pattern(row_pixels * rows * 4, 3));
   std::vector<std::pair<std::uint32_t, std::vector<std::byte>>> expected;
@@ -1395,14 +1435,14 @@ void run_frame(rig const& r, scene const& s, std::string_view label)
   }
   auto const first = r.f.now().ps;
   launch(r, s);
-  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + cycles_ps(2 * row_pixels, reset_hclk_hz)});
+  REQUIRE(r.dues() == std::vector<std::uint64_t>{first + quarters_ps(first_item, reset_hclk_hz)});
   auto const begin = std::chrono::steady_clock::now();
-  r.run_to(first + cycles_ps(words - 1, reset_hclk_hz));
+  r.run_to(first + quarters_ps(end, reset_hclk_hz) - cycles_ps(1, reset_hclk_hz));
   CHECK(r.read(isr) == twif);
   CHECK((r.read(cr) & start) != 0);
-  r.run_to(first + cycles_ps(words + 1, reset_hclk_hz));
+  r.run_to(first + quarters_ps(end, reset_hclk_hz) + cycles_ps(1, reset_hclk_hz));
   auto const wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-  MESSAGE(std::format("{}: {} words, wall {:.0f} us", label, words, wall * 1e6));
+  MESSAGE(std::format("{}: {} quarter cycles, wall {:.0f} us", label, end, wall * 1e6));
   check_done(r);
   for(auto const& [at, bytes] : expected)
   {
@@ -1432,7 +1472,7 @@ void open_every_sram_block(rig const& r)
 }
 }
 
-TEST_CASE("a full frame blend of 800x480 runs 480 lines in 768000 words, wall time recorded")
+TEST_CASE("a full frame blend of 800x480 runs 480 lines in 24000 bursts, wall time recorded")
 {
   rig const r{false, u585()};
   run_frame(
@@ -1446,7 +1486,7 @@ TEST_CASE("a full frame blend of 800x480 runs 480 lines in 768000 words, wall ti
           .out_cm      = rgb565,
           .out_address = 0x2000'0000
   },
-      "800x480 ARGB8888 over RGB565 into RGB565, firewall off");
+      "800x480 ARGB8888 over RGB565 into RGB565, firewall off", 10948, 5'280'052);
 }
 
 TEST_CASE("a half frame blend of 400x240 gives the same lines with the SRAM firewall filtering")
@@ -1462,9 +1502,53 @@ TEST_CASE("a half frame blend of 400x240 gives the same lines with the SRAM fire
   };
   {
     rig const r;
-    run_frame(r, s, "400x240 ARGB8888 over RGB565 into RGB565, firewall off");
+    run_frame(r, s, "400x240 ARGB8888 over RGB565 into RGB565, firewall off", 5448, 1'320'052);
   }
   rig const r{tz_options()};
   open_every_sram_block(r);
-  run_frame(r, s, "400x240 ARGB8888 over RGB565 into RGB565, firewall on");
+  run_frame(r, s, "400x240 ARGB8888 over RGB565 into RGB565, firewall on", 5448, 1'320'052);
+}
+
+TEST_CASE("with the reset LW 0 a format conversion and a blend never set TWIF")
+{
+  for(auto const mode : {mode_convert, mode_blend})
+  {
+    CAPTURE(mode);
+    rig const r;
+    r.put(ram_at, initial_ram());
+    launch(r, {.mode = mode, .watermark = 0});
+    r.finish();
+    CHECK(r.read(isr) == tcif);
+    CHECK((r.read(cr) & start) == 0);
+    CHECK(r.dues().empty());
+  }
+}
+
+TEST_CASE(
+    "an output alpha of 0 gives 0x00FFFFFF in a mixed line of mode 2 and in mode 4 with AI, "
+    "measured on an STM32U575")
+{
+  rig const  r;
+  auto const foreground = combined(
+      combined(at_alpha(0, 0x123456), at_alpha(0, 0x234567)),
+      combined(at_alpha(0xFF, 0x345678), at_alpha(0xFF, 0x456789)));
+  auto const background = combined(
+      combined(at_alpha(0, 0x0A0B0C), at_alpha(0xFF, 0x1A1B1C)),
+      combined(at_alpha(0, 0x2A2B2C), at_alpha(0xFF, 0x3A3B3C)));
+  check_bytes(
+      r, {.pixels = 4, .lines = 1}, foreground, background,
+      combined(
+          combined(at_alpha(0, 0xFFFFFF), at_alpha(0xFF, 0x1A1B1C)),
+          combined(at_alpha(0xFF, 0x345678), at_alpha(0xFF, 0x456789))));
+  check_bytes(
+      r,
+      {
+          .mode   = mode_fixed_fg,
+          .pixels = 2,
+          .lines  = 1,
+          .fg     = {.cm = a8, .ai = true, .color = opaque_color},
+          .bg     = {.cm = argb8888, .address = bg_at}
+  },
+      {}, combined(at_alpha(0, 0x0A0B0C), at_alpha(0xFF, 0x1A1B1C)),
+      combined(at_alpha(0, 0xFFFFFF), at_alpha(0xFF, 0x1A1B1C)));
 }

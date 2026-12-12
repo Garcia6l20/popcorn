@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <tuple>
 #include <vector>
 
@@ -125,12 +126,13 @@ TEST_CASE("a saved form with a future format is a config_error")
 
 TEST_CASE("a saved form of format 16 is a config_error naming the format")
 {
-  auto data   = filled();
-  data.format = 16;
+  auto data       = filled();
+  data.format     = 16;
+  auto const text = std::format(
+      "format, expected snapshot_format_version {}, bytes have 16", core::snapshot_format_version);
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("format, expected snapshot_format_version 38, bytes have 16"),
-      popcorn::config_error);
+      doctest::Contains(text.c_str()), popcorn::config_error);
 }
 
 TEST_CASE("a saved form of another format with a different member set names the format")
@@ -256,10 +258,12 @@ TEST_CASE("a pending reset request survives the saved form")
 
 TEST_CASE("a saved form of the format before the current one is a config_error naming the format")
 {
-  auto data   = filled();
-  data.format = core::snapshot_format_version - 1;
+  auto data       = filled();
+  data.format     = core::snapshot_format_version - 1;
+  auto const text = std::format(
+      "format, expected snapshot_format_version {}, bytes have {}", core::snapshot_format_version,
+      data.format);
   CHECK_THROWS_WITH_AS(
       std::ignore = core::decode_snapshot(core::encode_snapshot(data)),
-      doctest::Contains("format, expected snapshot_format_version 38, bytes have 37"),
-      popcorn::config_error);
+      doctest::Contains(text.c_str()), popcorn::config_error);
 }

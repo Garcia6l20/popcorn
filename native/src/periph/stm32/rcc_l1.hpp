@@ -285,18 +285,20 @@ struct l1_rcc
   /**
    * @brief Flags of `RCC_CSR` each kind of reset sets, one row per `reset_kind`, RM0038 6.3.14:
    * PORRSTF and PINRSTF for a power reset, the power-on reset value 0x0C00 0000, then PINRSTF,
-   * SFTRSTF, IWDGRSTF, WWDGRSTF, LPWRRSTF and OBLRSTF.
+   * SFTRSTF, IWDGRSTF, WWDGRSTF, LPWRRSTF and OBLRSTF. Every internal reset kind sets PINRSTF
+   * with its own flag, by analogy with the STM32U5, STM32H5 and STM32L4, as RM0038 6.1.1 does not
+   * say whether the system reset sources act on NRST, inferred.
    */
   static constexpr auto reset_flag_rows = std::to_array<reset_flag_row>({
-      {reset_kind::power_on,        {"PORRSTF", "PINRSTF"}},
-      {reset_kind::brown_out,       {"PORRSTF", "PINRSTF"}},
-      {reset_kind::pin,             {"PINRSTF", {}}       },
-      {reset_kind::software,        {"SFTRSTF", {}}       },
-      {reset_kind::watchdog,        {"IWDGRSTF", {}}      },
-      {reset_kind::window_watchdog, {"WWDGRSTF", {}}      },
-      {reset_kind::low_power,       {"LPWRRSTF", {}}      },
-      {reset_kind::option_load,     {"OBLRSTF", {}}       },
-      {reset_kind::peripheral,      {}                    },
+      {reset_kind::power_on,        {"PORRSTF", "PINRSTF"} },
+      {reset_kind::brown_out,       {"PORRSTF", "PINRSTF"} },
+      {reset_kind::pin,             {"PINRSTF", {}}        },
+      {reset_kind::software,        {"SFTRSTF", "PINRSTF"} },
+      {reset_kind::watchdog,        {"IWDGRSTF", "PINRSTF"}},
+      {reset_kind::window_watchdog, {"WWDGRSTF", "PINRSTF"}},
+      {reset_kind::low_power,       {"LPWRRSTF", "PINRSTF"}},
+      {reset_kind::option_load,     {"OBLRSTF", "PINRSTF"} },
+      {reset_kind::peripheral,      {}                     },
   });
 
   static_assert(covers_every_reset_kind(reset_flag_rows));

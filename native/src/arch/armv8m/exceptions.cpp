@@ -55,24 +55,34 @@
  *   DDI0553B B8.2. The ITM, DWT, FPB and SCS blocks apply it in the system space. The TPIU, the
  *   ETM, the CTI, the ROM tables and the DBGMCU where it sits in the bus, 0xE0044000 on the
  *   STM32U5 and 0xE0042000 on the STM32L1 and STM32L4, apply it at any offset, size and register
- *   the model serves or not, with no model warning. The privilege rule for the DBGMCU is
- *   inferred, the reference manuals name none. The STM32H5 DBGMCU at 0x44024000 is outside the
- *   bus. A DMA, debugger or host access is not subject to the rule.
+ *   the model serves or not, with no model warning. The DBGMCU faults for an unprivileged read,
+ *   measured at 0xE0044000, 0xE0044004 and 0xE0044100 on an STM32U575 and at 0xE0042000 and
+ *   0xE0042004 on an STM32L476, 50 of 50 each, 2026-12-08, the reference manuals name no rule. The
+ *   STM32L1 DBGMCU takes the rule, inferred. The STM32H5 DBGMCU at 0x44024000 is outside the bus
+ *   and takes unprivileged access, inferred. A DMA, debugger or host access is not subject to the
+ *   rule.
  * - STIR takes an unprivileged write when `CCR.USERSETMPEND` of the access's security state is
  *   set. The 32 ITM stimulus ports, the ITM trace enable and the ITM ID registers take
  *   unprivileged access, an unprivileged write to ITM_TPR, ITM_TCR or ITM_LAR is ignored, and an
  *   unprivileged write to ITM_TER leaves the bits of the stimulus ports `ITM_TPR.PRIVMASK`
- *   masks unchanged. ITM_LAR and ITM_LSR take unprivileged access on a Cortex-M4 and M3 too,
- *   inferred: no ARMv7-M manual lists them in the ITM. On a Cortex-M33 the TRM Table 10-1 note
+ *   masks unchanged. ITM_LAR and ITM_LSR take unprivileged access on a Cortex-M4, measured on an
+ *   STM32L476 NUCLEO-L476RG, and on a Cortex-M3, inferred: no ARMv7-M manual lists them in the
+ *   ITM. On a Cortex-M33 the TRM Table 10-1 note
  *   says "In user mode, all registers can be read", so an unprivileged read of the ITM_DEVARCH,
  *   ITM_DEVTYPE, INT_ATREADY, INT_ATVALID and ITM_ITCTRL registers completes. The read of
  *   INT_ATVALID is inferred, the register is only present in integration mode. An unprivileged
  *   write to INT_ATREADY, INT_ATVALID or ITM_ITCTRL is ignored, the TRM says "Invalid user mode
- *   writes to the ITM registers are discarded". An unprivileged access to any other ITM offset,
- *   an unimplemented stimulus port, trace enable or ID offset, takes the BusFault, DDI0553B B8.2.
- * - A Non-secure unprivileged access to the SCS_NS alias takes the same BusFault, except at STIR,
- *   which is RAZ/WI to it. The ARM ARM does not rank the RAZ/WI of the alias against the
- *   unprivileged fault, inferred.
+ *   writes to the ITM registers are discarded". An unprivileged read of any other ITM offset
+ *   reads 0 and an unprivileged write to one is ignored, with no BusFault. That is measured at
+ *   0xE0000080, 0xE0000100 and 0xE0000DFC on an STM32U575 NUCLEO-U575ZI-Q and at the seven
+ *   unlisted offsets 0xE0000080, 0xE0000100, 0xE00003FC, 0xE0000400, 0xE0000E04, 0xE0000E44 and
+ *   0xE0000F00 on an STM32L476 NUCLEO-L476RG, where DDI0553B B8.2 says the access takes the
+ *   BusFault. The other cores follow it, inferred.
+ * - An unprivileged access to the SCS_NS alias of a core without TrustZone takes the BusFault at
+ *   CPUID, VTOR, ICSR, SYST_CSR and STIR_NS, with CCR.USERSETMPEND 0 and 1, measured on an
+ *   STM32U575 NUCLEO-U575ZI-Q with TZEN 0. With TrustZone a Non-secure unprivileged access to
+ *   the alias takes the same BusFault, except at STIR, which is RAZ/WI to it. The ARM ARM does not
+ *   rank the RAZ/WI of the alias against the unprivileged fault, inferred.
  *
  * @group all rule "Reset requests"
  * - Only a lone Python `Machine` applies the reset a RESET_REQUEST stop reported at its next

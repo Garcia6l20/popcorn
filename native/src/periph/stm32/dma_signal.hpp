@@ -77,6 +77,22 @@ public:
     }
   }
 
+  /**
+   * @brief Tells every controller that knows the signal about a request event, in the order
+   *        resolve() found them. No controller transfers inside this call.
+   * @param event What happened to the request.
+   */
+  void notify(request_event event)
+  {
+    if(routed())
+    {
+      for(auto const& route : routes_)
+      {
+        route.controller->on_request_event(route.request, event);
+      }
+    }
+  }
+
   /** @brief Whether the signal reaches a controller, resolving it first when needed. */
   [[nodiscard]] auto routed() -> bool
   {

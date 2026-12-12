@@ -1158,8 +1158,8 @@ TEST_CASE(
     CAPTURE(block.name);
     CHECK(block.size == 0x1000);
     auto const tpiu  = block.name == "TPIU";
-    auto const first = tpiu ? 0x308u : 4u;
-    auto const last  = tpiu ? 0xfecu : block.size - 4;
+    auto const first = tpiu ? 0x100u : 4u;
+    auto const last  = tpiu ? 0x2fcu : block.size - 4;
     auto const at    = block.start + first;
     run_cpu(r, {.insn = str_r1_r0}, at, 0x1234'5678);
     run_cpu(r, {.insn = ldr_r2_r0}, at, 0);
@@ -1179,13 +1179,16 @@ TEST_CASE(
 TEST_CASE_TEMPLATE(
     "the TPIU registers the core serves read and write for a CPU, a debugger and a host view with "
     "no warning, hit or error, an unserved TPIU offset keeps the RAZ handling per initiator, "
-    "strict or not, TZEN=0",
+    "strict or not, TZEN=0, the TRCENA gate and TPIU_PSCR are measured on the STM32U575 and "
+    "inferred on the H573",
     P,
     on_u575,
     on_h573)
 {
-  constexpr address sppr = 0xe004'00f0;
-  constexpr address pscr = 0xe004'0308;
+  constexpr address sppr     = 0xe004'00f0;
+  constexpr address pscr     = 0xe004'0308;
+  constexpr address unserved = 0xe004'0100;
+  constexpr address demcr    = 0xe000'edfc;
   for(auto const strict : {false, true})
   {
     CAPTURE(strict);
@@ -1217,8 +1220,19 @@ TEST_CASE_TEMPLATE(
     CHECK(get(r, "r2") == 0x01);
     cpu(str_r1_r0, sppr, 0x2);
     cpu(ldr_r2_r0, sppr, 0);
+    CHECK(get(r, "r2") == 0x01);
+    cpu(str_r1_r0, demcr, 1u << 24);
+    cpu(ldr_r2_r0, sppr, 0);
+    CHECK(get(r, "r2") == 0x01);
+    cpu(str_r1_r0, sppr, 0x2);
+    cpu(ldr_r2_r0, sppr, 0);
     CHECK(get(r, "r2") == 0x2);
     CHECK(view.read(sppr, 4) == 0x2u);
+    cpu(str_r1_r0, pscr, 0xffff'ffff);
+    cpu(ldr_r2_r0, pscr, 0);
+    CHECK(get(r, "r2") == 0x1f);
+    REQUIRE(view.write(pscr, 4, 0x15).has_value());
+    CHECK(view.read(pscr, 4) == 0x15u);
     REQUIRE(view.write(sppr, 4, 0x1).has_value());
     CHECK(bus.read(sppr, 4, initiator::debugger) == 0x1u);
     CHECK(bus.write(sppr, 4, 0x2, initiator::debugger).has_value());
@@ -1226,10 +1240,10 @@ TEST_CASE_TEMPLATE(
     CHECK(debug_warnings(logged, "TPIU").empty());
     CHECK(hits() == 0);
 
-    CHECK_THROWS_AS(std::ignore = view.read(pscr, 4), popcorn::model_error);
-    CHECK_THROWS_AS(std::ignore = view.write(pscr, 4, 1), popcorn::model_error);
-    CHECK(bus.read(pscr, 4, initiator::debugger) == 0u);
-    CHECK(bus.write(pscr, 4, 1, initiator::debugger).has_value());
+    CHECK_THROWS_AS(std::ignore = view.read(unserved, 4), popcorn::model_error);
+    CHECK_THROWS_AS(std::ignore = view.write(unserved, 4, 1), popcorn::model_error);
+    CHECK(bus.read(unserved, 4, initiator::debugger) == 0u);
+    CHECK(bus.write(unserved, 4, 1, initiator::debugger).has_value());
     if(strict)
     {
       CHECK_THROWS_AS(
@@ -1239,22 +1253,24 @@ TEST_CASE_TEMPLATE(
           popcorn::model_error);
       CHECK(view.read(sppr, 4) == 0x2u);
       CHECK_THROWS_AS(
-          std::ignore = bus.read(pscr, 4, bus_attrs{.by = initiator::dma}), popcorn::model_error);
-      CHECK_THROWS_AS(
-          std::ignore = bus.write(pscr, 4, 1, bus_attrs{.by = initiator::dma}),
+          std::ignore = bus.read(unserved, 4, bus_attrs{.by = initiator::dma}),
           popcorn::model_error);
-      CHECK_THROWS_AS(std::ignore = cpu(ldr_r2_r0, pscr, 0), popcorn::model_error);
+      CHECK_THROWS_AS(
+          std::ignore = bus.write(unserved, 4, 1, bus_attrs{.by = initiator::dma}),
+          popcorn::model_error);
+      CHECK_THROWS_AS(std::ignore = cpu(ldr_r2_r0, unserved, 0), popcorn::model_error);
       continue;
     }
     CHECK(bus.read(sppr, 4, bus_attrs{.by = initiator::dma}) == 0u);
     CHECK(bus.write(sppr, 4, 3, bus_attrs{.by = initiator::dma}).has_value());
     CHECK(view.read(sppr, 4) == 0x2u);
-    CHECK(bus.read(pscr, 4, bus_attrs{.by = initiator::dma}) == 0u);
+    CHECK(bus.read(unserved, 4, bus_attrs{.by = initiator::dma}) == 0u);
     CHECK(debug_warnings(logged, "TPIU").size() == 1);
     CHECK(hits() == 0);
-    cpu(ldr_r2_r0, pscr, 0);
+    cpu(ldr_r2_r0, unserved, 0);
     CHECK(get(r, "r2") == 0);
-    CHECK(hits() == 1);
+    REQUIRE(hits() == 1);
+    REQUIRE_FALSE(r.target->coverage().unmodelled.empty());
     CHECK(r.target->coverage().unmodelled.front().reason == core::unmodelled_reason::raz_wi);
   }
 }
